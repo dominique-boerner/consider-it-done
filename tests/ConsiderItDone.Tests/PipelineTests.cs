@@ -252,6 +252,16 @@ public sealed class PipelineTests : IDisposable
         Assert.All(Directory.EnumerateFiles(bin), starter => Assert.Contains(Terminal.ProgramIn(cli), File.ReadAllText(starter)));
         Assert.Equal(TerminalLink.Elsewhere, Terminal.State(_store, Path.Combine(_root, "another", "cli")));
 
+        // A release of the plugin brings a cid without a program file, for every system: dotnet starts it.
+        var portable = Path.Combine(_root, "released", "cli");
+        Directory.CreateDirectory(portable);
+        File.WriteAllText(Path.Combine(portable, "consider-it-done.dll"), "new");
+        Terminal.Link(_store, portable, addToPath: false);
+        Assert.Equal(TerminalLink.Here, Terminal.State(_store, portable));
+        Assert.All(
+            Directory.EnumerateFiles(bin),
+            starter => Assert.Contains($"dotnet \"{Path.Combine(portable, "consider-it-done.dll")}\"", File.ReadAllText(starter)));
+
         // Nothing to point to, and the bin folder itself, are refused.
         Assert.Throws<PipelineException>(() => Terminal.Link(_store, Path.Combine(_root, "nothing"), addToPath: false));
         File.WriteAllText(Terminal.ProgramIn(bin), "own");

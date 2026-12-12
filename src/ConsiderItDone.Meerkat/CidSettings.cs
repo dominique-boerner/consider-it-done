@@ -219,7 +219,7 @@ public sealed class RepositoriesViewModel : Observable
     /// <summary>Whether setting cid up may put its folder on the PATH of the user. Tests leave the machine alone.</summary>
     public bool MayChangePath { get; init; } = true;
 
-    private bool HasCli => File.Exists(Terminal.ProgramIn(CliDirectory));
+    private bool HasCli => Terminal.CommandIn(CliDirectory) is not null;
     private TerminalLink Link => Terminal.State(_store, CliDirectory);
 
     /// <summary>Whether a terminal starts the cid of this plugin, and what to do if not.</summary>

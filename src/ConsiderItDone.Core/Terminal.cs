@@ -28,6 +28,19 @@ public static class Terminal
     public static string ProgramIn(string directory) =>
         Path.Combine(directory, OperatingSystem.IsWindows() ? Program + ".exe" : Program);
 
+    /// <summary>
+    /// What starts the cid of a folder: the program itself, or, where the folder holds the build
+    /// for every system that a release of the plugin brings, <c>dotnet</c> with its library.
+    /// Null if the folder holds no cid.
+    /// </summary>
+    public static string? CommandIn(string directory)
+    {
+        var program = ProgramIn(directory);
+        if (File.Exists(program)) return $"\"{program}\"";
+        var library = Path.Combine(directory, Program + ".dll");
+        return File.Exists(library) ? $"dotnet \"{library}\"" : null;
+    }
+
     public static TerminalLink State(RunStore store, string cliDirectory)
     {
         var bin = BinDirectory(store);
@@ -36,7 +49,7 @@ public static class Terminal
         if (!File.Exists(starter)) return TerminalLink.None;
         try
         {
-            return File.ReadAllText(starter).Contains(ProgramIn(cliDirectory), StringComparison.OrdinalIgnoreCase)
+            return CommandIn(Path.GetFullPath(cliDirectory)) is { } command && File.ReadAllText(starter).Contains(command, StringComparison.OrdinalIgnoreCase)
                 ? TerminalLink.Here
                 : TerminalLink.Elsewhere;
         }
@@ -66,8 +79,8 @@ public static class Terminal
     /// <param name="addToPath">On Windows, put the bin folder on the PATH of the user if it is not there.</param>
     public static void Link(RunStore store, string cliDirectory, bool addToPath = true)
     {
-        var program = ProgramIn(Path.GetFullPath(cliDirectory));
-        if (!File.Exists(program)) throw new PipelineException($"There is no cid in {cliDirectory}.");
+        var command = CommandIn(Path.GetFullPath(cliDirectory))
+            ?? throw new PipelineException($"There is no cid in {cliDirectory}.");
 
         var bin = BinDirectory(store);
         if (string.Equals(Path.GetFullPath(cliDirectory).TrimEnd('\\', '/'), Path.GetFullPath(bin).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
@@ -88,11 +101,11 @@ public static class Terminal
             var starter = Starter(bin, name);
             if (OperatingSystem.IsWindows())
             {
-                File.WriteAllText(starter, $"@\"{program}\" %*\r\n");
+                File.WriteAllText(starter, $"@{command} %*\r\n");
             }
             else
             {
-                File.WriteAllText(starter, $"#!/bin/sh\nexec \"{program}\" \"$@\"\n");
+                File.WriteAllText(starter, $"#!/bin/sh\nexec {command} \"$@\"\n");
                 File.SetUnixFileMode(starter, File.GetUnixFileMode(starter) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
             }
         }

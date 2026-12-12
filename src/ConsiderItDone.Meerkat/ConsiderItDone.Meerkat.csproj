@@ -40,6 +40,26 @@
   </Target>
 
   <!--
+    dotnet build -c Release -t:PackPlugin -p:PackDirectory=<folder>
+    Puts what a release of the plugin holds into a folder: the plugin, and in "cli" a cid that
+    runs on every system Meerkat runs on. It has no program file of its own for that reason and
+    is started with dotnet.
+  -->
+  <Target Name="PackPlugin" DependsOnTargets="Build">
+    <Error Condition="'$(PackDirectory)' == ''" Text="Say where to: -p:PackDirectory=FOLDER" />
+    <PropertyGroup>
+      <PackFolder>$([MSBuild]::EnsureTrailingSlash('$(PackDirectory)'))</PackFolder>
+    </PropertyGroup>
+    <ItemGroup>
+      <PackFile Include="$(OutDir)**/*" Exclude="$(OutDir)**/*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PackFile)" DestinationFolder="$(PackFolder)%(RecursiveDir)" />
+    <MSBuild Projects="..\ConsiderItDone.Cli\ConsiderItDone.Cli.csproj"
+             Targets="Restore;Publish"
+             Properties="Configuration=Release;PublishDir=$(PackFolder)cli/;UseAppHost=false;DebugType=none;NoLogo=true" />
+  </Target>
+
+  <!--
     dotnet build -c Release -t:InstallPlugin
     Builds the plugin and copies it into the folder Meerkat reads when it starts. The folder has to
     be named like the assembly.

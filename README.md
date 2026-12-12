@@ -58,10 +58,12 @@ remembering to. `cid show` prints it; the reporter builds the pull request from 
 ## Install
 
 Needs the [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer, git, Claude Code
-(signed in), and `gh` for opening pull requests.
+(signed in), and `gh` for opening pull requests. Without `gh`, or where the remote is not
+GitHub, keep a run local when it asks at the end and push its branch yourself; `cid show`
+prints the text for the pull request.
 
 ```
-git clone <this repository> consider-it-done
+git clone https://github.com/dominique-boerner/consider-it-done
 cd consider-it-done
 ./install.ps1        # Windows
 ./install.sh         # macOS, Linux
@@ -161,7 +163,13 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 ## In Meerkat
 
 `src/ConsiderItDone.Meerkat` is a plugin for [Meerkat](https://github.com/dominique-boerner/meerkat)
-that brings the same pipeline into its panel. It needs Meerkat 2.10 or newer.
+that brings the same pipeline into its panel. It needs Meerkat 2.10 or newer, and git and Claude
+Code as above.
+
+To install it, take `ConsiderItDone.Meerkat.zip` from the
+[newest release](https://github.com/dominique-boerner/consider-it-done/releases/latest) and unpack
+it into a folder named `ConsiderItDone.Meerkat` in the plugins folder of Meerkat. Or build it
+from a clone, which puts it there:
 
 ```
 dotnet build src/ConsiderItDone.Meerkat -c Release -t:InstallPlugin
@@ -173,7 +181,8 @@ the repositories runs may work in, in the settings of the widget.
 The plugin brings `cid` along, in the folder `cli` next to it, so that Meerkat and the terminal
 are one installation at one version. "Set up cid" in the settings of the widget points the
 terminal to that copy: `~/.consider-it-done/bin` then holds only two starters, and
-`install.ps1` is not needed. The copy needs the .NET runtime on the machine.
+`install.ps1` is not needed. The copy needs the .NET runtime 10 on the machine; the one of a
+release is the same for every system and is started with `dotnet`.
 
 - **The page** starts a run from a task you type or paste, lists the runs, and shows the one in
   view: the pipeline with its stages, what the agent at work is doing, the journal and the pull
@@ -200,3 +209,10 @@ A run started in Meerkat is worked inside Meerkat and ends with it: exiting Meer
 ```
 dotnet test
 ```
+
+## Releases
+
+CI builds and tests every push on Windows and Linux. Pushing a tag `v<version>`, with the
+version `src/ConsiderItDone.Meerkat/ConsiderItDone.Meerkat.csproj` states, publishes the plugin
+as a release: `ConsiderItDone.Meerkat.zip`, with what an entry in the registry of Meerkat has
+to name for it.

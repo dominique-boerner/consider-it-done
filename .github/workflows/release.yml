@@ -1,0 +1,103 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the Meerkat plugin and publishes it as a release: a zip with
+# the files of the plugin at its top, and the cid it brings in the folder "cli". That zip is what
+# Meerkat fetches when the plugin is listed in its registry; the release says what the entry has
+# to name.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  # By hand: builds and packs the plugin and says what would be published, and publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Publish the plugin
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PLUGIN: ConsiderItDone.Meerkat
+      PROJECT: src/ConsiderItDone.Meerkat/ConsiderItDone.Meerkat.csproj
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # The tag has to name the version the project states: Meerkat compares the version of the
+      # assembly with the one of the registry to say whether there is an update.
+      - name: Check the version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(dotnet msbuild "$PROJECT" -getProperty:Version)
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $REF_NAME, $PROJECT says $version: expected v$version."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # A release that fails its own tests is none.
+      - name: Test
+        run: dotnet test --configuration Release
+
+      # The plugin and, in "cli", a cid for every system, which dotnet starts.
+      - name: Pack
+        run: |
+          dotnet build "$PROJECT" --configuration Release -t:PackPlugin -p:PackDirectory="$RUNNER_TEMP/plugin"
+          cd "$RUNNER_TEMP/plugin"
+          for file in "$PLUGIN.dll" "$PLUGIN.xml" cli/consider-it-done.dll; do
+            if [ ! -f "$file" ]; then
+              echo "::error::The build did not write $file."
+              exit 1
+            fi
+          done
+          dotnet cli/consider-it-done.dll --version
+          zip -r -X "$RUNNER_TEMP/$PLUGIN.zip" .
+          sha256=$(sha256sum "$RUNNER_TEMP/$PLUGIN.zip" | cut -d ' ' -f 1)
+          echo "SHA256=$sha256" >> "$GITHUB_ENV"
+
+      # What goes into the entry of the registry, after Contracts.
+      - name: Say what the registry needs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          {
+            echo "<Version>$VERSION</Version>"
+            echo "<Download>"
+            echo "  <Url>$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$PLUGIN.zip</Url>"
+            echo "  <Sha256>$SHA256</Sha256>"
+            echo "</Download>"
+          } > "$RUNNER_TEMP/entry.xml"
+          {
+            echo "To install it by hand, unpack \`$PLUGIN.zip\` into a folder named \`$PLUGIN\` in the plugins folder of Meerkat."
+            echo "The plugin needs git and Claude Code on the machine, and the .NET runtime 10 for the \`cid\` it brings for the terminal."
+            echo
+            echo "What an entry in the registry of Meerkat names for this version:"
+            echo
+            echo '```xml'
+            cat "$RUNNER_TEMP/entry.xml"
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EVENT_NAME" != "push" ]; then
+            echo >> "$GITHUB_STEP_SUMMARY"
+            echo "Started by hand: nothing is published." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Publish
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" "$RUNNER_TEMP/$PLUGIN.zip" \
+            --title "$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --verify-tag
