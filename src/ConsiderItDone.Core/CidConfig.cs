@@ -41,6 +41,14 @@ public sealed class CidConfig
     /// </summary>
     public bool FixMinorFindings { get; set; } = true;
 
+    /// <summary>
+    /// The language the agents write in for the user: questions, the plan, what goes into the
+    /// journal, and the pull request text. A name such as "German" or "Deutsch". Empty leaves it
+    /// to the settings of Claude Code and, for the pull request, to the commit history. Commit
+    /// messages follow the commit history either way.
+    /// </summary>
+    public string Language { get; set; } = "";
+
     public string BranchPrefix { get; set; } = "cid/";
     public string Remote { get; set; } = "origin";
     public int AgentTimeoutMinutes { get; set; } = 60;

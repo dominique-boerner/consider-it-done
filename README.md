@@ -127,6 +127,7 @@ them can show a run. `CID_HOME` moves the folder.
   "models": { "analysis": "opus", "implementation": "sonnet", "review": "opus", "report": "sonnet" },
   "max_review_rounds": 3,
   "fix_minor_findings": true,
+  "language": "German",
   "branch_prefix": "cid/",
   "remote": "origin",
   "agent_timeout_minutes": 60,
@@ -140,6 +141,10 @@ Without `models`, the analyst runs on `opus`, the reporter on `sonnet`, and the 
 reviewer on the default of your Claude Code. Name a stage to change that; an empty name
 (`"analysis": ""`) gives it the default of your Claude Code as well. The agents run with your Claude
 Code settings and the `CLAUDE.md` of the repository, so its conventions apply to them.
+
+`language` is what the agents write in for you: questions, the plan, the journal and the pull
+request text. Without it, that follows the settings of your Claude Code, and the pull request the
+commit history of the repository. Commit messages follow the commit history either way.
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.

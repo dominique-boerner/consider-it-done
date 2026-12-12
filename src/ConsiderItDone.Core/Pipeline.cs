@@ -50,6 +50,10 @@ public sealed class Pipeline
         var slug = Slug(task);
         var id = $"{DateTime.Now:yyyyMMdd-HHmmss}-{slug}";
 
+        // The same task twice within a second, as a retry can be, would otherwise write over the first run.
+        for (var again = 2; Directory.Exists(Path.Combine(store.RunsDir, id)); again++)
+            id = $"{DateTime.Now:yyyyMMdd-HHmmss}-{slug}-{again}";
+
         var state = new RunState
         {
             Id = id,
@@ -386,10 +390,29 @@ public sealed class Pipeline
 
     // ---- Agents -----------------------------------------------------------------------------
 
+    /// <summary>A prompt with the language the user asked for, said last so that it holds against what the prompt says about language.</summary>
+    private string InLanguage(string prompt)
+    {
+        var language = _config.Language.Trim();
+        return language.Length == 0
+            ? prompt
+            : prompt.TrimEnd() + $"""
+
+
+                ## Language
+
+                Write everything a person reads in {language}: questions and their choices, the plan,
+                assumptions, findings, notes, and the pull request with its title and its headings.
+                This holds against anything said about language above, and against the language of
+                the task. Two things stay as they are: commit messages, which follow the commit
+                history of this repository, and code, identifiers, file names and quoted text.
+                """.ReplaceLineEndings("\n") + "\n";
+    }
+
     private AgentRequest ReadOnly(string name, string modelKey, string prompt, string schema, string session, bool resume = false) => new()
     {
         Name = name,
-        Prompt = prompt,
+        Prompt = InLanguage(prompt),
         WorkingDirectory = _state.WorktreePath,
         JsonSchema = schema,
         SessionId = session,
@@ -415,7 +438,7 @@ public sealed class Pipeline
     private AgentRequest Writing(string name, string prompt, string schema, string session, bool resume = false) => new()
     {
         Name = name,
-        Prompt = prompt,
+        Prompt = InLanguage(prompt),
         WorkingDirectory = _state.WorktreePath,
         JsonSchema = schema,
         SessionId = session,

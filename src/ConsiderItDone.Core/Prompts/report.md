@@ -43,6 +43,8 @@ you need cannot be made without it, and do not read the change through.
 `title`: short, in the style of this repository's commit subjects.
 
 `body`: Markdown with these sections and nothing else. No introduction before the first.
+If a language is asked for at the end of this prompt, the headings are in that language too:
+translate them, as you would say them to a colleague.
 
 - `## Changes`: the technical changes, one bullet each, eight at most. A bullet is one
   sentence, two where the reason is not obvious: what is different now. It is not a list of

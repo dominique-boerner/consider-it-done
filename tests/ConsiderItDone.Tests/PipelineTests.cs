@@ -286,6 +286,32 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal("sonnet", set.ModelFor("report"));
     }
 
+    [Fact]
+    public async Task Every_agent_is_told_the_language_the_user_set()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
+        File.WriteAllText(_store.ConfigPath, """{ "language": "German" }""");
+        var config = CidConfig.Load(_store, null);
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // Said last, so that it holds against what a prompt says about language itself.
+        Assert.All(agent.Calls, call => Assert.Contains("Write everything a person reads in German", call.Prompt[call.Prompt.LastIndexOf("\n## ", StringComparison.Ordinal)..]));
+    }
+
+    [Fact]
+    public async Task Without_a_language_no_agent_is_told_one()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.All(agent.Calls, call => Assert.DoesNotContain("## Language", call.Prompt));
+    }
+
     [Theory]
     [InlineData("Add a dark theme to the settings", "add-a-dark-theme-to-the-settings")]
     [InlineData("Größe ändern!", "groesse-aendern")]

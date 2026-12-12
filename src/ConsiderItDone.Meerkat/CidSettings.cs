@@ -182,8 +182,9 @@ public sealed class RepositoriesViewModel : Observable
             try
             {
                 var config = CidConfig.Load(_store, null);
-                return string.Join("  ·  ", new[] { "analysis", "implementation", "review", "report" }
+                var models = string.Join("  ·  ", new[] { "analysis", "implementation", "review", "report" }
                     .Select(stage => $"{char.ToUpperInvariant(stage[0])}{stage[1..]} {config.ModelFor(stage) ?? "default"}"));
+                return config.Language.Trim().Length > 0 ? $"{models}  ·  writes {config.Language.Trim()}" : models;
             }
             catch (PipelineException e)
             {
@@ -206,7 +207,7 @@ public sealed class RepositoriesViewModel : Observable
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
             File.WriteAllText(
                 ConfigPath,
-                $"{{\n  \"models\": {{ {string.Join(", ", models)} }},\n  \"max_review_rounds\": {defaults.MaxReviewRounds}\n}}\n");
+                $"{{\n  \"models\": {{ {string.Join(", ", models)} }},\n  \"max_review_rounds\": {defaults.MaxReviewRounds},\n  \"language\": \"\"\n}}\n");
         }
 
         return ConfigPath;
