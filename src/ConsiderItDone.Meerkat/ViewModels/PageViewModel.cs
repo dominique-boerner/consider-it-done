@@ -12,8 +12,10 @@ public sealed record RepositoryChoice(string Path)
 }
 
 /// <summary>
-/// The page of the widget: start a run, the runs there are, and the one in view. It knows the runs
-/// of this Meerkat from the host and all others, such as those started at a terminal, from disk.
+/// The page of the widget. It shows one thing at a time, the one that counts now: the field for a
+/// task, the run at work or its question, or what came of it. Earlier runs wait folded below. It
+/// knows the runs of this Meerkat from the host and all others, such as those started at a
+/// terminal, from disk.
 /// </summary>
 public sealed class PageViewModel : Observable
 {
@@ -28,6 +30,8 @@ public sealed class PageViewModel : Observable
     private string _taskText = "";
     private string _startMessage = "";
     private bool _starting;
+    private bool _earlierOpen;
+    private IReadOnlyList<RunViewModel> _earlier = [];
 
     public PageViewModel(RunStore store, RunHost host, Action<Uri> openUrl)
     {
@@ -35,6 +39,7 @@ public sealed class PageViewModel : Observable
         _host = host;
         _openUrl = openUrl;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
+        ToggleEarlier = new Command(() => IsEarlierOpen = !IsEarlierOpen);
         _host.Changed += Merge;
     }
 
@@ -70,7 +75,8 @@ public sealed class PageViewModel : Observable
             if (!Set(ref _selected, value)) return;
             if (previous is not null) previous.IsSelected = false;
             if (value is not null) value.IsSelected = true;
-            Raise(nameof(HasSelected));
+            Raise(nameof(HasSelected), nameof(IsComposing));
+            RefreshEarlier();
             if (value is null) return;
             value.LoadDetails();
             if (IsWatched()) MarkSeen();
@@ -78,6 +84,49 @@ public sealed class PageViewModel : Observable
     }
 
     public bool HasSelected => Selected is not null;
+
+    /// <summary>True while no run is in view: the page asks what should be done.</summary>
+    public bool IsComposing => Selected is null;
+
+    /// <summary>The runs that are not in view, the newest first.</summary>
+    public IReadOnlyList<RunViewModel> Earlier
+    {
+        get => _earlier;
+        private set
+        {
+            if (Set(ref _earlier, value)) Raise(nameof(EarlierCount), nameof(ShowsEarlier));
+        }
+    }
+
+    public int EarlierCount => Earlier.Count;
+
+    /// <summary>Earlier runs are offered where nothing is at work: next to the field for a task and below a result.</summary>
+    public bool ShowsEarlier => Earlier.Count > 0 && Selected?.IsActive != true;
+
+    public bool IsEarlierOpen
+    {
+        get => _earlierOpen;
+        private set
+        {
+            if (Set(ref _earlierOpen, value)) Raise(nameof(EarlierArrow));
+        }
+    }
+
+    public string EarlierArrow => IsEarlierOpen ? "▾" : "▸";
+    public Command ToggleEarlier { get; }
+
+    /// <summary>Back to the field for a task. A run at work stays in view: it is the one thing that counts.</summary>
+    public void NewRun()
+    {
+        if (Selected?.IsActive != true) Selected = null;
+    }
+
+    private void RefreshEarlier()
+    {
+        var earlier = Runs.Where(run => run != Selected).ToList();
+        if (!earlier.SequenceEqual(Earlier)) Earlier = earlier;
+        Raise(nameof(ShowsEarlier));
+    }
 
     public RepositoryChoice? Repository
     {
@@ -170,7 +219,8 @@ public sealed class PageViewModel : Observable
             var known = run is not null;
             if (run is null)
             {
-                run = new RunViewModel(state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl);
+                run = new RunViewModel(
+                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, r => _ = RetryAsync(r), NewRun);
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
             }
@@ -195,9 +245,18 @@ public sealed class PageViewModel : Observable
             changed = true;
         }
 
-        if (Selected is null || !Runs.Contains(Selected))
-            Selected = Runs.FirstOrDefault(run => run.IsActive) ?? Runs.FirstOrDefault();
+        // One run at a time: one that is at work, or waits, is what the page shows. What ended
+        // stays in view until the user turns to something else; nothing that ended earlier is
+        // brought up by itself.
+        if (Selected is not null && !Runs.Contains(Selected)) Selected = null;
+        if (Selected?.IsActive != true
+            && Runs.Where(run => run.IsActive).OrderByDescending(run => run.IsWaiting).ThenByDescending(run => run.IsHosted).FirstOrDefault() is { } active)
+        {
+            Selected = active;
+        }
+
         Selected?.LoadDetails();
+        RefreshEarlier();
         Raise(nameof(HasRuns));
         if (changed) RunsChanged?.Invoke();
     }
@@ -221,6 +280,19 @@ public sealed class PageViewModel : Observable
         {
             _starting = false;
             Start.Refresh();
+        }
+    }
+
+    /// <summary>Starts the task of a run that did not get to its end once more, where it was started.</summary>
+    private async Task RetryAsync(RunViewModel run)
+    {
+        try
+        {
+            await StartAsync(run.State.RepoPath, run.Task);
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
+        {
+            run.PublishError = e.Message;
         }
     }
 

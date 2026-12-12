@@ -53,7 +53,10 @@ public sealed class WidgetTests : IDisposable
         var page = widget.Page;
 
         Assert.Null(widget.Status);
-        Assert.Contains("No runs yet", window.Texts());
+        // Nothing in view: the page asks what should be done, and that is all it shows.
+        Assert.True(page.IsComposing);
+        Assert.Contains("What should be done?", window.Texts());
+        Assert.DoesNotContain("Earlier runs", window.Texts());
 
         page.TaskText = "Add a greeting";
         Assert.True(page.Start.CanExecute(null));
@@ -72,9 +75,33 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Analysis: waits for you", widget.StatusCard.Lines[0].Text);
         Assert.Equal(5, widget.StatusCard.Lines.Count);
 
+        // The run is what the page shows now, under the task as its name; the field for a task is gone.
+        Assert.False(page.IsComposing);
+        Assert.Equal("Add a greeting", page.Selected!.Heading);
+        Assert.Equal("Waits for you · Analysis", page.Selected.Chip);
+        Assert.DoesNotContain("What should be done?", window.Texts());
+
+        // Aborting is asked for over the run, and the safe answer leaves it as it was.
+        page.Selected.AskAbort.Execute(null);
+        Headless.Settle();
+        Assert.Contains("Abort this run?", window.Texts());
+        page.Selected.KeepGoing.Execute(null);
+        Headless.Settle();
+        Assert.DoesNotContain("Abort this run?", window.Texts());
+
+        // The answer the analyst recommends is chosen; words of one's own take its place, and
+        // without either there is nothing to send.
         var questions = (QuestionsPrompt)page.Selected!.Prompt!;
+        var question = questions.Items[0];
+        Assert.True(question.Options[0].IsPicked);
+        Assert.True(questions.Submit.CanExecute(null));
+        question.Own = "goodbye";
+        Assert.False(question.Options[0].IsPicked);
+        Assert.Equal("goodbye", question.Answer);
+        question.Own = "";
         Assert.False(questions.Submit.CanExecute(null));
-        questions.Items[0].Options[0].Pick.Execute(null);
+        question.Options[0].Pick.Execute(null);
+        Headless.Picture(window, "question");
         questions.Submit.Execute(null);
 
         // The plan is shown and nothing is implemented before it is approved.
@@ -113,6 +140,14 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Nothing was pushed", window.Texts());
         Assert.Equal("", page.TaskText);
         Headless.Picture(window, "done");
+
+        // "New run" leads back to the field for a task; what ended waits under "Earlier runs".
+        page.Selected.NewRun.Execute(null);
+        Headless.Settle();
+        Assert.True(page.IsComposing);
+        Assert.Contains("What should be done?", window.Texts());
+        Assert.Contains("Earlier runs", window.Texts());
+        Assert.Equal(1, page.EarlierCount);
 
         window.Close();
         await widget.StopAsync(default);
@@ -180,6 +215,15 @@ public sealed class WidgetTests : IDisposable
         var widget = Widget();
         await widget.StartAsync(default);
         var window = Headless.Show(widget.View, height: 1000);
+        // What ended before is not brought up by itself: it waits, folded, below the field for a task.
+        await Headless.Until(() => widget.Page.EarlierCount == 1, "the run on disk");
+        Assert.True(widget.Page.IsComposing);
+        Assert.DoesNotContain("Plugins: the page of a plugin", window.Texts());
+        widget.Page.ToggleEarlier.Execute(null);
+        Headless.Settle();
+        Assert.Contains("Plugins: the page of a plugin names what it can do", window.Texts());
+        Headless.Picture(window, "start");
+        widget.Page.Earlier[0].Select.Execute(null);
         await Headless.Until(() => widget.Page.Selected?.HasJournal == true, "the journal of the run");
         var run = widget.Page.Selected!;
         var texts = window.Texts();
@@ -188,29 +232,50 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Pull request open", run.StatusLabel);
         Assert.Equal("8m 45s", run.TotalDuration);
         Assert.Contains("$13.58", texts);
-        Assert.Contains("Open pull request", window.ButtonWith("Open pull request").Content as string);
+        Assert.Equal("Pull request open", run.Chip);
+        Assert.Contains("Open pull request", texts);
+        Assert.Contains("New run", texts);
+        Assert.False(run.CanRetry);
         Assert.Equal("#336", run.Stages[^1].Detail);
 
-        // What needs a look is drawn up from the journal and stands above everything else of it.
-        Assert.Equal("Needs a look · 2", run.AttentionHeading);
-        Assert.True(texts.IndexOf("AbilityDetailsText changed", StringComparison.Ordinal) < texts.IndexOf("PULL REQUEST", StringComparison.Ordinal));
+        // The timeline gives a stage the width of its time, and says below what each took.
+        Assert.True(run.Stages[1].Weight > run.Stages[0].Weight);
+        Assert.Equal("no findings", run.Stages[2].Note);
+        Assert.Equal("", run.Stages[^1].Note);
+
+        // What to check in the review and what is left to do are drawn up from the journal, apart
+        // from each other, and stand above everything else of it.
+        Assert.Equal(("Changed from the plan", 1), (run.Changed.Title, run.Changed.Count));
+        Assert.Equal(("Left open", 1), (run.LeftOpen.Title, run.LeftOpen.Count));
+        Assert.False(run.Changed.HasMore);
+        Assert.True(texts.IndexOf("AbilityDetailsText changed", StringComparison.Ordinal) < texts.IndexOf("Pull request\n", StringComparison.Ordinal));
 
         // The pull request in its own first words, with what it closes and how large it is.
         Assert.Equal("The page of a plugin now shows what the row shows. It names what needs trust.", run.PrSummary);
-        Assert.Equal("Closes #332  ·  1 commit d1ac1ae  ·  713 changed files", run.PrMeta);
+        Assert.Equal("#336  ·  Closes #332  ·  1 commit d1ac1ae  ·  713 changed files", run.PrMeta);
         Assert.DoesNotContain("Nothing found.", texts.Replace("Round 1: nothing found.", ""));
 
         // The journal by stage, folded: the kinds are counted, the entries wait for a click.
         Assert.Equal(["Analysis", "Implementation", "Review"], run.Journal.Select(stage => stage.Stage));
         Assert.Equal(["1 question", "1 answer", "2 assumptions", "1 human"], run.Journal[0].Kinds.Select(kind => kind.Text));
         Assert.Contains("9 entries", texts);
-        Assert.DoesNotContain("Three tests instead of one.", texts);
+        Assert.False(run.IsJournalOpen);
+        Assert.DoesNotContain("Analysis\n", texts.Replace("Analysis\n2m 40s", ""));
         Headless.Picture(window, "finished");
 
+        run.ToggleJournal.Execute(null);
+        Headless.Settle();
+        Assert.DoesNotContain("Three tests instead of one.", window.Texts());
         run.Journal[1].Toggle.Execute(null);
+        run.Changed.Items[0].Toggle.Execute(null);
         Headless.Settle();
         Assert.Contains("Three tests instead of one.", window.Texts());
         Headless.Picture(window, "finished-open");
+
+        // Back to the field for a task, with this run among the earlier ones.
+        run.NewRun.Execute(null);
+        Assert.True(widget.Page.IsComposing);
+        Assert.Equal(1, widget.Page.EarlierCount);
 
         window.Close();
         await widget.StopAsync(default);
@@ -237,11 +302,20 @@ public sealed class WidgetTests : IDisposable
 
         Assert.Equal("Analysis", run.StatusLabel);
         Assert.Equal("analysis", run.StatusText);
+        Assert.StartsWith("Analysis", run.Chip);
+        Assert.Equal("so far", run.JournalSummary);
+
+        // One run at a time: while it is at work there is neither a field for a task nor a way to one.
+        Assert.False(widget.Page.IsComposing);
+        Assert.False(widget.Page.ShowsEarlier);
+        Assert.DoesNotContain("New run", window.Texts());
+        widget.Page.NewRun();
+        Assert.Same(run, widget.Page.Selected);
         Assert.True(run.Stages[0].IsCurrent);
         Assert.True(run.Stages[1].IsAhead);
         Assert.Equal([("Grep", "PluginAbilities|PluginAbility", false), ("Glob", "docs/plugins/**", false), ("", "Looking for the contract", true)],
             run.Activity.Select(row => (row.Tool, row.Subject, row.IsLatest)));
-        Assert.Contains("ACTIVITY", window.Texts());
+        Assert.Contains("PluginAbilities|PluginAbility", window.Texts());
 
         // Not worked here, so there is nothing to abort from here.
         Assert.False(run.ShowsAbort);
@@ -273,7 +347,53 @@ public sealed class WidgetTests : IDisposable
         Assert.Null(run.Prompt);
         Assert.Contains("Waits for you in the terminal it was started in: 2 questions for you", window.Texts());
         Assert.Contains("(in the terminal it was started in)", Assert.Single(widget.Alerts).Detail);
-        Assert.Contains("To start runs here, name the repositories", window.Texts());
+        Assert.Equal("Waits for you · Analysis", run.Chip);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_that_stopped_says_why_and_can_be_started_again() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "The row of an installed plugin names what is to be weighed", default);
+        state.Status = RunStatus.Failed;
+        state.Error = "The implementer changed nothing.";
+        state.Stage(StageId.Analysis).Status = StageStatus.Done;
+        state.Stage(StageId.Analysis).Round = 1;
+        state.Stage(StageId.Analysis).Seconds = 90;
+        state.Stage(StageId.Implementation).Status = StageStatus.Failed;
+        state.Stage(StageId.Implementation).Round = 1;
+        state.Stage(StageId.Implementation).Seconds = 30;
+        _store.Save(state);
+        _store.AppendJournal(state.Id, new JournalEntry { Stage = StageId.Analysis, Kind = JournalKind.Human, Text = "Plan approved.", Time = DateTimeOffset.UtcNow });
+        _store.AppendJournal(state.Id, new JournalEntry { Stage = StageId.Implementation, Kind = JournalKind.Note, Text = "Nothing to change was found.", Time = DateTimeOffset.UtcNow });
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        await Headless.Until(() => widget.Page.EarlierCount == 1, "the run on disk");
+        widget.Page.Earlier[0].Select.Execute(null);
+        await Headless.Until(() => widget.Page.Selected?.HasJournal == true, "the journal of the run");
+        var failed = widget.Page.Selected!;
+
+        // Why it stopped stands out, and the last entries are open: the reason is there.
+        Assert.Equal("failed", failed.Chip);
+        Assert.True(failed.HasError);
+        Assert.Contains("The implementer changed nothing.", window.Texts());
+        Assert.Equal("last entries", failed.JournalSummary);
+        Assert.True(failed.IsJournalOpen);
+        Assert.Contains("Nothing to change was found.", window.Texts());
+        Assert.DoesNotContain("Plan approved.", window.Texts());
+        Headless.Picture(window, "failed");
+
+        // "Retry" starts the same task again, in the same repository, and that run comes into view.
+        Assert.True(failed.CanRetry);
+        failed.Retry.Execute(null);
+        await Headless.Until(() => widget.Page.Selected is { IsActive: true } again && again != failed, "the new run");
+        Assert.Equal(failed.Task, widget.Page.Selected!.Task);
+        Assert.Equal(1, widget.Page.EarlierCount);
 
         window.Close();
         await widget.StopAsync(default);

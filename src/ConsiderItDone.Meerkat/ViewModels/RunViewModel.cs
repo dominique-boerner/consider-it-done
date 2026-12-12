@@ -13,10 +13,29 @@ public sealed partial class StageRow : Observable
     private string _duration = "";
     private string _detail = "";
     private bool _touched;
+    private double _weight;
 
-    public StageRow(StageId id) => Name = id == StageId.Publish ? "PR" : id.ToString();
+    public StageRow(StageId id)
+    {
+        Name = id == StageId.Publish ? "PR" : id.ToString();
+        IsLast = id == StageId.Publish;
+    }
 
     public string Name { get; }
+
+    /// <summary>True for the last stage, after which the line of the stages has no dot.</summary>
+    public bool IsLast { get; }
+    public bool IsNotLast => !IsLast;
+
+    /// <summary>How long the stage worked so far.</summary>
+    public double Seconds { get; private set; }
+
+    /// <summary>The share of the timeline the stage takes: its time, or for a stage ahead a share like the others.</summary>
+    public double Weight
+    {
+        get => _weight;
+        set => Set(ref _weight, value);
+    }
 
     public string Duration
     {
@@ -27,8 +46,14 @@ public sealed partial class StageRow : Observable
     public string Detail
     {
         get => _detail;
-        private set => Set(ref _detail, value);
+        private set
+        {
+            if (Set(ref _detail, value)) Raise(nameof(Note));
+        }
     }
+
+    /// <summary>What the timeline says next to the time. The pull request has its own place on the page.</summary>
+    public string Note => IsLast ? "" : Detail;
 
     /// <summary>A glyph of the icon font of the theme. A stage at work shows a spinner instead.</summary>
     public string Icon => _status switch
@@ -70,7 +95,8 @@ public sealed partial class StageRow : Observable
             Raise(nameof(HasIcon), nameof(IsDone), nameof(IsRunning), nameof(IsWaiting), nameof(IsFailed), nameof(IsCurrent));
 
         IsTouched = stage.Round > 0;
-        var duration = Durations.Text(frozen ? stage.Seconds : stage.Elapsed);
+        Seconds = frozen ? stage.Seconds : stage.Elapsed;
+        var duration = Durations.Text(Seconds);
         Duration = stage.Round > 1 ? $"{duration}  ×{stage.Round}".Trim() : duration;
 
         // A tile is narrow: of the address of a pull request its number is enough.
@@ -103,6 +129,70 @@ public sealed class JournalRow(JournalEntry entry)
     /// <summary>What the user should read before merging: where the agents left the plan, what is open, what was refused.</summary>
     public bool IsNotable { get; } = entry.Kind is JournalKind.Deviation or JournalKind.Open or JournalKind.Rejected;
     public bool IsHuman { get; } = entry.Kind is JournalKind.Human or JournalKind.Answer;
+}
+
+/// <summary>One thing to read before the result is taken over. A line until it is opened.</summary>
+public sealed class NoteItem : Observable
+{
+    private bool _isOpen;
+
+    public NoteItem(string text)
+    {
+        Text = text.ReplaceLineEndings(" ");
+        Toggle = new Command(() => IsOpen = !IsOpen);
+    }
+
+    public string Text { get; }
+    public Command Toggle { get; }
+
+    public bool IsOpen
+    {
+        get => _isOpen;
+        private set
+        {
+            if (Set(ref _isOpen, value)) Raise(nameof(IsFolded), nameof(Arrow));
+        }
+    }
+
+    public bool IsFolded => !IsOpen;
+    public string Arrow => IsOpen ? "▾" : "▸";
+}
+
+/// <summary>
+/// What the journal holds of one sort that the user should read: where the result left the plan,
+/// which is checked in the review, or what is left to do after it. The first few, the rest on request.
+/// </summary>
+public sealed class NoteList : Observable
+{
+    private const int First = 3;
+    private readonly IReadOnlyList<NoteItem> _all;
+    private bool _showsAll;
+
+    public NoteList(string title, string hint, bool isWarning, IEnumerable<string> texts)
+    {
+        Title = title;
+        Hint = hint;
+        IsWarning = isWarning;
+        _all = texts.Select(text => new NoteItem(text)).ToList();
+        ToggleAll = new Command(() =>
+        {
+            _showsAll = !_showsAll;
+            Raise(nameof(Items), nameof(AllLabel));
+        });
+    }
+
+    public string Title { get; }
+    public string Hint { get; }
+
+    /// <summary>True for what is checked now, false for what can wait: a yellow dot or a grey one.</summary>
+    public bool IsWarning { get; }
+    public bool IsQuiet => !IsWarning;
+    public int Count => _all.Count;
+    public bool HasAny => Count > 0;
+    public bool HasMore => Count > First;
+    public IReadOnlyList<NoteItem> Items => _showsAll ? _all : _all.Take(First).ToList();
+    public string AllLabel => _showsAll ? "Show less" : $"Show all {Count}";
+    public Command ToggleAll { get; }
 }
 
 /// <summary>How many entries of a kind a stage wrote: "7 assumptions".</summary>
@@ -188,7 +278,13 @@ public sealed partial class RunViewModel : Observable
     private IReadOnlyList<ActivityRow> _activity = [];
     private string[] _activityLines = [];
     private object? _prompt;
-    private IReadOnlyList<JournalRow> _attention = [];
+    private NoteList _changed = new("", "", true, []);
+    private NoteList _leftOpen = new("", "", false, []);
+    private string _chip = "";
+    private bool _journalOpen;
+    private bool _journalTouched;
+    private int _findings;
+    private double _weightStamp;
     private IReadOnlyList<JournalGroup> _journal = [];
     private int _journalCount;
     private string _prTitle = "";
@@ -204,8 +300,16 @@ public sealed partial class RunViewModel : Observable
     private (DateTime Journal, DateTime Pr) _loaded;
 
     public RunViewModel(
-        RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl)
+        RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
+        Action<RunViewModel>? retry = null, Action? newRun = null)
     {
+        Retry = new Command(() => retry?.Invoke(this), () => CanRetry);
+        NewRun = new Command(() => newRun?.Invoke());
+        ToggleJournal = new Command(() =>
+        {
+            _journalTouched = true;
+            IsJournalOpen = !IsJournalOpen;
+        });
         _store = store;
         _state = state;
         Id = state.Id;
@@ -249,7 +353,7 @@ public sealed partial class RunViewModel : Observable
         private set
         {
             if (Set(ref _kind, value))
-                Raise(nameof(IsRunning), nameof(IsWaiting), nameof(IsDone), nameof(IsBad), nameof(IsIdle), nameof(Icon));
+                Raise(nameof(IsRunning), nameof(IsWaiting), nameof(IsDone), nameof(IsBad), nameof(IsIdle), nameof(Icon), nameof(IsEnded), nameof(IsStopped), nameof(CanRetry), nameof(JournalSummary));
         }
     }
 
@@ -258,6 +362,30 @@ public sealed partial class RunViewModel : Observable
     public bool IsDone => Kind == RunKind.Done;
     public bool IsBad => Kind is RunKind.Failed or RunKind.Interrupted;
     public bool IsActive => Kind is RunKind.Running or RunKind.Waiting;
+    public bool IsEnded => !IsActive;
+
+    /// <summary>Stopped by the user: neither good nor bad, so it is shown grey.</summary>
+    public bool IsStopped => Kind == RunKind.Aborted;
+
+    /// <summary>A run that did not get to its end can be started again with the same task.</summary>
+    public bool CanRetry => Kind is RunKind.Failed or RunKind.Aborted or RunKind.Interrupted;
+
+    /// <summary>What the page calls the run: the task, until the pull request has a better name for it.</summary>
+    public string Heading => PrTitle.Length > 0 ? PrTitle : Title;
+
+    /// <summary>The state next to the timeline: "Analysis · 3s", "Waits for you · Analysis", "Pull request open".</summary>
+    public string Chip
+    {
+        get => _chip;
+        private set => Set(ref _chip, value);
+    }
+
+    /// <summary>Changes when the shares of the timeline do, so that it is laid out again.</summary>
+    public double WeightStamp
+    {
+        get => _weightStamp;
+        private set => Set(ref _weightStamp, value);
+    }
 
     /// <summary>True for everything but a run at work, which shows a spinner where the others show an icon.</summary>
     public bool IsIdle => !IsRunning;
@@ -301,7 +429,7 @@ public sealed partial class RunViewModel : Observable
         get => _message;
         private set
         {
-            if (Set(ref _message, value)) Raise(nameof(HasMessage));
+            if (Set(ref _message, value)) Raise(nameof(HasMessage), nameof(HasError), nameof(HasNote));
         }
     }
 
@@ -310,8 +438,15 @@ public sealed partial class RunViewModel : Observable
     public bool MessageIsBad
     {
         get => _messageIsBad;
-        private set => Set(ref _messageIsBad, value);
+        private set
+        {
+            if (Set(ref _messageIsBad, value)) Raise(nameof(HasError), nameof(HasNote));
+        }
     }
+
+    /// <summary>Why the run stopped, which stands out; as opposed to a remark such as where it waits.</summary>
+    public bool HasError => HasMessage && MessageIsBad;
+    public bool HasNote => HasMessage && !MessageIsBad;
 
     /// <summary>What the agent at work did last, the newest at the end.</summary>
     public IReadOnlyList<ActivityRow> Activity
@@ -336,18 +471,40 @@ public sealed partial class RunViewModel : Observable
 
     public bool HasPrompt => Prompt is not null;
 
-    /// <summary>The entries of the journal that are worth reading before anything else.</summary>
-    public IReadOnlyList<JournalRow> Attention
+    /// <summary>Where the result left the plan: what the user checks when they review it.</summary>
+    public NoteList Changed
     {
-        get => _attention;
+        get => _changed;
+        private set => Set(ref _changed, value);
+    }
+
+    /// <summary>What is left to do after this run: open points, and findings the implementer refused.</summary>
+    public NoteList LeftOpen
+    {
+        get => _leftOpen;
+        private set => Set(ref _leftOpen, value);
+    }
+
+    /// <summary>Whether the journal is unfolded. It is how the result came to be, so it waits below until asked for.</summary>
+    public bool IsJournalOpen
+    {
+        get => _journalOpen;
         private set
         {
-            if (Set(ref _attention, value)) Raise(nameof(HasAttention), nameof(AttentionHeading));
+            if (Set(ref _journalOpen, value)) Raise(nameof(JournalArrow));
         }
     }
 
-    public bool HasAttention => Attention.Count > 0;
-    public string AttentionHeading => $"Needs a look · {Attention.Count}";
+    public string JournalArrow => IsJournalOpen ? "▾" : "▸";
+
+    /// <summary>What stands next to "What happened": how much there is, or that it is not all yet.</summary>
+    public string JournalSummary => Kind switch
+    {
+        RunKind.Running or RunKind.Waiting => "so far",
+        RunKind.Failed or RunKind.Interrupted => "last entries",
+        _ when _findings > 0 => $"{JournalCount}  ·  {_findings} review finding{(_findings == 1 ? "" : "s")}",
+        _ => JournalCount,
+    };
 
     /// <summary>The journal, by stage.</summary>
     public IReadOnlyList<JournalGroup> Journal
@@ -355,7 +512,7 @@ public sealed partial class RunViewModel : Observable
         get => _journal;
         private set
         {
-            if (Set(ref _journal, value)) Raise(nameof(HasJournal), nameof(JournalCount));
+            if (Set(ref _journal, value)) Raise(nameof(HasJournal), nameof(JournalCount), nameof(JournalSummary));
         }
     }
 
@@ -365,7 +522,10 @@ public sealed partial class RunViewModel : Observable
     public string PrTitle
     {
         get => _prTitle;
-        private set => Set(ref _prTitle, value);
+        private set
+        {
+            if (Set(ref _prTitle, value)) Raise(nameof(Heading));
+        }
     }
 
     /// <summary>The whole text of the pull request, as Markdown.</summary>
@@ -504,6 +664,9 @@ public sealed partial class RunViewModel : Observable
     public Command Publish { get; }
     public Command OpenPr { get; }
     public Command TogglePrText { get; }
+    public Command Retry { get; }
+    public Command NewRun { get; }
+    public Command ToggleJournal { get; }
 
     public void Update(RunState state, bool hosted, object? prompt)
     {
@@ -528,17 +691,25 @@ public sealed partial class RunViewModel : Observable
         {
             var rows = _store.ReadJournal(Id).Select(entry => (entry.Stage, Row: new JournalRow(entry))).ToList();
             _journalCount = rows.Count;
-            Attention = rows.Where(row => row.Row.IsNotable).Select(row => row.Row).ToList();
+            _findings = rows.Count(row => row.Row.Entry == JournalKind.Finding);
+            Changed = new NoteList(
+                "Changed from the plan", "check these in the review", true,
+                rows.Where(row => row.Row.Entry == JournalKind.Deviation).Select(row => row.Row.Text));
+            LeftOpen = new NoteList(
+                "Left open", "follow-ups", false,
+                rows.Where(row => row.Row.Entry is JournalKind.Open or JournalKind.Rejected).Select(row => row.Row.Text));
+            var last = rows.Count > 0 ? rows.Max(row => row.Stage) : StageId.Analysis;
             Journal = rows
                 .GroupBy(row => row.Stage)
                 .OrderBy(group => group.Key)
                 .Select(group => new JournalGroup(
                     group.Key,
                     group.Select(row => row.Row).ToList(),
-                    _openGroups.GetValueOrDefault(group.Key),
+                    // Where a run stopped, its last stage is where the reason stands.
+                    _openGroups.GetValueOrDefault(group.Key, IsBad && group.Key == last),
                     (stage, open) => _openGroups[stage] = open))
                 .ToList();
-            Raise(nameof(JournalCount));
+            Raise(nameof(JournalCount), nameof(JournalSummary));
             PrBody = File.Exists(prPath) ? RunStore.ReadShared(prPath).Trim() : "";
             _loaded = stamp;
         }
@@ -572,6 +743,12 @@ public sealed partial class RunViewModel : Observable
         foreach (var (row, stage) in Stages.Zip(_state.Stages)) row.Update(stage, frozen: !IsActive);
         TotalDuration = Durations.Text(_state.Stages.Sum(stage => IsActive ? stage.Elapsed : stage.Seconds));
 
+        // The timeline: a stage as wide as it took. One that is ahead, or took a moment only, still has to be seen.
+        var worked = Stages.Where(row => row.IsTouched).Select(row => Math.Max(row.Seconds, 20)).ToList();
+        var ahead = !IsActive ? 0 : worked.Count > 0 ? worked.Average() : 1;
+        foreach (var row in Stages) row.Weight = row.IsTouched ? Math.Max(row.Seconds, 20) : ahead;
+        WeightStamp = Stages.Select((row, i) => row.Weight * (i + 1)).Sum();
+
         // While the run waits, what the agent did last is no longer what is going on.
         var lines = Kind == RunKind.Running ? current.Activity.TakeLast(6).ToArray() : [];
         if (!lines.SequenceEqual(_activityLines))
@@ -595,6 +772,16 @@ public sealed partial class RunViewModel : Observable
             _ => "Failed",
         };
         StatusText = StatusLabel.ToLowerInvariant();
+        Chip = Kind switch
+        {
+            RunKind.Running when Durations.Text(current.Elapsed) is { Length: > 0 } time => $"{currentName} · {time}",
+            RunKind.Waiting => $"Waits for you · {currentName}",
+            RunKind.Running or RunKind.Done => StatusLabel,
+            _ => StatusText,
+        };
+
+        // A run that stopped shows why without a click, unless the user folded it away.
+        if (IsBad && !_journalTouched) IsJournalOpen = true;
 
         (Message, MessageIsBad) = Kind switch
         {
@@ -613,6 +800,7 @@ public sealed partial class RunViewModel : Observable
     private string Meta()
     {
         var parts = new List<string>();
+        if (PullRequest().Match(PrUrl) is { Success: true } pull) parts.Add($"#{pull.Groups[1].Value}");
         if (Closes().Match(PrBody) is { Success: true } closes) parts.Add($"{closes.Groups[1].Value} #{closes.Groups[2].Value}");
         if (_state.Commits > 0)
             parts.Add($"{_state.Commits} commit{(_state.Commits == 1 ? "" : "s")} {_state.HeadCommit}".TrimEnd());
@@ -623,13 +811,17 @@ public sealed partial class RunViewModel : Observable
 
     private void RefreshCommands()
     {
-        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsHosted));
+        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry));
+        Retry.Refresh();
         AskAbort.Refresh();
         Abort.Refresh();
         Publish.Refresh();
     }
 
     private static DateTime Stamp(string path) => File.Exists(path) ? File.GetLastWriteTimeUtc(path) : default;
+
+    [GeneratedRegex(@"/(?:pull|merge_requests)/(\d+)/?$")]
+    private static partial Regex PullRequest();
 
     [GeneratedRegex(@"\b(Closes|Fixes|Resolves) #(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex Closes();

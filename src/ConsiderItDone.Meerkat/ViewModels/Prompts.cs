@@ -6,22 +6,55 @@ namespace ConsiderItDone.Meerkat.ViewModels;
 // answer goes back to the pipeline, which has been waiting for it.
 
 /// <summary>One of the answers the analyst suggests to a question.</summary>
-public sealed class AnswerOption(string text, Action<string> pick)
+public sealed class AnswerOption(string text, Action<string> pick) : Observable
 {
+    private bool _isPicked;
+
     public string Text { get; } = text;
     public Command Pick { get; } = new(() => pick(text));
+
+    /// <summary>True for the option that is the answer right now.</summary>
+    public bool IsPicked
+    {
+        get => _isPicked;
+        set => Set(ref _isPicked, value);
+    }
 }
 
 public sealed class QuestionItem : Observable
 {
     private string _answer = "";
+    private string _own = "";
 
     public QuestionItem(AnalysisQuestion question, Action changed)
     {
         Question = question.Question;
         Why = question.Why.Trim();
-        Options = question.Options.Where(o => o.Trim().Length > 0).Distinct().Select(o => new AnswerOption(o, text => Answer = text)).ToList();
+        Options = question.Options.Where(o => o.Trim().Length > 0).Distinct().Select(o => new AnswerOption(o, Pick)).ToList();
         Changed = changed;
+
+        // The analyst puts its recommendation first. It is chosen, so that agreeing is one click;
+        // nothing is answered before the user says so.
+        if (Options.Count > 0) Pick(Options[0].Text);
+    }
+
+    /// <summary>An answer in the user's own words, which takes the place of any option.</summary>
+    public string Own
+    {
+        get => _own;
+        set
+        {
+            if (!Set(ref _own, value ?? "")) return;
+            if (_own.Trim().Length > 0) Answer = _own;
+            else if (Options.All(option => option.Text != Answer)) Answer = "";
+        }
+    }
+
+    private void Pick(string text)
+    {
+        _own = "";
+        Raise(nameof(Own));
+        Answer = text;
     }
 
     public string Question { get; }
@@ -35,18 +68,20 @@ public sealed class QuestionItem : Observable
         get => _answer;
         set
         {
-            if (Set(ref _answer, value ?? "")) Changed();
+            if (!Set(ref _answer, value ?? "")) return;
+            foreach (var option in Options) option.IsPicked = option.Text == _answer;
+            Changed?.Invoke();
         }
     }
 
-    private Action Changed { get; }
+    private Action? Changed { get; }
 }
 
 public sealed class QuestionsPrompt
 {
     public QuestionsPrompt(IReadOnlyList<AnalysisQuestion> questions, Action<IReadOnlyList<string>> answer)
     {
-        Items = questions.Select(q => new QuestionItem(q, () => Submit!.Refresh())).ToList();
+        Items = questions.Select(q => new QuestionItem(q, () => Submit?.Refresh())).ToList();
         Submit = new Command(
             () => answer(Items.Select(i => i.Answer.Trim()).ToList()),
             () => Items.All(i => i.Answer.Trim().Length > 0));
