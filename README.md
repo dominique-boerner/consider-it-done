@@ -124,15 +124,19 @@ them can show a run. `CID_HOME` moves the folder.
 {
   "models": { "analysis": "opus", "implementation": "sonnet", "review": "opus", "report": "sonnet" },
   "max_review_rounds": 3,
+  "fix_minor_findings": true,
   "branch_prefix": "cid/",
   "remote": "origin",
   "agent_timeout_minutes": 60,
+  "implementer_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
   "implementer_allowed_tools": ["Bash", "PowerShell"],
   "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"]
 }
 ```
 
-A stage without a model uses the default of your Claude Code. The agents run with your Claude
+Without `models`, the analyst runs on `opus`, the reporter on `sonnet`, and the implementer and the
+reviewer on the default of your Claude Code. Name a stage to change that; an empty name
+(`"analysis": ""`) gives it the default of your Claude Code as well. The agents run with your Claude
 Code settings and the `CLAUDE.md` of the repository, so its conventions apply to them.
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
@@ -143,6 +147,11 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 - The implementer can run any command, because it has to build and test. It works in a
   worktree, but that is a convention and not a sandbox. Narrow `implementer_allowed_tools`
   if you want less, for example `["Bash(npm *)", "Bash(dotnet *)"]`.
+- What a run costs is mostly context that is read again with every step an agent takes. The
+  implementer therefore gets a short list of tools (`implementer_tools`; an empty list gives
+  it all of Claude Code's, at about twice the context per step), the analyst hands it the
+  files to start from, and the reporter writes from the journal instead of reading the
+  change. For the same reason the analyst and the reporter run on smaller models unless you say otherwise.
 - A run starts from a commit. Uncommitted changes in your checkout are not part of it.
 - When the analyst finds that a task should not be worked at all, such as one that builds on
   code the checkout lacks, it says so next to its plan. Abort then; approving has the
@@ -160,6 +169,11 @@ dotnet build src/ConsiderItDone.Meerkat -c Release -t:InstallPlugin
 
 Exit Meerkat before, as a loaded plugin keeps its files open, and start it afterwards. Then name
 the repositories runs may work in, in the settings of the widget.
+
+The plugin brings `cid` along, in the folder `cli` next to it, so that Meerkat and the terminal
+are one installation at one version. "Set up cid" in the settings of the widget points the
+terminal to that copy: `~/.consider-it-done/bin` then holds only two starters, and
+`install.ps1` is not needed. The copy needs the .NET runtime on the machine.
 
 - **The page** starts a run from a task you type or paste, lists the runs, and shows the one in
   view: the pipeline with its stages, what the agent at work is doing, the journal and the pull

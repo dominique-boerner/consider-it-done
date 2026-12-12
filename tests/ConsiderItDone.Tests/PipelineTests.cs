@@ -58,12 +58,26 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(["Which greeting?"], ui.Asked);
 
         // The reviewer sent the change back once; the implementer fixed it in its own session.
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Select(c => c.Name));
         var implementation = agent.Calls.Single(c => c.Name == "implementation");
-        var fix = agent.Calls.Single(c => c.Name == "fix");
+        var fix = agent.Calls.First(c => c.Name == "fix");
+
+        // What does not block goes to the implementer once the review has passed, and is not
+        // reviewed again: the implementer is told so, and the journal says it for the report.
+        var afterwards = agent.Calls.Last(c => c.Name == "fix");
+        Assert.Contains("R2-1", afterwards.Prompt);
+        Assert.Contains("Nobody reviews your change again", afterwards.Prompt);
+        Assert.Contains("The reviewer reads your reason in the next round", fix.Prompt);
         Assert.True(fix.Resume);
         Assert.Equal(implementation.SessionId, fix.SessionId);
         Assert.Contains("R1-1", fix.Prompt);
+
+        // The implementer starts from what the analyst read, with a short list of tools: every
+        // tool is described anew in every step it takes.
+        Assert.Contains("README.md: says where such files go", implementation.Prompt);
+        Assert.Contains("Edit", implementation.Tools!);
+        Assert.DoesNotContain("Agent", implementation.Tools!);
+        Assert.Equal(implementation.Tools!, fix.Tools!);
 
         // Reviewers start fresh, read only, and never see how the implementer reasoned.
         var reviews = agent.Calls.Where(c => c.Name == "review").ToList();
@@ -86,8 +100,22 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(journal, e => e is { Kind: JournalKind.Finding, Ref: "R1-1" });
         Assert.Contains(journal, e => e is { Kind: JournalKind.Fixed, Ref: "R1-1" });
         Assert.Contains(journal, e => e is { Kind: JournalKind.Finding, Ref: "R2-1" });
+        Assert.Contains(journal, e => e is { Kind: JournalKind.Rejected, Ref: "R2-1" });
+        Assert.Contains(journal, e => e.Kind == JournalKind.Note && e.Text.Contains("was not reviewed again"));
         var report = agent.Calls.Single(c => c.Name == "report");
         Assert.Contains("Implementation / Fixed (R1-1)", report.Prompt);
+
+        // It writes from that and from what the implementer said it did, not from reading the change.
+        Assert.Contains(FakeAgent.Reasoning, report.Prompt);
+
+        // The steps for a retest come from the one who built it. The report itself stays short:
+        // the pipeline folds the journal in below it, word for word.
+        Assert.Contains("1. Open greeting.txt: it says hello.", report.Prompt);
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
+        Assert.StartsWith("## Summary", text);
+        Assert.Contains(Texts.RunDetailsStart, text);
+        Assert.Contains("- *fixed R1-1:* Spelled it right.", text);
+        Assert.EndsWith("</details>\n", text.ReplaceLineEndings("\n"));
 
         // The result is a branch with two commits and a pull request text; nothing was pushed,
         // and the checkout of the user is as it was.
@@ -202,6 +230,52 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains("The code this builds on is not here.", state.Error);
     }
 
+    [Fact]
+    public void The_terminal_can_be_pointed_to_the_cid_a_plugin_brought()
+    {
+        // A cid of its own in the bin folder, as install.ps1 leaves it, and one that came with a plugin.
+        var bin = Terminal.BinDirectory(_store);
+        var cli = Path.Combine(_root, "plugin", "cli");
+        Directory.CreateDirectory(bin);
+        Directory.CreateDirectory(cli);
+        File.WriteAllText(Terminal.ProgramIn(bin), "old");
+        File.WriteAllText(Path.Combine(bin, "ConsiderItDone.Core.dll"), "old");
+        File.WriteAllText(Terminal.ProgramIn(cli), "new");
+        Assert.Equal(TerminalLink.Elsewhere, Terminal.State(_store, cli));
+
+        Terminal.Link(_store, cli, addToPath: false);
+
+        // Only the two starters are left, and they start the copy of the plugin.
+        Assert.Equal(TerminalLink.Here, Terminal.State(_store, cli));
+        var left = Directory.EnumerateFiles(bin).Select(Path.GetFileNameWithoutExtension).Order().ToList();
+        Assert.Equal(["cid", "consider-it-done"], left);
+        Assert.All(Directory.EnumerateFiles(bin), starter => Assert.Contains(Terminal.ProgramIn(cli), File.ReadAllText(starter)));
+        Assert.Equal(TerminalLink.Elsewhere, Terminal.State(_store, Path.Combine(_root, "another", "cli")));
+
+        // Nothing to point to, and the bin folder itself, are refused.
+        Assert.Throws<PipelineException>(() => Terminal.Link(_store, Path.Combine(_root, "nothing"), addToPath: false));
+        File.WriteAllText(Terminal.ProgramIn(bin), "own");
+        Assert.Throws<PipelineException>(() => Terminal.Link(_store, bin, addToPath: false));
+    }
+
+    [Fact]
+    public void A_stage_nobody_named_runs_on_its_default_model()
+    {
+        var untouched = new CidConfig();
+        Assert.Equal("opus", untouched.ModelFor("analysis"));
+        Assert.Equal("sonnet", untouched.ModelFor("report"));
+        Assert.Null(untouched.ModelFor("implementation"));
+        Assert.Null(untouched.ModelFor("review"));
+
+        // Naming one stage leaves the others as they were; an empty name asks for Claude Code's own default.
+        Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
+        File.WriteAllText(_store.ConfigPath, """{ "models": { "review": "opus", "analysis": "" } }""");
+        var set = CidConfig.Load(_store, null);
+        Assert.Equal("opus", set.ModelFor("review"));
+        Assert.Null(set.ModelFor("analysis"));
+        Assert.Equal("sonnet", set.ModelFor("report"));
+    }
+
     [Theory]
     [InlineData("Add a dark theme to the settings", "add-a-dark-theme-to-the-settings")]
     [InlineData("Größe ändern!", "groesse-aendern")]
@@ -270,6 +344,7 @@ public sealed class PipelineTests : IDisposable
                         Understanding = "A file greeting.txt that says hello.",
                         Plan = ["Write greeting.txt with the word hello"],
                         Assumptions = ["Lower case"],
+                        Files = ["README.md: says where such files go"],
                     };
                     break;
                 case "implementation" when ImplementsNothing:
@@ -283,6 +358,7 @@ public sealed class PipelineTests : IDisposable
                         CommitMessage = "Add greeting",
                         Assumptions = ["A trailing newline is wanted"],
                         Verification = "Nothing to build.",
+                        HowToTest = ["Open greeting.txt: it says hello."],
                     };
                     break;
                 case "review":
@@ -293,6 +369,13 @@ public sealed class PipelineTests : IDisposable
                         Findings = _reviews == 1 || AlwaysBlocking
                             ? [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Typo", Detail = "It says helo." }]
                             : [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }],
+                    };
+                    break;
+                case "fix" when request.Prompt.Contains("R2-1"):
+                    result = new FixResult
+                    {
+                        CommitMessage = "Nothing",
+                        Responses = [new FindingResponse { FindingId = "R2-1", Action = "rejected", Note = "A test is outside the requirements." }],
                     };
                     break;
                 case "fix":

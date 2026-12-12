@@ -178,6 +178,8 @@ public sealed class Pipeline
             Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), Schemas.Implementation, session),
             ct);
 
+        _implementationSummary = result.Summary.Trim();
+        _howToTest = result.HowToTest;
         JournalAll(StageId.Implementation, JournalKind.Assumption, result.Assumptions);
         JournalAll(StageId.Implementation, JournalKind.Decision, result.Decisions);
         JournalAll(StageId.Implementation, JournalKind.Deviation, result.Deviations);
@@ -186,6 +188,7 @@ public sealed class Pipeline
             Journal(StageId.Implementation, JournalKind.Note, $"Verification: {result.Verification.Trim()}");
 
         await _git.CommitAllAsync(Message(result.CommitMessage, "Implement the task"), ct);
+        await MeasureAsync(ct);
         if (await _git.LineAsync(ct, "rev-parse", "HEAD") == _state.BaseCommit)
         {
             // Its reason is worth more than the fact: it usually found that the task cannot be done here.
@@ -240,7 +243,21 @@ public sealed class Pipeline
                     StageId.Review,
                     JournalKind.Note,
                     $"Review passed in round {round} with no blocking findings. {review.Summary.Trim()}".TrimEnd());
-                End(StageId.Review, StageStatus.Done, review.Findings.Count == 0 ? "no findings" : Count(review.Findings.Count, "minor finding"));
+                var minor = review.Findings.Count;
+                if (minor == 0 || !_config.FixMinorFindings)
+                {
+                    End(StageId.Review, StageStatus.Done, minor == 0 ? "no findings" : Count(minor, "minor finding"));
+                    return;
+                }
+
+                // Nothing blocks, but what was found has a remedy: better fixed now than handed on.
+                // Once, and without another review, which a few small fixes are not worth.
+                End(StageId.Review, StageStatus.Done, $"{Count(minor, "minor finding")}, to the implementer");
+                await FixAsync(round, review, implementer, history, afterLastReview: true, ct);
+                Journal(
+                    StageId.Review,
+                    JournalKind.Note,
+                    "The minor findings went to the implementer after the review had passed. What it changed for them was not reviewed again.");
                 return;
             }
 
@@ -267,13 +284,23 @@ public sealed class Pipeline
             }
 
             End(StageId.Review, StageStatus.Pending, $"{Count(blocking.Count, "blocking finding")}, back to the implementer");
+            await FixAsync(round, review, implementer, history, afterLastReview: false, ct);
+        }
+    }
 
-            Begin(StageId.Implementation, $"fixing findings of review round {round}");
+    /// <summary>Hands the findings of a round to the implementer, in its own session, and commits what it did about them.</summary>
+    private async Task FixAsync(int round, ReviewResult review, string implementer, StringBuilder history, bool afterLastReview, CancellationToken ct)
+    {
+        {
+            Begin(StageId.Implementation, afterLastReview ? "fixing minor findings" : $"fixing findings of review round {round}");
+            var after = afterLastReview
+                ? "Nobody reviews your change again after this: the pull request tells the user what you fixed and what you refused. Keep each fix as small as the finding, and leave alone what no finding names."
+                : "The reviewer reads your reason in the next round and decides whether it holds.";
             var fix = await CallAsync<FixResult>(
                 StageId.Implementation,
                 Writing(
                     "fix",
-                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(review.Findings))),
+                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(review.Findings)), ("after", after)),
                     Schemas.Fix,
                     implementer,
                     resume: true),
@@ -301,6 +328,7 @@ public sealed class Pipeline
             if (fix.Verification.Trim().Length > 0)
                 Journal(StageId.Implementation, JournalKind.Note, $"Verification after round {round}: {fix.Verification.Trim()}");
             await _git.CommitAllAsync(Message(fix.CommitMessage, $"Address findings of review round {round}"), ct);
+            await MeasureAsync(ct);
             End(StageId.Implementation, StageStatus.Done);
         }
     }
@@ -315,8 +343,10 @@ public sealed class Pipeline
             ("task", _state.Task),
             ("requirements", requirements),
             ("journal", Texts.Journal(_store.ReadJournal(_state.Id))),
-            ("commits", (await _git.RunAsync(ct, "log", "--oneline", $"{_state.BaseCommit}..HEAD")).Trim()),
-            ("stat", (await _git.RunAsync(ct, "diff", "--stat", _state.BaseCommit, "HEAD")).Trim()));
+            ("summary", _implementationSummary.Length > 0 ? _implementationSummary : "(nothing)"),
+            ("how_to_test", _howToTest.Count > 0 ? string.Join('\n', _howToTest.Select((step, i) => $"{i + 1}. {step.ReplaceLineEndings(" ")}")) : "(nothing)"),
+            ("commits", Head((await _git.RunAsync(ct, "log", "--oneline", $"{_state.BaseCommit}..HEAD")).Trim(), 40)),
+            ("stat", Head((await _git.RunAsync(ct, "diff", "--stat", _state.BaseCommit, "HEAD")).Trim(), 120)));
 
         var draft = await CallAsync<PrDraft>(
             StageId.Report,
@@ -325,8 +355,10 @@ public sealed class Pipeline
         if (draft.Title.Trim().Length == 0 || draft.Body.Trim().Length == 0)
             throw new PipelineException("The reporter returned an empty pull request text.");
 
+        // The report is short on purpose. How the result came to be goes below it, folded away
+        // and word for word from the journal: there for whoever reviews, and no agent had to retell it.
         draft.Title = draft.Title.Trim();
-        draft.Body = draft.Body.Trim() + "\n";
+        draft.Body = draft.Body.Trim() + "\n\n" + Texts.RunDetails(_store.ReadJournal(_state.Id));
         _state.PrTitle = draft.Title;
         _store.Write(_state.Id, "pr.md", draft.Body);
         End(StageId.Report, StageStatus.Done);
@@ -368,6 +400,18 @@ public sealed class Pipeline
         LogPath = _store.FilePath(_state.Id, Path.Combine("logs", name + ".jsonl")),
     };
 
+    private string _implementationSummary = "";
+    private IReadOnlyList<string> _howToTest = [];
+
+    /// <summary>The first lines of a list and its last, which for git is the line that sums it up. A list can be far longer than it is worth.</summary>
+    private static string Head(string text, int lines)
+    {
+        var all = text.Split('\n');
+        return all.Length <= lines + 1
+            ? text
+            : string.Join('\n', all.Take(lines).Append($"… ({all.Length - lines - 1} more)").Append(all[^1]));
+    }
+
     private AgentRequest Writing(string name, string prompt, string schema, string session, bool resume = false) => new()
     {
         Name = name,
@@ -377,6 +421,7 @@ public sealed class Pipeline
         SessionId = session,
         Resume = resume,
         PermissionMode = "acceptEdits",
+        Tools = _config.ImplementerTools.Count > 0 ? [.. _config.ImplementerTools] : null,
         AllowedTools = [.. _config.ImplementerAllowedTools],
         DeniedTools = [.. _config.ImplementerDeniedTools],
         Model = _config.ModelFor("implementation"),
@@ -415,6 +460,15 @@ public sealed class Pipeline
     }
 
     // ---- State ------------------------------------------------------------------------------
+
+    /// <summary>Notes how large the work on the branch is, for whoever shows the run.</summary>
+    private async Task MeasureAsync(CancellationToken ct)
+    {
+        _state.Commits = int.TryParse(await _git.LineAsync(ct, "rev-list", "--count", $"{_state.BaseCommit}..HEAD"), out var commits) ? commits : 0;
+        _state.HeadCommit = await _git.LineAsync(ct, "rev-parse", "--short", "HEAD");
+        _state.FilesChanged = (await _git.RunAsync(ct, "diff", "--name-only", _state.BaseCommit, "HEAD"))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
+    }
 
     private void Begin(StageId id, string? detail = null)
     {

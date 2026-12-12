@@ -13,6 +13,8 @@ checkout is elsewhere and must not be touched.
 ## Rules
 
 - Build what the requirements say. Follow the plan unless it turns out to be wrong.
+- The analyst has read the code already. Start from the files the requirements name under
+  "Where to look", and search further only for what they do not answer.
 - Where the requirements are silent, decide and go on; do not stop to ask. Record what you
   decided as an assumption or a decision. These go to the user in the pull request, so that
   a wrong guess is found by reading and not by accident.
@@ -34,4 +36,8 @@ checkout is elsewhere and must not be touched.
 - `decisions`: choices between real alternatives, with the reason.
 - `deviations`: where you left the plan, and why. Empty if you did not.
 - `verification`: what you built and ran, and the result.
+- `how_to_test`: how a person tries your change by hand, as steps in order: where to go,
+  what to do, and what they should see. You built it, so you know the way; the pull request
+  hands these steps to the user for a retest. Only what this change touches. Empty if no
+  user can see the change at all.
 - `open_issues`: what is not done or not certain. Empty if nothing.

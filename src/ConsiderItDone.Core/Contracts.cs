@@ -18,6 +18,9 @@ public sealed class AnalysisResult
     public List<string> Assumptions { get; set; } = [];
     public List<string> OutOfScope { get; set; } = [];
 
+    /// <summary>The files the analyst read that the work turns on, each with what is found there, so that the implementer does not search again.</summary>
+    public List<string> Files { get; set; } = [];
+
     /// <summary>Why the task should not be worked in this run at all, such as a checkout that lacks what the task builds on. Empty as a rule.</summary>
     public string Blocker { get; set; } = "";
 }
@@ -30,6 +33,9 @@ public sealed class ImplementationResult
     public List<string> Decisions { get; set; } = [];
     public List<string> Deviations { get; set; } = [];
     public string Verification { get; set; } = "";
+
+    /// <summary>How a person can try the change by hand: where to go, what to do, what to see. The implementer built it and knows; the reporter never saw it run.</summary>
+    public List<string> HowToTest { get; set; } = [];
     public List<string> OpenIssues { get; set; } = [];
 }
 
@@ -95,7 +101,8 @@ public static class Schemas
           "blocker":{"type":"string"},
           "plan":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
-          "out_of_scope":{{{Strings}}} },
+          "out_of_scope":{{{Strings}}} ,
+          "files":{{{Strings}}} },
          "required":["understanding","questions","plan","assumptions"]}
         """;
 
@@ -107,8 +114,9 @@ public static class Schemas
           "decisions":{{{Strings}}} ,
           "deviations":{{{Strings}}} ,
           "verification":{"type":"string"},
+          "how_to_test":{{{Strings}}} ,
           "open_issues":{{{Strings}}} },
-         "required":["summary","commit_message","assumptions","decisions","deviations","verification"]}
+         "required":["summary","commit_message","assumptions","decisions","deviations","verification","how_to_test"]}
         """;
 
     public const string Fix = $$$"""

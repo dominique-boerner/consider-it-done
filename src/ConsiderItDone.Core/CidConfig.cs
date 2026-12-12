@@ -12,15 +12,47 @@ public sealed class CidConfig
     /// <summary>The Claude Code executable.</summary>
     public string ClaudePath { get; set; } = "claude";
 
-    /// <summary>Model per stage ("analysis", "implementation", "review", "report"); a stage without one uses Claude Code's default.</summary>
+    /// <summary>
+    /// Model per stage ("analysis", "implementation", "review", "report"). A stage that is not
+    /// named here gets its entry of <see cref="DefaultModels"/>, or else the default of Claude
+    /// Code; an empty name asks for the default of Claude Code outright.
+    /// </summary>
     public Dictionary<string, string> Models { get; set; } = [];
+
+    /// <summary>
+    /// What a stage runs on when the user did not say. The reporter sums up
+    /// what the journal holds, for which a small model does. The analyst reads much and decides what
+    /// everybody after it builds on: a model below the largest, but not a small one. Both are where much of the cost
+    /// of a run went. Writing the code and judging it stay with the model the user works with.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> DefaultModels { get; } = new Dictionary<string, string>
+    {
+        ["analysis"] = "opus",
+        ["report"] = "sonnet",
+    };
 
     /// <summary>How often the reviewer may send the change back before the user is asked.</summary>
     public int MaxReviewRounds { get; set; } = 3;
 
+    /// <summary>
+    /// Whether findings that do not block still go to the implementer, once, when the review has
+    /// passed. A finding with a remedy is cheaper fixed than handed to the user in the pull
+    /// request. What the implementer changes then is not reviewed again, and the report says so.
+    /// </summary>
+    public bool FixMinorFindings { get; set; } = true;
+
     public string BranchPrefix { get; set; } = "cid/";
     public string Remote { get; set; } = "origin";
     public int AgentTimeoutMinutes { get; set; } = 60;
+
+    /// <summary>
+    /// The built-in tools the implementer has at all. Claude Code describes every tool it offers
+    /// in every step, and its full set costs about twice the context of this one. An empty list
+    /// leaves Claude Code's full set, with subagents, the web and the rest.
+    /// </summary>
+    public List<string> ImplementerTools { get; set; } = OperatingSystem.IsWindows()
+        ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"]
+        : ["Read", "Grep", "Glob", "Edit", "Write", "Bash"];
 
     /// <summary>
     /// What the implementer may do without anyone to ask, on top of editing files. The default
@@ -32,7 +64,8 @@ public sealed class CidConfig
     public List<string> ImplementerDeniedTools { get; set; } =
         ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"];
 
-    public string? ModelFor(string stage) => Models.TryGetValue(stage, out var model) && model.Length > 0 ? model : null;
+    public string? ModelFor(string stage) =>
+        Models.TryGetValue(stage, out var model) ? (model.Length > 0 ? model : null) : DefaultModels.GetValueOrDefault(stage);
 
     public static CidConfig Load(RunStore store, string? repoRoot)
     {

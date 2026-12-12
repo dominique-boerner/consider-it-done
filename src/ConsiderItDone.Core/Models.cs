@@ -54,6 +54,11 @@ public sealed class RunState
     public string? PrUrl { get; set; }
     public double CostUsd { get; set; }
 
+    /// <summary>How many commits the run has made on its branch, the last of them, and how many files they change.</summary>
+    public int Commits { get; set; }
+    public string HeadCommit { get; set; } = "";
+    public int FilesChanged { get; set; }
+
     /// <summary>The process that works the run. A run that is not finished and whose process is gone was interrupted.</summary>
     public int OwnerPid { get; set; }
 

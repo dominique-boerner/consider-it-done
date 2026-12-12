@@ -12,7 +12,7 @@ Go through every finding, the minor ones too.
 
 - If it is right, fix it. Then build and run the tests again.
 - If it is wrong, or asks for something outside the requirements, reject it and give the
-  reason. The reviewer reads your reason in the next round and decides whether it holds.
+  reason. {{after}}
 - Do not pass over a finding without an answer.
 
 Do not commit or push; the pipeline commits.

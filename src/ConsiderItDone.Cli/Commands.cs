@@ -35,6 +35,16 @@ public static class Commands
         pushed until you say so.
         """;
 
+    /// <summary>Makes cid in a terminal start this copy: the one a Meerkat plugin brought along.</summary>
+    private static int Link()
+    {
+        var store = new RunStore();
+        Terminal.Link(store, AppContext.BaseDirectory);
+        return Print(Terminal.IsOnPath(store)
+            ? "cid in a terminal now starts this copy. Open a new terminal if it does not find it yet."
+            : $"cid now starts this copy. Put {Terminal.BinDirectory(store)} on your PATH to reach it.");
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         try
@@ -59,6 +69,7 @@ public static class Commands
                 ["show", .. var rest] => Show([.. rest]),
                 ["publish", .. var rest] => await PublishAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
+                ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, confirm: true),
                 ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file), begin, confirm: false),
                 ["run", .. var task] when task.Count > 0 => await WorkAsync(string.Join(' ', task), begin, confirm: false),

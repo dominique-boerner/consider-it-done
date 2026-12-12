@@ -15,18 +15,30 @@ public sealed class Prompts(RunStore store, string repoRoot)
         return text.ToString().Trim();
     }
 
+    /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
+    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "review", "review-previous", "fix", "report"];
+
+    /// <summary>Where the user's own text for an instruction lies, if there is one; it holds for every repository.</summary>
+    public static string HomePath(RunStore store, string name) => Path.Combine(store.Home, "prompts", name + ".md");
+
     private string Load(string name)
     {
         string[] overrides =
         [
             Path.Combine(repoRoot, ".cid", "prompts", name + ".md"),
-            Path.Combine(store.Home, "prompts", name + ".md"),
+            HomePath(store, name),
         ];
         foreach (var path in overrides)
         {
             if (File.Exists(path)) return File.ReadAllText(path);
         }
 
+        return BuiltIn(name);
+    }
+
+    /// <summary>The text that ships with the program.</summary>
+    public static string BuiltIn(string name)
+    {
         using var stream = typeof(Prompts).Assembly.GetManifestResourceStream($"Prompts.{name}.md")
             ?? throw new InvalidOperationException($"There is no prompt named '{name}'.");
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -63,6 +75,7 @@ public static class Texts
         for (var i = 0; i < analysis.Plan.Count; i++) text.AppendLine($"{i + 1}. {analysis.Plan[i]}");
         text.AppendLine();
 
+        Section(text, "Where to look (read by the analyst)", analysis.Files);
         Section(text, "Assumptions", analysis.Assumptions);
         Section(text, "Out of scope", analysis.OutOfScope);
         Section(
@@ -118,6 +131,28 @@ public static class Texts
         }
 
         return text.Length == 0 ? "(empty)" : text.ToString().TrimEnd();
+    }
+
+    /// <summary>The line the folded journal begins with in a pull request text; what follows it is not the report.</summary>
+    public const string RunDetailsStart = "<details><summary>Details of the run</summary>";
+
+    /// <summary>The journal as the end of a pull request text, folded away, grouped by stage.</summary>
+    public static string RunDetails(IReadOnlyList<JournalEntry> entries)
+    {
+        var text = new StringBuilder(RunDetailsStart).AppendLine().AppendLine();
+        foreach (var stage in entries.GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
+        {
+            text.AppendLine($"**{(stage.Key == StageId.Publish ? "Pull request" : stage.Key.ToString())}**").AppendLine();
+            foreach (var entry in stage)
+            {
+                var reference = entry.Ref is null ? "" : $" {entry.Ref}";
+                text.AppendLine($"- *{entry.Kind.ToString().ToLowerInvariant()}{reference}:* {entry.Text.ReplaceLineEndings(" ")}");
+            }
+
+            text.AppendLine();
+        }
+
+        return text.Append("</details>").AppendLine().ToString();
     }
 
     private static void Section(StringBuilder text, string title, IReadOnlyList<string> items)
