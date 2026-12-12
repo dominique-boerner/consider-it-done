@@ -45,7 +45,9 @@ public static class Terminal
     {
         var bin = BinDirectory(store);
         var starter = Starter(bin, "cid");
-        if (File.Exists(ProgramIn(bin))) return TerminalLink.Elsewhere;
+        // A program of its own there is known by its library: where a program has no ending, it
+        // and a starter have the same name.
+        if (File.Exists(Path.Combine(bin, Program + ".dll"))) return TerminalLink.Elsewhere;
         if (!File.Exists(starter)) return TerminalLink.None;
         try
         {

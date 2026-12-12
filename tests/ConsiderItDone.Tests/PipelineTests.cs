@@ -239,7 +239,7 @@ public sealed class PipelineTests : IDisposable
         Directory.CreateDirectory(bin);
         Directory.CreateDirectory(cli);
         File.WriteAllText(Terminal.ProgramIn(bin), "old");
-        File.WriteAllText(Path.Combine(bin, "ConsiderItDone.Core.dll"), "old");
+        File.WriteAllText(Path.Combine(bin, "consider-it-done.dll"), "old");
         File.WriteAllText(Terminal.ProgramIn(cli), "new");
         Assert.Equal(TerminalLink.Elsewhere, Terminal.State(_store, cli));
 
