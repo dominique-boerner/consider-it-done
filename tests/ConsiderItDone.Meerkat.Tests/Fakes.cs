@@ -1,0 +1,113 @@
+using System.Text.Json;
+using ConsiderItDone.Core;
+using Meerkat.Abstractions;
+using Meerkat.Abstractions.Notes;
+
+namespace ConsiderItDone.Meerkat.Tests;
+
+internal sealed class FakeOverlayState : IOverlayState
+{
+    public bool IsVisible => true;
+    public bool IsPanelOpen => true;
+    public string PanelHotkeyText => "Ctrl+Alt+M";
+
+    public event EventHandler? Changed
+    {
+        add { }
+        remove { }
+    }
+}
+
+internal sealed class FakeSettingsStore : IWidgetSettingsStore
+{
+    private readonly Dictionary<string, object> _stored = [];
+
+    public T Load<T>(string widgetId)
+        where T : class, new() => _stored.TryGetValue(widgetId, out var value) ? (T)value : new T();
+
+    public void Save<T>(string widgetId, T settings)
+        where T : class => _stored[widgetId] = settings;
+}
+
+internal sealed class FakeCommands : IOverlayCommands
+{
+    public List<string> Shown { get; } = [];
+    public List<Uri> Opened { get; } = [];
+    public int SettingsOpened { get; private set; }
+
+    public void OpenSettings() => SettingsOpened++;
+
+    public void OpenUrl(Uri url) => Opened.Add(url);
+
+    public void ShowWidget(string widgetId) => Shown.Add(widgetId);
+}
+
+internal sealed class FakeApp : IMeerkatApp, IMeerkatNotes, IContributions<NoteContext>
+{
+    public List<Contribution<NoteContext>> Menu { get; } = [];
+
+    public IMeerkatReports Reports => throw new NotSupportedException();
+
+    public IMeerkatNotes Notes => this;
+
+    public IContributions<NoteContext> NoteMenu => this;
+
+    public IReadOnlyList<NoteMenuEntry> NoteMenuFor(NoteContext note) => [];
+
+    public IDisposable Add(Contribution<NoteContext> contribution)
+    {
+        Menu.Add(contribution);
+        return new Removal(() => Menu.Remove(contribution));
+    }
+
+    private sealed class Removal(Action remove) : IDisposable
+    {
+        public void Dispose() => remove();
+    }
+}
+
+/// <summary>Plays all four agents: asks one question, writes a file, finds nothing, writes a pull request.</summary>
+internal sealed class FakeAgent : IAgentRunner
+{
+    public List<string> Calls { get; } = [];
+
+    public Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
+    {
+        Calls.Add(request.Name);
+        onActivity($"working on {request.Name}");
+        object result;
+        switch (request.Name)
+        {
+            case "analysis" when !request.Resume:
+                result = new AnalysisResult
+                {
+                    Understanding = "A greeting file is wanted.",
+                    Questions = [new AnalysisQuestion { Question = "Which greeting?", Why = "It is the content.", Options = ["hello", "hi"] }],
+                    Plan = ["Write greeting.txt"],
+                };
+                break;
+            case "analysis":
+                result = new AnalysisResult
+                {
+                    Understanding = "A file greeting.txt that says hello.",
+                    Plan = ["Write greeting.txt with the word hello"],
+                    Assumptions = ["Lower case"],
+                };
+                break;
+            case "implementation":
+                File.WriteAllText(Path.Combine(request.WorkingDirectory, "greeting.txt"), "hello\n");
+                result = new ImplementationResult { Summary = "Wrote it.", CommitMessage = "Add greeting", Assumptions = ["A trailing newline is wanted"], Verification = "Read it." };
+                break;
+            case "review":
+                result = new ReviewResult { Summary = "Fine.", Findings = [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }] };
+                break;
+            case "report":
+                result = new PrDraft { Title = "Add greeting", Body = "## Summary\n\nAdds a greeting." };
+                break;
+            default:
+                throw new InvalidOperationException(request.Name);
+        }
+
+        return Task.FromResult(new AgentResult(true, JsonSerializer.SerializeToElement(result, result.GetType(), Json.Indented), "", 0.01, null));
+    }
+}

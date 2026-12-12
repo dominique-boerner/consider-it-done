@@ -1,0 +1,108 @@
+using ConsiderItDone.Core;
+using ConsiderItDone.Meerkat.ViewModels;
+
+namespace ConsiderItDone.Meerkat;
+
+/// <summary>
+/// Works the runs that were started in Meerkat, inside Meerkat: the pipeline on background threads,
+/// and the points where a run needs its user as prompts the page shows. Everything public is
+/// called on the UI thread, and everything it raises is raised there.
+/// </summary>
+public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post)
+{
+    private readonly Dictionary<string, Hosted> _runs = [];
+
+    /// <summary>Raised when a run of this host changed, or what it asks of the user.</summary>
+    public event Action? Changed;
+
+    public IEnumerable<RunState> States => _runs.Values.Select(run => run.State);
+
+    public bool IsHosted(string id) => _runs.ContainsKey(id);
+
+    /// <summary>What the run asks of the user right now, or null.</summary>
+    public object? PromptOf(string id) => _runs.TryGetValue(id, out var run) ? run.Prompt : null;
+
+    public bool AnyActive => _runs.Values.Any(run => !run.Work.IsCompleted);
+
+    public async Task<RunState> StartAsync(string repository, string task)
+    {
+        // Setting a run up reads the repository and adds a worktree; neither belongs on the UI thread.
+        var (config, state) = await Task.Run(async () =>
+        {
+            var loaded = CidConfig.Load(store, repository);
+
+            // From the newest state of the main branch where there is one: a run started here is not
+            // tied to whatever the checkout happens to stand on.
+            var points = await StartPoints.FindAsync(repository, loaded, CancellationToken.None);
+            var from = points.Remote ?? points.Here;
+            return (loaded, await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from));
+        });
+
+        var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state);
+        pipeline.Changed += _ => post(() => Changed?.Invoke());
+        var hosted = new Hosted(state, cancel);
+        _runs[state.Id] = hosted;
+        hosted.Work = Task.Run(() => pipeline.RunAsync(cancel.Token));
+        Changed?.Invoke();
+        return state;
+    }
+
+    public void Abort(string id)
+    {
+        if (_runs.TryGetValue(id, out var run)) run.Cancel.Cancel();
+    }
+
+    /// <summary>Ends every run that is still at work. A run cannot outlive the process that works it.</summary>
+    public async Task StopAsync()
+    {
+        foreach (var run in _runs.Values) run.Cancel.Cancel();
+        await Task.WhenAny(Task.WhenAll(_runs.Values.Select(run => run.Work)), Task.Delay(TimeSpan.FromSeconds(3)));
+    }
+
+    private void SetPrompt(string id, object? prompt)
+    {
+        if (!_runs.TryGetValue(id, out var run)) return;
+        run.Prompt = prompt;
+        Changed?.Invoke();
+    }
+
+    private sealed class Hosted(RunState state, CancellationTokenSource cancel)
+    {
+        public RunState State { get; } = state;
+        public CancellationTokenSource Cancel { get; } = cancel;
+        public Task Work { get; set; } = Task.CompletedTask;
+        public object? Prompt { get; set; }
+    }
+
+    /// <summary>Answers for one run by showing a prompt and waiting until the user has dealt with it.</summary>
+    private sealed class Interaction(RunHost host, string id, Action<Action> post) : IRunInteraction
+    {
+        public Task<IReadOnlyList<string>> AnswerQuestionsAsync(IReadOnlyList<AnalysisQuestion> questions, CancellationToken ct) =>
+            Ask<IReadOnlyList<string>>(answer => new QuestionsPrompt(questions, answer), ct);
+
+        public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct) =>
+            Ask<PlanDecision>(answer => new PlanPrompt(analysis, answer), ct);
+
+        public Task<EscalationChoice> ResolveEscalationAsync(IReadOnlyList<Finding> open, int rounds, CancellationToken ct) =>
+            Ask<EscalationChoice>(answer => new EscalationPrompt(open, rounds, answer), ct);
+
+        public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct) =>
+            Ask<PublishChoice>(answer => new PublishPrompt(draft, answer), ct);
+
+        private async Task<T> Ask<T>(Func<Action<T>, object> prompt, CancellationToken ct)
+        {
+            var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var aborted = ct.Register(() => answer.TrySetCanceled(ct));
+            post(() => host.SetPrompt(id, prompt(value => answer.TrySetResult(value))));
+            try
+            {
+                return await answer.Task;
+            }
+            finally
+            {
+                post(() => host.SetPrompt(id, null));
+            }
+        }
+    }
+}

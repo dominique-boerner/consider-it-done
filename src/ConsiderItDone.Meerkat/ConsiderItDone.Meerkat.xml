@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What this plugin says about itself. Meerkat reads the file from the folder of the plugin and shows
+  it in its settings. The file is named like the assembly, and the Id is that name.
+-->
+<Plugin xmlns="https://dominique-boerner.github.io/meerkat/registry/1">
+  <Id>ConsiderItDone.Meerkat</Id>
+  <Name>Consider it done</Name>
+  <Author>Dominique Börner</Author>
+  <Description>Hand a task to a pipeline of Claude Code agents and get a pull request: an analyst asks what is unclear, an implementer builds it, a reviewer checks it, a reporter writes it up. Shows the runs, tells you when one waits for you, and starts one from a note. Nothing is pushed before you say so.</Description>
+  <Platforms>
+    <Platform>windows</Platform>
+    <Platform>linux</Platform>
+    <Platform>macos</Platform>
+  </Platforms>
+  <Contracts>2</Contracts>
+</Plugin>

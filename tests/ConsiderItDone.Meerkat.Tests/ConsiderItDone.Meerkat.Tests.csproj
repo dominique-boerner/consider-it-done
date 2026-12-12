@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The widget and its page with the theme of Meerkat, in a window no display shows, against played agents. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Skia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The plugin leaves the contracts to Meerkat. Here nobody brings them, so the tests do. -->
+    <PackageReference Include="DominiqueBoerner.Meerkat.Abstractions" Version="$(MeerkatContractsVersion)" />
+    <ProjectReference Include="..\..\src\ConsiderItDone.Meerkat\ConsiderItDone.Meerkat.csproj" />
+  </ItemGroup>
+</Project>

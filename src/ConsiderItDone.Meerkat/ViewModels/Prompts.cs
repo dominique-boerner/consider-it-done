@@ -1,0 +1,127 @@
+using ConsiderItDone.Core;
+
+namespace ConsiderItDone.Meerkat.ViewModels;
+
+// The points where a run needs its user, as the page shows them. Each one is answered once; the
+// answer goes back to the pipeline, which has been waiting for it.
+
+/// <summary>One of the answers the analyst suggests to a question.</summary>
+public sealed class AnswerOption(string text, Action<string> pick)
+{
+    public string Text { get; } = text;
+    public Command Pick { get; } = new(() => pick(text));
+}
+
+public sealed class QuestionItem : Observable
+{
+    private string _answer = "";
+
+    public QuestionItem(AnalysisQuestion question, Action changed)
+    {
+        Question = question.Question;
+        Why = question.Why.Trim();
+        Options = question.Options.Where(o => o.Trim().Length > 0).Distinct().Select(o => new AnswerOption(o, text => Answer = text)).ToList();
+        Changed = changed;
+    }
+
+    public string Question { get; }
+    public string Why { get; }
+    public bool HasWhy => Why.Length > 0;
+    public IReadOnlyList<AnswerOption> Options { get; }
+    public bool HasOptions => Options.Count > 0;
+
+    public string Answer
+    {
+        get => _answer;
+        set
+        {
+            if (Set(ref _answer, value ?? "")) Changed();
+        }
+    }
+
+    private Action Changed { get; }
+}
+
+public sealed class QuestionsPrompt
+{
+    public QuestionsPrompt(IReadOnlyList<AnalysisQuestion> questions, Action<IReadOnlyList<string>> answer)
+    {
+        Items = questions.Select(q => new QuestionItem(q, () => Submit!.Refresh())).ToList();
+        Submit = new Command(
+            () => answer(Items.Select(i => i.Answer.Trim()).ToList()),
+            () => Items.All(i => i.Answer.Trim().Length > 0));
+    }
+
+    public string Heading => Items.Count == 1 ? "The analyst has a question" : $"The analyst has {Items.Count} questions";
+    public IReadOnlyList<QuestionItem> Items { get; }
+    public Command Submit { get; }
+}
+
+public sealed class PlanPrompt : Observable
+{
+    private string _feedback = "";
+
+    public PlanPrompt(AnalysisResult analysis, Action<PlanDecision> answer)
+    {
+        Blocker = analysis.Blocker.Trim();
+        Understanding = analysis.Understanding.Trim();
+        Plan = analysis.Plan.Select((step, i) => $"{i + 1}. {step}").ToList();
+        Assumptions = analysis.Assumptions;
+        OutOfScope = analysis.OutOfScope;
+        Unclear = analysis.Questions.Select(q => q.Question).ToList();
+        Approve = new Command(() => answer(new PlanDecision(PlanChoice.Approve)));
+        Revise = new Command(() => answer(new PlanDecision(PlanChoice.Revise, Feedback.Trim())), () => Feedback.Trim().Length > 0);
+        Abort = new Command(() => answer(new PlanDecision(PlanChoice.Abort)));
+    }
+
+    /// <summary>Why the analyst would rather not go on, if it sees a reason.</summary>
+    public string Blocker { get; }
+    public bool HasBlocker => Blocker.Length > 0;
+    public string Understanding { get; }
+    public IReadOnlyList<string> Plan { get; }
+    public IReadOnlyList<string> Assumptions { get; }
+    public bool HasAssumptions => Assumptions.Count > 0;
+    public IReadOnlyList<string> OutOfScope { get; }
+    public bool HasOutOfScope => OutOfScope.Count > 0;
+    public IReadOnlyList<string> Unclear { get; }
+    public bool HasUnclear => Unclear.Count > 0;
+
+    public string Feedback
+    {
+        get => _feedback;
+        set
+        {
+            if (Set(ref _feedback, value ?? "")) Revise.Refresh();
+        }
+    }
+
+    public Command Approve { get; }
+    public Command Revise { get; }
+    public Command Abort { get; }
+}
+
+public sealed class FindingRow(Finding finding)
+{
+    public string Id { get; } = finding.Id;
+    public string Severity { get; } = finding.Severity;
+    public bool IsBlocking { get; } = finding.IsBlocking;
+    public string Title { get; } = finding.Title;
+    public string Location { get; } = finding.Location;
+    public string Detail { get; } = finding.Detail.Trim();
+}
+
+public sealed class EscalationPrompt(IReadOnlyList<Finding> open, int rounds, Action<EscalationChoice> answer)
+{
+    public string Heading { get; } = $"Still blocking after {rounds} review round{(rounds == 1 ? "" : "s")}";
+    public IReadOnlyList<FindingRow> Findings { get; } = open.Select(f => new FindingRow(f)).ToList();
+    public Command AnotherRound { get; } = new(() => answer(EscalationChoice.AnotherRound));
+    public Command Accept { get; } = new(() => answer(EscalationChoice.Accept));
+    public Command Abort { get; } = new(() => answer(EscalationChoice.Abort));
+}
+
+public sealed class PublishPrompt(PrDraft draft, Action<PublishChoice> answer)
+{
+    public string Title { get; } = draft.Title;
+    public Command Publish { get; } = new(() => answer(PublishChoice.Publish));
+    public Command KeepLocal { get; } = new(() => answer(PublishChoice.KeepLocal));
+}

@@ -2,8 +2,10 @@
   <Folder Name="/src/">
     <Project Path="src/ConsiderItDone.Cli/ConsiderItDone.Cli.csproj" />
     <Project Path="src/ConsiderItDone.Core/ConsiderItDone.Core.csproj" />
+    <Project Path="src/ConsiderItDone.Meerkat/ConsiderItDone.Meerkat.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/ConsiderItDone.Meerkat.Tests/ConsiderItDone.Meerkat.Tests.csproj" />
     <Project Path="tests/ConsiderItDone.Tests/ConsiderItDone.Tests.csproj" />
   </Folder>
 </Solution>

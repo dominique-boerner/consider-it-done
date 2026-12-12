@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The surface of consider-it-done in Meerkat: a widget that shows the runs and answers for them. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0</Version>
+    <!-- Copies the libraries the plugin uses next to it, where Meerkat looks for them. -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <!-- Bindings are looked up when a view runs, as in Meerkat. -->
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+
+    <!-- Where InstallPlugin puts the folder of the plugin: the plugins folder of the user unless said otherwise. -->
+    <DataHome Condition="'$(OS)' == 'Windows_NT'">$(LocalAppData)</DataHome>
+    <DataHome Condition="'$(DataHome)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">$(HOME)/Library/Application Support</DataHome>
+    <DataHome Condition="'$(DataHome)' == ''">$(XDG_DATA_HOME)</DataHome>
+    <DataHome Condition="'$(DataHome)' == ''">$(HOME)/.local/share</DataHome>
+    <PluginsDirectory Condition="'$(PluginsDirectory)' == ''">$(DataHome)/Meerkat/plugins</PluginsDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ConsiderItDone.Core\ConsiderItDone.Core.csproj" />
+    <!-- Meerkat brings Avalonia and the contracts itself: built against, not copied. -->
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="DominiqueBoerner.Meerkat.Abstractions" Version="$(MeerkatContractsVersion)" ExcludeAssets="runtime" />
+
+    <!-- What the plugin says about itself. Meerkat reads it from the folder of the plugin. -->
+    <None Update="ConsiderItDone.Meerkat.xml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ConsiderItDone.Meerkat.Tests" />
+  </ItemGroup>
+
+  <!-- A copy of what Meerkat brings would only be ignored, as Meerkat asks itself first. -->
+  <Target Name="LeaveOutWhatMeerkatBrings" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <BroughtByMeerkat Include="@(ReferenceCopyLocalPaths)"
+                        Condition="$([System.String]::Copy('%(Filename)').StartsWith('Avalonia')) or $([System.String]::Copy('%(Filename)').StartsWith('MicroCom')) or $([System.String]::Copy('%(Filename)').StartsWith('Meerkat.'))" />
+      <ReferenceCopyLocalPaths Remove="@(BroughtByMeerkat)" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    dotnet build -c Release -t:InstallPlugin
+    Builds the plugin and copies it into the folder Meerkat reads when it starts. The folder has to
+    be named like the assembly.
+  -->
+  <Target Name="InstallPlugin" DependsOnTargets="Build">
+    <PropertyGroup>
+      <PluginFolder>$([MSBuild]::EnsureTrailingSlash('$(PluginsDirectory)'))$(AssemblyName)/</PluginFolder>
+    </PropertyGroup>
+    <ItemGroup>
+      <PluginFile Include="$(OutDir)**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PluginFile)" DestinationFolder="$(PluginFolder)%(RecursiveDir)" Retries="0" ContinueOnError="true" />
+    <Error Condition="'$(MSBuildLastTaskResult)' == 'false'" Text="The plugin could not be copied to $(PluginFolder). Exit Meerkat first: a loaded plugin keeps its files open." />
+    <Message Importance="high" Text="Installed to $(PluginFolder). Start Meerkat to load it." />
+  </Target>
+</Project>

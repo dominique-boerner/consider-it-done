@@ -1,0 +1,230 @@
+using Avalonia.Controls;
+using Avalonia.Threading;
+using ConsiderItDone.Core;
+using ConsiderItDone.Meerkat.ViewModels;
+using ConsiderItDone.Meerkat.Views;
+using Meerkat.Abstractions;
+using Meerkat.Abstractions.Notes;
+
+namespace ConsiderItDone.Meerkat;
+
+/// <summary>
+/// The surface of consider-it-done in Meerkat. It shows the runs, those started here and those
+/// started at a terminal, tells the user when one waits for them, and starts runs: from its page
+/// and from the menu of a note. Runs started here are worked inside Meerkat and end with it.
+/// </summary>
+public sealed class CidWidget : IOverlayWidget
+{
+    public const string WidgetId = "consider-it-done";
+
+    private readonly IOverlayState _overlayState;
+    private readonly IWidgetSettingsStore _settingsStore;
+    private readonly IOverlayCommands _commands;
+    private readonly IMeerkatApp _app;
+    private readonly RunStore _store;
+    private readonly RunHost _host;
+    private readonly PageViewModel _page;
+    private readonly Dictionary<string, DateTimeOffset> _waitingSince = [];
+    private readonly Dictionary<string, DateTimeOffset> _failedSince = [];
+    private readonly List<IDisposable> _noteMenu = [];
+    private CidSettings _settings = new();
+    private DispatcherTimer? _timer;
+    private CidView? _view;
+    private int _ticks;
+    private bool _reading;
+
+    public CidWidget(IOverlayState overlayState, IWidgetSettingsStore settingsStore, IOverlayCommands commands, IMeerkatApp app)
+        : this(overlayState, settingsStore, commands, app, new RunStore(), config => new ClaudeCodeRunner(config))
+    {
+    }
+
+    internal CidWidget(
+        IOverlayState overlayState,
+        IWidgetSettingsStore settingsStore,
+        IOverlayCommands commands,
+        IMeerkatApp app,
+        RunStore store,
+        Func<CidConfig, IAgentRunner> agents)
+    {
+        _overlayState = overlayState;
+        _settingsStore = settingsStore;
+        _commands = commands;
+        _app = app;
+        _store = store;
+        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action));
+        _page = new PageViewModel(store, _host, commands.OpenUrl);
+        _page.RunsChanged += UpdateStatus;
+    }
+
+    public event EventHandler? StatusChanged;
+
+    public string Id => WidgetId;
+
+    public string Title => "Consider it done";
+
+    public string Icon => "";
+
+    public Control View => _view ??= new CidView { DataContext = _page, OpenSettings = _commands.OpenSettings };
+
+    public IWidgetSettings Settings => new CidSettingsPage(() => _settings, Save);
+
+    public WidgetStatus? Status { get; private set; }
+
+    public IReadOnlyList<WidgetAlert> Alerts { get; private set; } = [];
+
+    internal PageViewModel Page => _page;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _settingsStore.Reloaded += OnSettingsReloaded;
+        ApplySettings(_settingsStore.Load<CidSettings>(WidgetId));
+
+        // Made here and not with the widget: the timer belongs to the UI thread, which starts the widget.
+        _timer ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, OnTick);
+        _timer.Start();
+        _ = ReadAsync();
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _timer?.Stop();
+        _settingsStore.Reloaded -= OnSettingsReloaded;
+        foreach (var entry in _noteMenu) entry.Dispose();
+        _noteMenu.Clear();
+        await _host.StopAsync();
+    }
+
+    private void OnTick(object? sender, EventArgs e)
+    {
+        // A run that waits has to be told even while the panel is closed. Only when the user has
+        // hidden Meerkat and nothing runs here there is nobody to tell.
+        if (!_overlayState.IsVisible && !_host.AnyActive) return;
+
+        // The clocks of the stages move every second; the disk is read less often.
+        if (++_ticks % 3 == 0) _ = ReadAsync();
+        else if (_page.Runs.Any(run => run.IsActive)) _page.Apply(_lastRead);
+    }
+
+    private IReadOnlyList<RunState> _lastRead = [];
+
+    private async Task ReadAsync()
+    {
+        if (_reading) return;
+        _reading = true;
+        try
+        {
+            _lastRead = await Task.Run(() => PageViewModel.Read(_store));
+            _page.Apply(_lastRead);
+        }
+        finally
+        {
+            _reading = false;
+        }
+    }
+
+    private void UpdateStatus()
+    {
+        var now = DateTimeOffset.Now;
+        var active = _page.Runs.Where(run => run.IsActive).ToList();
+        var waiting = active.Where(run => run.IsWaiting).ToList();
+        var failed = _page.Runs.Where(run => _page.UnseenFailures.Contains(run.Id)).ToList();
+
+        Keep(_waitingSince, waiting, now);
+        Keep(_failedSince, failed, now);
+
+        var alerts = new List<WidgetAlert>();
+        foreach (var run in failed)
+            alerts.Add(new WidgetAlert(WidgetSeverity.Error, $"A run failed: {Short(run.Title)}", run.Message, _failedSince[run.Id]));
+        foreach (var run in waiting)
+        {
+            var asks = run.State.Current.Detail ?? "It needs an answer";
+            var where = run.IsHosted ? "" : " (in the terminal it was started in)";
+            alerts.Add(new WidgetAlert(
+                WidgetSeverity.Warning,
+                $"A run waits for you: {Short(run.Title)}",
+                $"{Capitalise(asks)}{where}",
+                _waitingSince[run.Id],
+                Prominent: _settings.CardWhenWaiting));
+        }
+
+        // Nothing at work and nothing to tell: no entry in the status bar.
+        Status = failed.Count > 0 ? new WidgetStatus("cid", "failed", WidgetSeverity.Error)
+            : waiting.Count > 0 ? new WidgetStatus("cid", "waits for you", WidgetSeverity.Warning)
+            : active.Count == 1 ? new WidgetStatus("cid", active[0].StatusText, WidgetSeverity.Ok)
+            : active.Count > 1 ? new WidgetStatus("cid", $"{active.Count} running", WidgetSeverity.Ok)
+            : null;
+        Alerts = alerts;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static void Keep(Dictionary<string, DateTimeOffset> since, List<RunViewModel> runs, DateTimeOffset now)
+    {
+        foreach (var gone in since.Keys.Where(id => runs.All(run => run.Id != id)).ToList()) since.Remove(gone);
+        foreach (var run in runs) since.TryAdd(run.Id, now);
+    }
+
+    private void Save(CidSettings settings)
+    {
+        _settingsStore.Save(WidgetId, settings);
+        ApplySettings(settings);
+    }
+
+    private void OnSettingsReloaded(object? sender, EventArgs e) => ApplySettings(_settingsStore.Load<CidSettings>(WidgetId));
+
+    private void ApplySettings(CidSettings settings)
+    {
+        _settings = settings;
+        _page.SetRepositories(settings.Repositories);
+
+        // One entry per repository in the menu of a note: the note is the task.
+        foreach (var entry in _noteMenu) entry.Dispose();
+        _noteMenu.Clear();
+        foreach (var repository in settings.Repositories)
+        {
+            var choice = new RepositoryChoice(repository);
+            _noteMenu.Add(_app.Notes.NoteMenu.Add(new Contribution<NoteContext>
+            {
+                Id = $"consider-it-done:{repository.ToLowerInvariant()}",
+                Label = $"Consider it done in {choice.Name}",
+                Run = (note, cancellationToken) => StartFromNoteAsync(choice, note, cancellationToken),
+            }));
+        }
+
+        UpdateStatus();
+    }
+
+    private async Task<WidgetActionResult> StartFromNoteAsync(RepositoryChoice repository, NoteContext note, CancellationToken cancellationToken)
+    {
+        string text;
+        try
+        {
+            text = (await File.ReadAllTextAsync(note.FilePath, cancellationToken)).Trim();
+        }
+        catch (IOException e)
+        {
+            return WidgetActionResult.Failure("The note could not be read", e.Message);
+        }
+
+        if (text.Length == 0) return WidgetActionResult.Failure("The note is empty", "Write into it what should be done.");
+
+        // The title of a note often says what the text leaves out.
+        var task = text.Contains(note.Title, StringComparison.OrdinalIgnoreCase) ? text : $"# {note.Title}\n\n{text}";
+        try
+        {
+            if (Dispatcher.UIThread.CheckAccess()) await _page.StartAsync(repository.Path, task);
+            else await Dispatcher.UIThread.InvokeAsync(() => _page.StartAsync(repository.Path, task));
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
+        {
+            return WidgetActionResult.Failure("The run could not be started", e.Message);
+        }
+
+        _commands.ShowWidget(WidgetId);
+        return WidgetActionResult.Success($"Started in {repository.Name}. The analyst reads the code and may ask you something.");
+    }
+
+    private static string Short(string text) => text.Length <= 60 ? text : text[..59] + "…";
+
+    private static string Capitalise(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+}

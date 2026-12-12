@@ -75,6 +75,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | | |
 |---|---|
 | `cid "<task>"` | work a task in the repository of the current folder |
+| `cid paste` | the same, with the task taken from the clipboard |
 | `cid run -f task.md` | the same, with the task read from a file |
 | `cid runs` | list the runs |
 | `cid show [run]` | journal and pull request text of a run |
@@ -82,6 +83,17 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
 
 Without `[run]`, the newest run of the current repository is meant.
+
+A task of several lines, or one with quotes in it, does not survive a command line: the shell
+cuts it at the first line or quote and runs the rest as commands. Copy it and use `cid paste`,
+which shows what it took and asks before it starts, or put it in a file.
+
+### Where a run begins
+
+A run begins where your checkout stands, if that has everything the main branch of the remote
+has. If it lacks commits, as a checkout left on an old branch does, cid says so and asks whether
+to begin at the newest state of the main branch instead. `--here` and `--from <ref>` say it up
+front. Runs started in Meerkat begin at the main branch of the remote.
 
 ## Where things are
 
@@ -131,15 +143,45 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 - The implementer can run any command, because it has to build and test. It works in a
   worktree, but that is a convention and not a sandbox. Narrow `implementer_allowed_tools`
   if you want less, for example `["Bash(npm *)", "Bash(dotnet *)"]`.
-- A run starts from the last commit. Uncommitted changes in your checkout are not part of it.
+- A run starts from a commit. Uncommitted changes in your checkout are not part of it.
+- When the analyst finds that a task should not be worked at all, such as one that builds on
+  code the checkout lacks, it says so next to its plan. Abort then; approving has the
+  implementer do what little the plan still holds.
 - A run that failed or was aborted cannot be continued yet; start a new one.
+
+## In Meerkat
+
+`src/ConsiderItDone.Meerkat` is a plugin for [Meerkat](https://github.com/dominique-boerner/meerkat)
+that brings the same pipeline into its panel. It needs Meerkat 2.10 or newer.
+
+```
+dotnet build src/ConsiderItDone.Meerkat -c Release -t:InstallPlugin
+```
+
+Exit Meerkat before, as a loaded plugin keeps its files open, and start it afterwards. Then name
+the repositories runs may work in, in the settings of the widget.
+
+- **The page** starts a run from a task you type or paste, lists the runs, and shows the one in
+  view: the pipeline with its stages, what the agent at work is doing, the journal and the pull
+  request text. Questions of the analyst, the plan, findings that stay and the pull request are
+  answered there.
+- **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
+  A run that fails gets a red card until you have looked at it.
+- **The menu of a note** gets an entry per repository: the note becomes the task.
+- **Runs started at a terminal** show up too, with their pipeline and journal. They are answered
+  in their terminal; Meerkat says that they wait.
+
+A run started in Meerkat is worked inside Meerkat and ends with it: exiting Meerkat aborts it.
 
 ## Layout
 
 - `src/ConsiderItDone.Core`: the pipeline, without any user interface. A surface implements
   `IRunInteraction` to answer the points where a run needs its user.
 - `src/ConsiderItDone.Cli`: the terminal surface.
+- `src/ConsiderItDone.Meerkat`: the surface in Meerkat.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
+- `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
+  With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
 
 ```
 dotnet test

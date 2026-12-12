@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      The contracts of Meerkat the plugin is built against. A Meerkat that brings an older minor
+      version or another major version refuses the plugin, so this is the oldest one that has what
+      the plugin uses.
+    -->
+    <MeerkatContractsVersion>2.5.0</MeerkatContractsVersion>
+    <!-- What Meerkat brings; the plugin is built against the same version. -->
+    <AvaloniaVersion>12.2.1</AvaloniaVersion>
+  </PropertyGroup>
+</Project>
