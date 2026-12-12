@@ -1,0 +1,146 @@
+# consider-it-done
+
+Hand a task to a pipeline of agents and get a pull request. Runs on your machine, in any git
+repository, on top of [Claude Code](https://claude.com/claude-code).
+
+```
+cid "Add a dark theme to the settings"
+```
+
+```
+╭─ Pipeline ──────────────────────────────────────────────────╮
+│ cid/add-a-dark-theme-3f9c                           running │
+│                                                             │
+│ ✓ Analysis  45.0s  6 steps                                  │
+│ ✓ Implementation  3m 12s  ×2                                │
+│ ⠹ Review  21.4s  ×2                                         │
+│ · Report                                                    │
+│ · PR                                                        │
+╰─────────────────────────────────────────────────────────────╯
+╭─ Review ────────────────────────────────────────────────────╮
+│ round 2                                                     │
+│   Read review-2.diff                                        │
+│ ● Read src/Settings/ThemeService.cs                         │
+╰─────────────────────────────────────────────────────────────╯
+ x abort                              $0.84  20261212-1431-…
+```
+
+## The pipeline
+
+Four agents, each a Claude Code process of its own with a fresh context. What one hands to
+the next is a document, never a memory.
+
+1. **Analysis.** Takes the task apart, reads the code, and asks you what the code cannot
+   answer. Then it says what it would do. Nothing is implemented before you approve the plan;
+   you can also send it back with what should change. This agent cannot change files.
+2. **Implementation.** Builds what was agreed, in a git worktree on its own branch, so your
+   checkout stays as it is. Where the requirements are silent it decides and writes the
+   decision down instead of stopping.
+3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
+   reasoning. Blocking findings go back to the implementer, who fixes each one or rejects it
+   with a reason; a new reviewer, again without history of its own, checks the result. After
+   three rounds (configurable) the open findings come to you.
+4. **Report.** Writes the pull request from the journal of the run: what changed, what the
+   agents assumed without asking, what the review found and what became of it, what was
+   verified, what is open.
+
+Then you are shown the pull request and asked. Only on your word is the branch pushed and the
+pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`.
+
+## The journal
+
+Everything a human should know about how the result came to be is kept in a journal:
+questions and your answers, assumptions, decisions, deviations from the plan, every review
+finding and whether it was fixed or rejected, and what you decided on the way. The pipeline
+writes it from the structured results of the agents, so it does not depend on an agent
+remembering to. `cid show` prints it; the reporter builds the pull request from it.
+
+## Install
+
+Needs the [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer, git, Claude Code
+(signed in), and `gh` for opening pull requests.
+
+```
+git clone <this repository> consider-it-done
+cd consider-it-done
+./install.ps1        # Windows
+./install.sh         # macOS, Linux
+```
+
+This builds the tool into `~/.consider-it-done/bin` as `consider-it-done` and `cid`. Put that
+folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
+
+## Commands
+
+| | |
+|---|---|
+| `cid "<task>"` | work a task in the repository of the current folder |
+| `cid run -f task.md` | the same, with the task read from a file |
+| `cid runs` | list the runs |
+| `cid show [run]` | journal and pull request text of a run |
+| `cid publish [run]` | push the branch of a run and open its pull request later |
+| `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
+
+Without `[run]`, the newest run of the current repository is meant.
+
+## Where things are
+
+Nothing is written into your repository except the branch.
+
+```
+~/.consider-it-done/
+  config.json                 settings for all repositories
+  prompts/                    your own versions of the agents' instructions
+  worktrees/<run>/            where the implementer works
+  runs/<run>/
+    run.json                  state of the run, rewritten on every change
+    journal.jsonl             the journal
+    task.md, requirements.md  what was asked, what was agreed
+    review-1.diff, review-1.json, …
+    pr.md                     the pull request text
+    logs/                     the raw event stream of every agent
+```
+
+`run.json` and `journal.jsonl` are the interface for other surfaces: anything that can read
+them can show a run. `CID_HOME` moves the folder.
+
+## Configuration
+
+`~/.consider-it-done/config.json`, and `.cid.json` in a repository, which wins:
+
+```json
+{
+  "models": { "analysis": "opus", "implementation": "sonnet", "review": "opus", "report": "sonnet" },
+  "max_review_rounds": 3,
+  "branch_prefix": "cid/",
+  "remote": "origin",
+  "agent_timeout_minutes": 60,
+  "implementer_allowed_tools": ["Bash", "PowerShell"],
+  "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"]
+}
+```
+
+A stage without a model uses the default of your Claude Code. The agents run with your Claude
+Code settings and the `CLAUDE.md` of the repository, so its conventions apply to them.
+
+The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
+To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.
+
+## What to know
+
+- The implementer can run any command, because it has to build and test. It works in a
+  worktree, but that is a convention and not a sandbox. Narrow `implementer_allowed_tools`
+  if you want less, for example `["Bash(npm *)", "Bash(dotnet *)"]`.
+- A run starts from the last commit. Uncommitted changes in your checkout are not part of it.
+- A run that failed or was aborted cannot be continued yet; start a new one.
+
+## Layout
+
+- `src/ConsiderItDone.Core`: the pipeline, without any user interface. A surface implements
+  `IRunInteraction` to answer the points where a run needs its user.
+- `src/ConsiderItDone.Cli`: the terminal surface.
+- `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
+
+```
+dotnet test
+```

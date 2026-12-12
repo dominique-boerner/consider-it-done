@@ -1,0 +1,596 @@
+using System.Text;
+using System.Text.Json;
+
+namespace ConsiderItDone.Core;
+
+/// <summary>
+/// Works one task from the requirements to the pull request: analysis, implementation, review
+/// (back to the implementer while something blocks), report, publish. Every agent is a process
+/// of its own with a fresh context; what one hands to the next is a document, never a memory.
+/// </summary>
+public sealed class Pipeline
+{
+    private const int MaxQuestionRounds = 3;
+    private static readonly string[] ReadOnlyTools = ["Read", "Grep", "Glob"];
+
+    private readonly RunStore _store;
+    private readonly CidConfig _config;
+    private readonly IAgentRunner _agent;
+    private readonly IRunInteraction _ui;
+    private readonly RunState _state;
+    private readonly Prompts _prompts;
+    private readonly Git _git;
+    private DateTimeOffset _lastSave;
+
+    public Pipeline(RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state)
+    {
+        _store = store;
+        _config = config;
+        _agent = agent;
+        _ui = ui;
+        _state = state;
+        _prompts = new Prompts(store, state.RepoPath);
+        _git = new Git(state.WorktreePath);
+    }
+
+    /// <summary>Raised on every change of the run, on whatever thread the change happened.</summary>
+    public event Action<RunState>? Changed;
+
+    /// <summary>
+    /// Sets a run up: a branch from the current HEAD in a worktree outside the repository, so the
+    /// user's checkout stays as it is. Uncommitted changes are not part of the run.
+    /// </summary>
+    public static async Task<RunState> CreateRunAsync(
+        RunStore store, CidConfig config, string directory, string task, CancellationToken ct)
+    {
+        var here = new Git(directory);
+        var root = Path.GetFullPath(await here.LineAsync(ct, "rev-parse", "--show-toplevel"));
+        var git = new Git(root);
+        var slug = Slug(task);
+        var id = $"{DateTime.Now:yyyyMMdd-HHmmss}-{slug}";
+
+        var state = new RunState
+        {
+            Id = id,
+            Task = task.Trim(),
+            RepoPath = root,
+            WorktreePath = Path.Combine(store.WorktreesDir, id),
+            Branch = $"{config.BranchPrefix}{slug}-{Guid.NewGuid().ToString("N")[..4]}",
+            BaseBranch = await git.LineAsync(ct, "branch", "--show-current"),
+            BaseCommit = await git.LineAsync(ct, "rev-parse", "HEAD"),
+            Status = RunStatus.Running,
+            CreatedAt = DateTimeOffset.Now,
+            Stages = Enum.GetValues<StageId>().Select(stage => new StageState { Id = stage }).ToList(),
+        };
+
+        Directory.CreateDirectory(store.WorktreesDir);
+        await git.RunAsync(ct, "worktree", "add", "-b", state.Branch, state.WorktreePath, state.BaseCommit);
+        store.Write(id, "task.md", state.Task + "\n");
+        store.Save(state);
+        return state;
+    }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            var requirements = await AnalyseAsync(ct);
+            var implementer = await ImplementAsync(requirements, ct);
+            await ReviewAsync(requirements, implementer, ct);
+            var draft = await ReportAsync(requirements, ct);
+            await PublishAsync(draft, ct);
+            _state.Status = RunStatus.Done;
+        }
+        catch (Exception e) when (e is OperationCanceledException or RunAbortedException)
+        {
+            Stop(RunStatus.Aborted, null);
+        }
+        catch (Exception e)
+        {
+            Stop(RunStatus.Failed, e is PipelineException ? e.Message : $"{e.GetType().Name}: {e.Message}");
+        }
+        finally
+        {
+            Publish();
+        }
+    }
+
+    // ---- Analysis ---------------------------------------------------------------------------
+
+    private async Task<string> AnalyseAsync(CancellationToken ct)
+    {
+        Begin(StageId.Analysis);
+        var session = Guid.NewGuid().ToString();
+        var analysis = await CallAsync<AnalysisResult>(
+            StageId.Analysis,
+            ReadOnly("analysis", "analysis", _prompts.Fill("analysis", ("task", _state.Task)), Schemas.Analysis, session),
+            ct);
+
+        var clarifications = new List<(string Question, string Answer)>();
+        var questionRounds = 0;
+        string requirements;
+        while (true)
+        {
+            if (analysis.Questions.Count > 0 && questionRounds < MaxQuestionRounds)
+            {
+                questionRounds++;
+                var questions = analysis.Questions;
+                var answers = await AskAsync(
+                    StageId.Analysis,
+                    questions.Count == 1 ? "1 question for you" : $"{questions.Count} questions for you",
+                    () => _ui.AnswerQuestionsAsync(questions, ct));
+                if (answers.Count != questions.Count)
+                    throw new PipelineException("The number of answers does not match the number of questions.");
+
+                for (var i = 0; i < questions.Count; i++)
+                {
+                    Journal(StageId.Analysis, JournalKind.Question, questions[i].Question);
+                    Journal(StageId.Analysis, JournalKind.Answer, answers[i]);
+                    clarifications.Add((questions[i].Question, answers[i]));
+                }
+
+                analysis = await CallAsync<AnalysisResult>(
+                    StageId.Analysis,
+                    ReadOnly("analysis", "analysis", Texts.Answers(questions, answers), Schemas.Analysis, session, resume: true),
+                    ct);
+                continue;
+            }
+
+            // Questions left after the last round are not asked again; the implementer decides them.
+            requirements = Texts.Requirements(_state.Task, analysis, clarifications, analysis.Questions);
+            _store.Write(_state.Id, "requirements.md", requirements);
+
+            var shown = analysis;
+            var decision = await AskAsync(
+                StageId.Analysis, "the plan is ready for you", () => _ui.ReviewPlanAsync(shown, ct));
+            if (decision.Choice == PlanChoice.Abort) throw new RunAbortedException();
+            if (decision.Choice == PlanChoice.Approve) break;
+
+            var feedback = decision.Feedback?.Trim() ?? "";
+            Journal(StageId.Analysis, JournalKind.Human, $"Asked for a change to the plan: {feedback}");
+            analysis = await CallAsync<AnalysisResult>(
+                StageId.Analysis,
+                ReadOnly("analysis", "analysis", Texts.PlanFeedback(feedback), Schemas.Analysis, session, resume: true),
+                ct);
+        }
+
+        JournalAll(StageId.Analysis, JournalKind.Assumption, analysis.Assumptions);
+        foreach (var question in analysis.Questions)
+            Journal(StageId.Analysis, JournalKind.Open, $"Not clarified, left to the implementer: {question.Question}");
+        Journal(StageId.Analysis, JournalKind.Human, "Approved the plan.");
+        End(StageId.Analysis, StageStatus.Done, Count(analysis.Plan.Count, "step"));
+        return requirements;
+    }
+
+    // ---- Implementation ---------------------------------------------------------------------
+
+    /// <returns>The session of the implementer, which the review loop continues.</returns>
+    private async Task<string> ImplementAsync(string requirements, CancellationToken ct)
+    {
+        Begin(StageId.Implementation);
+        var session = Guid.NewGuid().ToString();
+        var result = await CallAsync<ImplementationResult>(
+            StageId.Implementation,
+            Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), Schemas.Implementation, session),
+            ct);
+
+        JournalAll(StageId.Implementation, JournalKind.Assumption, result.Assumptions);
+        JournalAll(StageId.Implementation, JournalKind.Decision, result.Decisions);
+        JournalAll(StageId.Implementation, JournalKind.Deviation, result.Deviations);
+        JournalAll(StageId.Implementation, JournalKind.Open, result.OpenIssues);
+        if (result.Verification.Trim().Length > 0)
+            Journal(StageId.Implementation, JournalKind.Note, $"Verification: {result.Verification.Trim()}");
+
+        await _git.CommitAllAsync(Message(result.CommitMessage, "Implement the task"), ct);
+        if (await _git.LineAsync(ct, "rev-parse", "HEAD") == _state.BaseCommit)
+            throw new PipelineException("The implementer changed nothing.");
+
+        End(StageId.Implementation, StageStatus.Done);
+        return session;
+    }
+
+    // ---- Review -----------------------------------------------------------------------------
+
+    private async Task ReviewAsync(string requirements, string implementer, CancellationToken ct)
+    {
+        var history = new StringBuilder();
+        var maxRounds = Math.Max(1, _config.MaxReviewRounds);
+
+        for (var round = 1; ; round++)
+        {
+            Begin(StageId.Review);
+            var diffName = $"review-{round}.diff";
+            _store.Write(_state.Id, diffName, await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
+
+            var previous = round == 1
+                ? ""
+                : _prompts.Fill("review-previous", ("round", round), ("history", history.ToString().TrimEnd()));
+            var prompt = _prompts.Fill(
+                "review",
+                ("requirements", requirements),
+                ("diff_path", _store.FilePath(_state.Id, diffName)),
+                ("previous", previous));
+
+            // A new session every round: the reviewer must not inherit a view of the change.
+            var request = ReadOnly("review", "review", prompt, Schemas.Review, Guid.NewGuid().ToString()) with
+            {
+                ExtraDirectories = [_store.RunDir(_state.Id)],
+                LogPath = _store.FilePath(_state.Id, Path.Combine("logs", $"review-{round}.jsonl")),
+            };
+            var review = await CallAsync<ReviewResult>(StageId.Review, request, ct);
+
+            for (var i = 0; i < review.Findings.Count; i++) review.Findings[i].Id = $"R{round}-{i + 1}";
+            _store.Write(_state.Id, $"review-{round}.json", JsonSerializer.Serialize(review, Json.Indented));
+            foreach (var finding in review.Findings)
+                Journal(StageId.Review, JournalKind.Finding, Texts.Finding(finding), finding.Id);
+
+            var blocking = review.Findings.Where(f => f.IsBlocking).ToList();
+            if (blocking.Count == 0)
+            {
+                Journal(
+                    StageId.Review,
+                    JournalKind.Note,
+                    $"Review passed in round {round} with no blocking findings. {review.Summary.Trim()}".TrimEnd());
+                End(StageId.Review, StageStatus.Done, review.Findings.Count == 0 ? "no findings" : Count(review.Findings.Count, "minor finding"));
+                return;
+            }
+
+            if (round >= maxRounds)
+            {
+                var asked = round;
+                var choice = await AskAsync(
+                    StageId.Review,
+                    $"{Count(blocking.Count, "blocking finding")} after {Count(round, "round")}",
+                    () => _ui.ResolveEscalationAsync(blocking, asked, ct));
+                if (choice == EscalationChoice.Abort) throw new RunAbortedException();
+                if (choice == EscalationChoice.Accept)
+                {
+                    Journal(
+                        StageId.Review,
+                        JournalKind.Human,
+                        $"Accepted the change with blocking findings open: {string.Join(", ", blocking.Select(f => f.Id))}.");
+                    End(StageId.Review, StageStatus.Done, $"{Count(blocking.Count, "finding")} left open");
+                    return;
+                }
+
+                Journal(StageId.Review, JournalKind.Human, "Allowed another review round.");
+                maxRounds = round + 1;
+            }
+
+            End(StageId.Review, StageStatus.Pending, $"{Count(blocking.Count, "blocking finding")}, back to the implementer");
+
+            Begin(StageId.Implementation, $"fixing findings of review round {round}");
+            var fix = await CallAsync<FixResult>(
+                StageId.Implementation,
+                Writing(
+                    "fix",
+                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(review.Findings))),
+                    Schemas.Fix,
+                    implementer,
+                    resume: true),
+                ct);
+
+            history.AppendLine($"Round {round}:");
+            foreach (var finding in review.Findings)
+            {
+                var response = fix.Responses.FirstOrDefault(r => r.FindingId == finding.Id);
+                history.AppendLine(Texts.Findings([finding]));
+                if (response is null)
+                {
+                    Journal(StageId.Implementation, JournalKind.Open, "The implementer gave no answer to this finding.", finding.Id);
+                    history.AppendLine("  Implementer: no answer.");
+                    continue;
+                }
+
+                var rejected = response.Action.Equals("rejected", StringComparison.OrdinalIgnoreCase);
+                Journal(StageId.Implementation, rejected ? JournalKind.Rejected : JournalKind.Fixed, response.Note, finding.Id);
+                history.AppendLine($"  Implementer ({(rejected ? "rejected" : "fixed")}): {response.Note.ReplaceLineEndings(" ")}");
+            }
+
+            history.AppendLine();
+            JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+            if (fix.Verification.Trim().Length > 0)
+                Journal(StageId.Implementation, JournalKind.Note, $"Verification after round {round}: {fix.Verification.Trim()}");
+            await _git.CommitAllAsync(Message(fix.CommitMessage, $"Address findings of review round {round}"), ct);
+            End(StageId.Implementation, StageStatus.Done);
+        }
+    }
+
+    // ---- Report -----------------------------------------------------------------------------
+
+    private async Task<PrDraft> ReportAsync(string requirements, CancellationToken ct)
+    {
+        Begin(StageId.Report);
+        var prompt = _prompts.Fill(
+            "report",
+            ("task", _state.Task),
+            ("requirements", requirements),
+            ("journal", Texts.Journal(_store.ReadJournal(_state.Id))),
+            ("commits", (await _git.RunAsync(ct, "log", "--oneline", $"{_state.BaseCommit}..HEAD")).Trim()),
+            ("stat", (await _git.RunAsync(ct, "diff", "--stat", _state.BaseCommit, "HEAD")).Trim()));
+
+        var draft = await CallAsync<PrDraft>(
+            StageId.Report,
+            ReadOnly("report", "report", prompt, Schemas.Report, Guid.NewGuid().ToString()),
+            ct);
+        if (draft.Title.Trim().Length == 0 || draft.Body.Trim().Length == 0)
+            throw new PipelineException("The reporter returned an empty pull request text.");
+
+        draft.Title = draft.Title.Trim();
+        draft.Body = draft.Body.Trim() + "\n";
+        _state.PrTitle = draft.Title;
+        _store.Write(_state.Id, "pr.md", draft.Body);
+        End(StageId.Report, StageStatus.Done);
+        return draft;
+    }
+
+    // ---- Publish ----------------------------------------------------------------------------
+
+    private async Task PublishAsync(PrDraft draft, CancellationToken ct)
+    {
+        Begin(StageId.Publish);
+        var choice = await AskAsync(
+            StageId.Publish, "push and open the pull request?", () => _ui.ConfirmPublishAsync(draft, ct));
+        if (choice == PublishChoice.KeepLocal)
+        {
+            Journal(StageId.Publish, JournalKind.Human, "Kept the result local; nothing was pushed.");
+            End(StageId.Publish, StageStatus.Skipped, "kept local");
+            return;
+        }
+
+        _state.PrUrl = await Publisher.PublishAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct);
+        Journal(StageId.Publish, JournalKind.Human, $"Pushed and opened {_state.PrUrl}.");
+        End(StageId.Publish, StageStatus.Done, _state.PrUrl);
+    }
+
+    // ---- Agents -----------------------------------------------------------------------------
+
+    private AgentRequest ReadOnly(string name, string modelKey, string prompt, string schema, string session, bool resume = false) => new()
+    {
+        Name = name,
+        Prompt = prompt,
+        WorkingDirectory = _state.WorktreePath,
+        JsonSchema = schema,
+        SessionId = session,
+        Resume = resume,
+        Tools = ReadOnlyTools,
+        AllowedTools = ReadOnlyTools,
+        Model = _config.ModelFor(modelKey),
+        LogPath = _store.FilePath(_state.Id, Path.Combine("logs", name + ".jsonl")),
+    };
+
+    private AgentRequest Writing(string name, string prompt, string schema, string session, bool resume = false) => new()
+    {
+        Name = name,
+        Prompt = prompt,
+        WorkingDirectory = _state.WorktreePath,
+        JsonSchema = schema,
+        SessionId = session,
+        Resume = resume,
+        PermissionMode = "acceptEdits",
+        AllowedTools = [.. _config.ImplementerAllowedTools],
+        DeniedTools = [.. _config.ImplementerDeniedTools],
+        Model = _config.ModelFor("implementation"),
+        LogPath = _store.FilePath(_state.Id, Path.Combine("logs", "implementation.jsonl")),
+    };
+
+    private async Task<T> CallAsync<T>(StageId stage, AgentRequest request, CancellationToken ct) where T : class
+    {
+        var result = await _agent.RunAsync(request, line => Activity(stage, line), ct);
+        _state.CostUsd += result.CostUsd;
+
+        if (result is { Ok: true, Structured: null })
+        {
+            // The agent did its work and stopped without the result. Its session still has it.
+            Activity(stage, "asking again for the result");
+            var again = request with
+            {
+                Resume = true,
+                Prompt = "You ended without the structured result. Return it now; do no further work.",
+            };
+            result = await _agent.RunAsync(again, line => Activity(stage, line), ct);
+            _state.CostUsd += result.CostUsd;
+        }
+
+        if (!result.Ok) throw new PipelineException($"The {request.Name} agent failed: {result.Error}");
+        if (result.Structured is not { } json) throw new PipelineException($"The {request.Name} agent returned no result.");
+        try
+        {
+            return json.Deserialize<T>(Json.Indented)
+                ?? throw new PipelineException($"The {request.Name} agent returned an empty result.");
+        }
+        catch (JsonException e)
+        {
+            throw new PipelineException($"The result of the {request.Name} agent could not be read: {e.Message}");
+        }
+    }
+
+    // ---- State ------------------------------------------------------------------------------
+
+    private void Begin(StageId id, string? detail = null)
+    {
+        var stage = _state.Stage(id);
+        stage.Status = StageStatus.Running;
+        stage.ActiveSince = DateTimeOffset.UtcNow;
+        stage.Round++;
+        stage.Detail = detail;
+        stage.Activity = [];
+        _state.Status = RunStatus.Running;
+        Publish();
+    }
+
+    private void End(StageId id, StageStatus status, string? detail = null)
+    {
+        var stage = _state.Stage(id);
+        StopClock(stage);
+        stage.Status = status;
+        stage.Detail = detail;
+        Publish();
+    }
+
+    /// <summary>Hands the run to the user and takes it back. The clock of the stage does not run meanwhile.</summary>
+    private async Task<T> AskAsync<T>(StageId id, string detail, Func<Task<T>> ask)
+    {
+        var stage = _state.Stage(id);
+        StopClock(stage);
+        stage.Status = StageStatus.Waiting;
+        stage.Detail = detail;
+        _state.Status = RunStatus.Waiting;
+        Publish();
+
+        var answer = await ask();
+
+        stage.Status = StageStatus.Running;
+        stage.ActiveSince = DateTimeOffset.UtcNow;
+        stage.Detail = null;
+        _state.Status = RunStatus.Running;
+        Publish();
+        return answer;
+    }
+
+    private void Stop(RunStatus status, string? error)
+    {
+        foreach (var stage in _state.Stages.Where(s => s.Status is StageStatus.Running or StageStatus.Waiting))
+        {
+            StopClock(stage);
+            stage.Status = StageStatus.Failed;
+            stage.Detail = status == RunStatus.Aborted ? "aborted" : error;
+        }
+
+        _state.Status = status;
+        _state.Error = error;
+    }
+
+    private static void StopClock(StageState stage)
+    {
+        if (stage.ActiveSince is not { } since) return;
+        stage.Seconds += (DateTimeOffset.UtcNow - since).TotalSeconds;
+        stage.ActiveSince = null;
+    }
+
+    private void Activity(StageId id, string line)
+    {
+        var stage = _state.Stage(id);
+        stage.Activity = [.. stage.Activity.TakeLast(7), line];
+        Publish(throttled: true);
+    }
+
+    private void Publish(bool throttled = false)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!throttled || now - _lastSave > TimeSpan.FromSeconds(1))
+        {
+            _store.Save(_state);
+            _lastSave = now;
+        }
+
+        Changed?.Invoke(_state);
+    }
+
+    private void Journal(StageId stage, JournalKind kind, string text, string? reference = null)
+    {
+        if (text.Trim().Length == 0) return;
+        _store.AppendJournal(
+            _state.Id,
+            new JournalEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = kind, Text = text.Trim(), Ref = reference });
+    }
+
+    private void JournalAll(StageId stage, JournalKind kind, IEnumerable<string> texts)
+    {
+        foreach (var text in texts) Journal(stage, kind, text);
+    }
+
+    private static string Message(string proposed, string fallback) =>
+        proposed.Trim().Length > 0 ? proposed.Trim() : fallback;
+
+    private static string Count(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
+
+    /// <summary>A short name for the branch and the folder of a run, from the first words of the task.</summary>
+    public static string Slug(string task)
+    {
+        var slug = new StringBuilder();
+        var cutShort = false;
+        foreach (var raw in task.Trim().ToLowerInvariant())
+        {
+            if (slug.Length >= 32)
+            {
+                cutShort = true;
+                break;
+            }
+
+            var replacement = raw switch
+            {
+                'ä' => "ae",
+                'ö' => "oe",
+                'ü' => "ue",
+                'ß' => "ss",
+                >= 'a' and <= 'z' or >= '0' and <= '9' => raw.ToString(),
+                _ => "-",
+            };
+            if (replacement == "-" && (slug.Length == 0 || slug[^1] == '-')) continue;
+            slug.Append(replacement);
+        }
+
+        // Cut short in the middle of a word: end at the word before it.
+        var result = slug.ToString();
+        if (cutShort && !result.EndsWith('-') && result.LastIndexOf('-') is > 12 and var cut) result = result[..cut];
+        result = result.Trim('-');
+        return result.Length == 0 ? "task" : result;
+    }
+}
+
+/// <summary>Pushes the branch of a run and opens its pull request. Only ever called on the user's word.</summary>
+public static class Publisher
+{
+    /// <returns>The address of the pull request.</returns>
+    public static async Task<string> PublishAsync(
+        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct)
+    {
+        var bodyPath = store.FilePath(state.Id, "pr.md");
+        if (state.PrTitle is null || !File.Exists(bodyPath))
+            throw new PipelineException("This run has no pull request text yet.");
+
+        var directory = Directory.Exists(state.WorktreePath) ? state.WorktreePath : state.RepoPath;
+        var git = new Git(directory);
+
+        onActivity($"git push {config.Remote} {state.Branch}");
+        await git.RunAsync(ct, "push", "-u", config.Remote, state.Branch);
+
+        List<string> args = ["pr", "create", "--head", state.Branch, "--title", state.PrTitle, "--body-file", bodyPath];
+        if (state.BaseBranch.Length > 0
+            && (await git.LineAsync(ct, "ls-remote", "--heads", config.Remote, state.BaseBranch)).Length > 0)
+        {
+            args.AddRange(["--base", state.BaseBranch]);
+        }
+
+        onActivity("gh pr create");
+        var result = await Proc.RunAsync("gh", args, directory, ct);
+        if (result.Code != 0)
+            throw new PipelineException($"The branch is pushed, but gh pr create failed: {result.Err.Trim()}");
+
+        var url = result.Out
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault(line => line.StartsWith("http", StringComparison.Ordinal)) ?? result.Out.Trim();
+
+        await Worktrees.RemoveAsync(state, ct);
+        return url;
+    }
+}
+
+public static class Worktrees
+{
+    /// <summary>Removes the worktree of a run. Its branch and its record stay.</summary>
+    public static async Task<bool> RemoveAsync(RunState state, CancellationToken ct)
+    {
+        if (!Directory.Exists(state.WorktreePath)) return false;
+        try
+        {
+            await new Git(state.RepoPath).RunAsync(ct, "worktree", "remove", "--force", state.WorktreePath);
+            return true;
+        }
+        catch (PipelineException)
+        {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,138 @@
+namespace ConsiderItDone.Core;
+
+// What the agents hand back. Each class has a JSON schema below that Claude Code enforces,
+// so the pipeline never has to guess a result out of prose.
+
+public sealed class AnalysisQuestion
+{
+    public string Question { get; set; } = "";
+    public string Why { get; set; } = "";
+    public List<string> Options { get; set; } = [];
+}
+
+public sealed class AnalysisResult
+{
+    public string Understanding { get; set; } = "";
+    public List<AnalysisQuestion> Questions { get; set; } = [];
+    public List<string> Plan { get; set; } = [];
+    public List<string> Assumptions { get; set; } = [];
+    public List<string> OutOfScope { get; set; } = [];
+}
+
+public sealed class ImplementationResult
+{
+    public string Summary { get; set; } = "";
+    public string CommitMessage { get; set; } = "";
+    public List<string> Assumptions { get; set; } = [];
+    public List<string> Decisions { get; set; } = [];
+    public List<string> Deviations { get; set; } = [];
+    public string Verification { get; set; } = "";
+    public List<string> OpenIssues { get; set; } = [];
+}
+
+public sealed class FindingResponse
+{
+    public string FindingId { get; set; } = "";
+
+    /// <summary>"fixed" or "rejected".</summary>
+    public string Action { get; set; } = "";
+    public string Note { get; set; } = "";
+}
+
+public sealed class FixResult
+{
+    public string CommitMessage { get; set; } = "";
+    public List<FindingResponse> Responses { get; set; } = [];
+    public List<string> Assumptions { get; set; } = [];
+    public string Verification { get; set; } = "";
+}
+
+public sealed class Finding
+{
+    /// <summary>Given by the pipeline, not by the reviewer: R1-1, R1-2, R2-1.</summary>
+    public string Id { get; set; } = "";
+
+    /// <summary>The finding of an earlier round that this one repeats, if any.</summary>
+    public string? PreviousId { get; set; }
+
+    /// <summary>"blocking" or "minor".</summary>
+    public string Severity { get; set; } = "";
+    public string File { get; set; } = "";
+    public int? Line { get; set; }
+    public string Title { get; set; } = "";
+    public string Detail { get; set; } = "";
+
+    public bool IsBlocking => string.Equals(Severity, "blocking", StringComparison.OrdinalIgnoreCase);
+
+    public string Location => string.IsNullOrEmpty(File) ? "" : Line is { } line ? $"{File}:{line}" : File;
+}
+
+public sealed class ReviewResult
+{
+    public string Summary { get; set; } = "";
+    public List<Finding> Findings { get; set; } = [];
+}
+
+public sealed class PrDraft
+{
+    public string Title { get; set; } = "";
+    public string Body { get; set; } = "";
+}
+
+public static class Schemas
+{
+    private const string Strings = """{"type":"array","items":{"type":"string"}}""";
+
+    public const string Analysis = $$$"""
+        {"type":"object","properties":{
+          "understanding":{"type":"string"},
+          "questions":{"type":"array","items":{"type":"object","properties":{
+            "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
+            "required":["question","why"]}},
+          "plan":{{{Strings}}} ,
+          "assumptions":{{{Strings}}} ,
+          "out_of_scope":{{{Strings}}} },
+         "required":["understanding","questions","plan","assumptions"]}
+        """;
+
+    public const string Implementation = $$$"""
+        {"type":"object","properties":{
+          "summary":{"type":"string"},
+          "commit_message":{"type":"string"},
+          "assumptions":{{{Strings}}} ,
+          "decisions":{{{Strings}}} ,
+          "deviations":{{{Strings}}} ,
+          "verification":{"type":"string"},
+          "open_issues":{{{Strings}}} },
+         "required":["summary","commit_message","assumptions","decisions","deviations","verification"]}
+        """;
+
+    public const string Fix = $$$"""
+        {"type":"object","properties":{
+          "commit_message":{"type":"string"},
+          "responses":{"type":"array","items":{"type":"object","properties":{
+            "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"}},
+            "required":["finding_id","action","note"]}},
+          "assumptions":{{{Strings}}} ,
+          "verification":{"type":"string"}},
+         "required":["commit_message","responses","verification"]}
+        """;
+
+    public const string Review = """
+        {"type":"object","properties":{
+          "summary":{"type":"string"},
+          "findings":{"type":"array","items":{"type":"object","properties":{
+            "previous_id":{"type":["string","null"]},
+            "severity":{"type":"string","enum":["blocking","minor"]},
+            "file":{"type":"string"},
+            "line":{"type":["integer","null"]},
+            "title":{"type":"string"},
+            "detail":{"type":"string"}},
+            "required":["severity","file","title","detail"]}}},
+         "required":["summary","findings"]}
+        """;
+
+    public const string Report = """
+        {"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}
+        """;
+}

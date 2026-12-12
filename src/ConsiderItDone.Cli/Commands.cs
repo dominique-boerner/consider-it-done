@@ -1,0 +1,221 @@
+using System.Reflection;
+using ConsiderItDone.Core;
+using Spectre.Console;
+
+namespace ConsiderItDone.Cli;
+
+public static class Commands
+{
+    private const string Help = """
+        consider-it-done (cid): hand a task to a pipeline of agents and get a pull request.
+
+          cid "<task>"            work a task in the repository of the current folder
+          cid run -f <file>       the same, with the task read from a file
+          cid runs                list the runs
+          cid show [run]          the journal and the pull request text of a run
+          cid publish [run]       push the branch of a run and open its pull request
+          cid clean [run|--all]   remove the worktree of a run (its branch and record stay)
+
+        Without [run], the newest run of the current repository is meant. A run can be named by
+        any part of its id.
+
+        The pipeline: an analyst takes the task apart and asks you what the code cannot answer;
+        you approve its plan; an implementer builds it; a reviewer who has not seen the
+        implementer's reasoning checks it and sends it back while something blocks; a reporter
+        writes the pull request, with what was assumed and what the review found. Nothing is
+        pushed until you say so.
+        """;
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        try
+        {
+            return args switch
+            {
+                [] or ["help" or "--help" or "-h"] => Print(Help),
+                ["--version" or "-v"] => Print(Version()),
+                ["runs"] => Runs(),
+                ["show", .. var rest] => Show(rest),
+                ["publish", .. var rest] => await PublishAsync(rest),
+                ["clean", .. var rest] => await CleanAsync(rest),
+                ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file)),
+                ["run", .. var words] when words.Length > 0 => await WorkAsync(string.Join(' ', words)),
+                [var first, ..] when !first.StartsWith('-') => await WorkAsync(string.Join(' ', args)),
+                _ => Print(Help, 2),
+            };
+        }
+        catch (PipelineException e)
+        {
+            AnsiConsole.MarkupLine($"[red]{Markup.Escape(e.Message)}[/]");
+            return 1;
+        }
+        catch (FileNotFoundException e)
+        {
+            AnsiConsole.MarkupLine($"[red]{Markup.Escape(e.Message)}[/]");
+            return 1;
+        }
+    }
+
+    private static async Task<int> WorkAsync(string task)
+    {
+        if (task.Trim().Length == 0) return Print("The task is empty.", 2);
+        if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected)
+            return Print("cid needs a terminal: it asks you questions on the way.", 2);
+
+        var store = new RunStore();
+        var directory = Directory.GetCurrentDirectory();
+        var git = new Git(directory);
+        var root = await git.LineAsync(default, "rev-parse", "--show-toplevel");
+        var config = CidConfig.Load(store, root);
+
+        if (await git.IsDirtyAsync(default))
+        {
+            AnsiConsole.MarkupLine(
+                "[yellow]There are uncommitted changes here.[/] The run starts from the last commit and will not see them.");
+            if (!AnsiConsole.Confirm("Start anyway?")) return 1;
+        }
+
+        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default);
+        var tui = new Tui();
+        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, state);
+        return await tui.RunAsync(pipeline, state);
+    }
+
+    private static int Runs()
+    {
+        var runs = new RunStore().List();
+        if (runs.Count == 0) return Print("No runs yet.");
+
+        var table = new Table().Border(TableBorder.Rounded).BorderColor(Color.Grey35);
+        table.AddColumns("Run", "Status", "Repository", "Task");
+        foreach (var run in runs)
+        {
+            var task = run.Task.ReplaceLineEndings(" ");
+            table.AddRow(
+                Markup.Escape(run.Id),
+                Views.Status(run),
+                Markup.Escape(Path.GetFileName(run.RepoPath)),
+                Markup.Escape(task.Length > 60 ? task[..59] + "…" : task));
+        }
+
+        AnsiConsole.Write(table);
+        return 0;
+    }
+
+    private static int Show(string[] args)
+    {
+        var store = new RunStore();
+        var run = Find(store, args.FirstOrDefault());
+
+        AnsiConsole.MarkupLine($"[bold]{Markup.Escape(run.Id)}[/]  {Views.Status(run)}");
+        AnsiConsole.MarkupLine($"[grey]{Markup.Escape(run.Task.ReplaceLineEndings(" "))}[/]");
+        AnsiConsole.MarkupLine($"[grey]branch {Markup.Escape(run.Branch)}, files in {Markup.Escape(store.RunDir(run.Id))}[/]");
+        if (run.Error is not null) AnsiConsole.MarkupLine($"[red]{Markup.Escape(run.Error)}[/]");
+        AnsiConsole.WriteLine();
+
+        foreach (var stage in run.Stages.Where(s => s.Round > 0))
+        {
+            var rounds = stage.Round > 1 ? $", {stage.Round} rounds" : "";
+            AnsiConsole.MarkupLine(
+                $"  {Views.Label(stage.Id),-15}[grey]{stage.Status.ToString().ToLowerInvariant()}  {Views.Duration(stage.Seconds)}{rounds}[/]");
+        }
+
+        AnsiConsole.WriteLine();
+        Views.Journal(store.ReadJournal(run.Id));
+
+        var body = store.FilePath(run.Id, "pr.md");
+        if (run.PrTitle is not null && File.Exists(body))
+        {
+            AnsiConsole.Write(Views.PullRequest(run.PrTitle, File.ReadAllText(body)));
+            if (run.PrUrl is not null) AnsiConsole.MarkupLine(Markup.Escape(run.PrUrl));
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> PublishAsync(string[] args)
+    {
+        var store = new RunStore();
+        var run = Find(store, args.FirstOrDefault());
+        if (run.PrUrl is not null) return Print($"This run already has a pull request: {run.PrUrl}");
+
+        var body = store.FilePath(run.Id, "pr.md");
+        if (run.PrTitle is null || !File.Exists(body)) return Print("This run did not get as far as a pull request text.", 1);
+
+        AnsiConsole.Write(Views.PullRequest(run.PrTitle, File.ReadAllText(body)));
+        if (!AnsiConsole.Confirm($"Push {run.Branch} and open this pull request?", defaultValue: false)) return 1;
+
+        var config = CidConfig.Load(store, run.RepoPath);
+        run.PrUrl = await Publisher.PublishAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
+        var stage = run.Stage(StageId.Publish);
+        stage.Status = StageStatus.Done;
+        stage.Detail = run.PrUrl;
+        store.Save(run);
+        store.AppendJournal(run.Id, new JournalEntry
+        {
+            Time = DateTimeOffset.Now,
+            Stage = StageId.Publish,
+            Kind = JournalKind.Human,
+            Text = $"Pushed and opened {run.PrUrl}.",
+        });
+        AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(run.PrUrl)}");
+        return 0;
+    }
+
+    private static async Task<int> CleanAsync(string[] args)
+    {
+        var store = new RunStore();
+        var runs = args is ["--all"] ? store.List().Where(r => r.Status != RunStatus.Running && r.Status != RunStatus.Waiting).ToList() : [Find(store, args.FirstOrDefault())];
+        var removed = 0;
+        foreach (var run in runs)
+        {
+            if (!await Worktrees.RemoveAsync(run, default)) continue;
+            removed++;
+            AnsiConsole.MarkupLine($"[grey]removed the worktree of[/] {Markup.Escape(run.Id)} [grey](branch {Markup.Escape(run.Branch)} stays)[/]");
+        }
+
+        if (removed == 0) AnsiConsole.MarkupLine("[grey]No worktree to remove.[/]");
+        return 0;
+    }
+
+    private static RunState Find(RunStore store, string? name)
+    {
+        var runs = store.List();
+        if (name is not null)
+        {
+            return runs.FirstOrDefault(r => r.Id == name)
+                ?? runs.FirstOrDefault(r => r.Id.Contains(name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new PipelineException($"There is no run '{name}'. See 'cid runs'.");
+        }
+
+        var here = TryRoot();
+        return runs.FirstOrDefault(r => here is not null && SamePath(r.RepoPath, here))
+            ?? runs.FirstOrDefault()
+            ?? throw new PipelineException("No runs yet.");
+    }
+
+    private static string? TryRoot()
+    {
+        try
+        {
+            return new Git(Directory.GetCurrentDirectory()).LineAsync(default, "rev-parse", "--show-toplevel").GetAwaiter().GetResult();
+        }
+        catch (PipelineException)
+        {
+            return null;
+        }
+    }
+
+    private static bool SamePath(string a, string b) =>
+        string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static string Version() =>
+        typeof(Commands).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
+
+    private static int Print(string text, int code = 0)
+    {
+        Console.WriteLine(text);
+        return code;
+    }
+}

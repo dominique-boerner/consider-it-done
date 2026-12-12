@@ -1,0 +1,384 @@
+using ConsiderItDone.Core;
+using Spectre.Console;
+using Spectre.Console.Rendering;
+
+namespace ConsiderItDone.Cli;
+
+/// <summary>
+/// The terminal surface of a run: the pipeline and the stage at work, redrawn while the agents
+/// run, and the prompts at the points where the run needs its user.
+/// </summary>
+public sealed class Tui : IRunInteraction
+{
+    private const string Spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+    // A prompt the pipeline is waiting on. The pipeline runs on another thread; prompts are
+    // shown by the loop that owns the terminal, between two stretches of live drawing.
+    private volatile Action? _pending;
+
+    public async Task<int> RunAsync(Pipeline pipeline, RunState state)
+    {
+        using var cancel = new CancellationTokenSource();
+        ConsoleCancelEventHandler onCtrlC = (_, e) =>
+        {
+            if (cancel.IsCancellationRequested) return; // a second Ctrl+C ends the process
+            e.Cancel = true;
+            cancel.Cancel();
+        };
+        Console.CancelKeyPress += onCtrlC;
+
+        try
+        {
+            var run = Task.Run(() => pipeline.RunAsync(cancel.Token));
+            while (!run.IsCompleted)
+            {
+                Action? prompt = null;
+                var abortAsked = false;
+
+                AnsiConsole.Clear();
+                await AnsiConsole.Live(Views.Run(state, SpinnerFrame())).StartAsync(async live =>
+                {
+                    while (!run.IsCompleted)
+                    {
+                        prompt = Interlocked.Exchange(ref _pending, null);
+                        if (prompt is not null) break;
+                        if (KeyPressed('x') && !cancel.IsCancellationRequested)
+                        {
+                            abortAsked = true;
+                            break;
+                        }
+
+                        live.UpdateTarget(Views.Run(state, SpinnerFrame()));
+                        await Task.Delay(100);
+                    }
+
+                    live.UpdateTarget(Views.Run(state, SpinnerFrame()));
+                });
+
+                if (prompt is not null)
+                {
+                    AnsiConsole.WriteLine();
+                    prompt();
+                }
+                else if (abortAsked && AnsiConsole.Confirm("Abort this run?", defaultValue: false))
+                {
+                    cancel.Cancel();
+                }
+            }
+
+            await run;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCtrlC;
+        }
+
+        AnsiConsole.WriteLine();
+        Views.Outcome(state);
+        return state.Status == RunStatus.Done ? 0 : 1;
+    }
+
+    public Task<IReadOnlyList<string>> AnswerQuestionsAsync(IReadOnlyList<AnalysisQuestion> questions, CancellationToken ct) =>
+        Ask<IReadOnlyList<string>>(() =>
+        {
+            AnsiConsole.Write(new Rule("[yellow]The analyst needs you[/]").LeftJustified());
+            var answers = new List<string>();
+            for (var i = 0; i < questions.Count; i++)
+            {
+                var question = questions[i];
+                AnsiConsole.WriteLine();
+                AnsiConsole.MarkupLine($"[bold]{i + 1}/{questions.Count}  {Markup.Escape(question.Question)}[/]");
+                if (question.Why.Trim().Length > 0) AnsiConsole.MarkupLine($"[grey]{Markup.Escape(question.Why.Trim())}[/]");
+
+                const string other = "Something else…";
+                var options = question.Options.Where(o => o.Trim().Length > 0).Distinct().ToList();
+                var answer = options.Count == 0
+                    ? other
+                    : AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices([.. options, other]).UseConverter(Markup.Escape));
+                if (answer == other) answer = AnsiConsole.Prompt(new TextPrompt<string>("[aqua]>[/]"));
+                else AnsiConsole.MarkupLine($"[aqua]>[/] {Markup.Escape(answer)}");
+                answers.Add(answer);
+            }
+
+            return answers;
+        });
+
+    public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct) =>
+        Ask(() =>
+        {
+            AnsiConsole.Write(new Rule("[yellow]This is what would be done[/]").LeftJustified());
+            AnsiConsole.WriteLine();
+            AnsiConsole.Write(Views.Plan(analysis));
+            AnsiConsole.WriteLine();
+
+            const string approve = "Approve: start implementing";
+            const string revise = "Change: tell the analyst what to do differently";
+            const string abort = "Abort the run";
+            switch (AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(approve, revise, abort)))
+            {
+                case approve:
+                    return new PlanDecision(PlanChoice.Approve);
+                case revise:
+                    return new PlanDecision(PlanChoice.Revise, AnsiConsole.Prompt(new TextPrompt<string>("[aqua]What should change?[/]")));
+                default:
+                    return new PlanDecision(PlanChoice.Abort);
+            }
+        });
+
+    public Task<EscalationChoice> ResolveEscalationAsync(IReadOnlyList<Finding> open, int rounds, CancellationToken ct) =>
+        Ask(() =>
+        {
+            AnsiConsole.Write(new Rule($"[yellow]Still blocking after {rounds} review round{(rounds == 1 ? "" : "s")}[/]").LeftJustified());
+            AnsiConsole.WriteLine();
+            foreach (var finding in open) AnsiConsole.Write(Views.Finding(finding));
+            AnsiConsole.WriteLine();
+
+            const string another = "Give the implementer another round";
+            const string accept = "Go on with these open (the pull request will say so)";
+            const string abort = "Abort the run";
+            return AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(another, accept, abort)) switch
+            {
+                another => EscalationChoice.AnotherRound,
+                accept => EscalationChoice.Accept,
+                _ => EscalationChoice.Abort,
+            };
+        });
+
+    public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct) =>
+        Ask(() =>
+        {
+            AnsiConsole.Write(new Rule("[yellow]The pull request is written[/]").LeftJustified());
+            AnsiConsole.WriteLine();
+            AnsiConsole.Write(Views.PullRequest(draft.Title, draft.Body));
+            AnsiConsole.WriteLine();
+
+            const string publish = "Push the branch and open the pull request";
+            const string keep = "Keep it local";
+            return AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(publish, keep)) == publish
+                ? PublishChoice.Publish
+                : PublishChoice.KeepLocal;
+        });
+
+    private Task<T> Ask<T>(Func<T> prompt)
+    {
+        var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending = () =>
+        {
+            try
+            {
+                answer.SetResult(prompt());
+            }
+            catch (Exception e)
+            {
+                answer.SetException(e);
+            }
+        };
+        return answer.Task;
+    }
+
+    private static int SpinnerFrame() => (int)(Environment.TickCount64 / 100 % Spinner.Length);
+
+    private static bool KeyPressed(char key)
+    {
+        try
+        {
+            while (Console.KeyAvailable)
+            {
+                if (char.ToLowerInvariant(Console.ReadKey(intercept: true).KeyChar) == key) return true;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // No keyboard: the run can still be ended with Ctrl+C.
+        }
+
+        return false;
+    }
+
+    public static char SpinnerChar(int frame) => Spinner[frame % Spinner.Length];
+}
+
+/// <summary>What the terminal shows. Everything here only draws.</summary>
+public static class Views
+{
+    private static readonly Style Frame = new(Color.Grey35);
+
+    public static IRenderable Run(RunState state, int spinnerFrame)
+    {
+        var stages = new Grid { Expand = true }
+            .AddColumn(new GridColumn().NoWrap())
+            .AddColumn(new GridColumn().RightAligned().NoWrap());
+        stages.AddRow(new Markup($"[grey]{Markup.Escape(state.Branch)}[/]"), new Markup(Status(state)));
+        stages.AddEmptyRow();
+        foreach (var stage in state.Stages) stages.AddRow(new Markup(StageLine(stage, spinnerFrame)), Text.Empty);
+
+        var current = state.Current;
+        var detail = new List<IRenderable>();
+        if (current.Round > 1) detail.Add(new Markup($"[grey]round {current.Round}[/]"));
+        if (current.Detail is { Length: > 0 } text)
+        {
+            var colour = current.Status switch
+            {
+                StageStatus.Waiting => "yellow",
+                StageStatus.Failed => "red",
+                _ => "grey",
+            };
+            detail.Add(new Markup($"[{colour}]{Markup.Escape(text)}[/]"));
+        }
+
+        for (var i = 0; i < current.Activity.Length; i++)
+        {
+            var line = Markup.Escape(current.Activity[i]);
+            var latest = i == current.Activity.Length - 1 && current.Status == StageStatus.Running;
+            detail.Add(new Markup(latest ? $"[green]●[/] {line}" : $"[grey]  {line}[/]") { Overflow = Overflow.Ellipsis });
+        }
+
+        if (detail.Count == 0) detail.Add(new Markup("[grey]starting…[/]"));
+
+        var footer = new Grid { Expand = true }
+            .AddColumn(new GridColumn().NoWrap())
+            .AddColumn(new GridColumn().RightAligned().NoWrap());
+        footer.AddRow(
+            new Markup(" [bold]x[/] [grey]abort[/]"),
+            new Markup($"[grey]{(state.CostUsd > 0 ? $"${state.CostUsd:0.00}  " : "")}{Markup.Escape(state.Id)}[/] "));
+
+        return new Rows(Box("Pipeline", stages), Box(Label(current.Id), new Rows(detail)), footer);
+    }
+
+    public static IRenderable Plan(AnalysisResult analysis)
+    {
+        var rows = new List<IRenderable> { new Text(analysis.Understanding.Trim()), Text.Empty };
+        rows.Add(new Markup("[bold]Plan[/]"));
+        for (var i = 0; i < analysis.Plan.Count; i++) rows.Add(new Markup($"[aqua]{i + 1}.[/] {Markup.Escape(analysis.Plan[i])}"));
+        Bullets(rows, "Assumptions", analysis.Assumptions);
+        Bullets(rows, "Out of scope", analysis.OutOfScope);
+        Bullets(rows, "Still unclear (the implementer will decide and say so)", analysis.Questions.Select(q => q.Question).ToList());
+        return Box("Analysis", new Rows(rows));
+    }
+
+    public static IRenderable Finding(Finding finding)
+    {
+        var colour = finding.IsBlocking ? "red" : "yellow";
+        var location = finding.Location.Length > 0 ? $"  [grey]{Markup.Escape(finding.Location)}[/]" : "";
+        return new Rows(
+            new Markup($"[{colour}]{Markup.Escape(finding.Id)} {Markup.Escape(finding.Severity)}[/]  [bold]{Markup.Escape(finding.Title)}[/]{location}"),
+            new Padder(new Text(finding.Detail.Trim()), new Padding(2, 0, 0, 1)));
+    }
+
+    public static IRenderable PullRequest(string title, string body) =>
+        Box("Pull request", new Rows(new Markup($"[bold]{Markup.Escape(title)}[/]"), Text.Empty, new Text(body.Trim())));
+
+    public static void Outcome(RunState state)
+    {
+        switch (state.Status)
+        {
+            case RunStatus.Done when state.PrUrl is not null:
+                AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(state.PrUrl)}");
+                break;
+            case RunStatus.Done:
+                AnsiConsole.MarkupLine("[green]Done.[/] Nothing was pushed.");
+                AnsiConsole.MarkupLine($"  [grey]branch[/]    {Markup.Escape(state.Branch)}");
+                AnsiConsole.MarkupLine($"  [grey]worktree[/]  {Markup.Escape(state.WorktreePath)}");
+                AnsiConsole.MarkupLine($"  [grey]publish[/]   cid publish {Markup.Escape(state.Id)}");
+                break;
+            case RunStatus.Aborted:
+                AnsiConsole.MarkupLine("[yellow]Aborted.[/]");
+                AnsiConsole.MarkupLine($"  [grey]clean up[/]  cid clean {Markup.Escape(state.Id)}");
+                break;
+            default:
+                AnsiConsole.MarkupLine($"[red]Failed.[/] {Markup.Escape(state.Error ?? "")}");
+                AnsiConsole.MarkupLine($"  [grey]worktree[/]  {Markup.Escape(state.WorktreePath)}");
+                break;
+        }
+
+        AnsiConsole.MarkupLine($"  [grey]journal[/]   cid show {Markup.Escape(state.Id)}");
+    }
+
+    public static void Journal(IReadOnlyList<JournalEntry> entries)
+    {
+        if (entries.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[grey]The journal is empty.[/]");
+            return;
+        }
+
+        foreach (var group in entries.GroupBy(e => e.Stage))
+        {
+            AnsiConsole.MarkupLine($"[bold aqua]{Label(group.Key)}[/]");
+            foreach (var entry in group)
+            {
+                var colour = entry.Kind switch
+                {
+                    JournalKind.Finding or JournalKind.Rejected => "red",
+                    JournalKind.Fixed => "green",
+                    JournalKind.Assumption or JournalKind.Deviation or JournalKind.Open => "yellow",
+                    JournalKind.Human or JournalKind.Answer => "aqua",
+                    _ => "grey",
+                };
+                var kind = entry.Kind.ToString().ToLowerInvariant();
+                var reference = entry.Ref is null ? "" : $" {entry.Ref}";
+                AnsiConsole.Write(new Padder(
+                    new Markup($"[{colour}]{kind}{Markup.Escape(reference)}[/]  {Markup.Escape(entry.Text)}"),
+                    new Padding(2, 0, 0, 0)));
+            }
+
+            AnsiConsole.WriteLine();
+        }
+    }
+
+    public static string Label(StageId id) => id == StageId.Publish ? "PR" : id.ToString();
+
+    public static string Status(RunState state) => state.Status switch
+    {
+        RunStatus.Running => "[bold blue]running[/]",
+        RunStatus.Waiting => "[bold yellow]waiting for you[/]",
+        RunStatus.Done => "[bold green]done[/]",
+        RunStatus.Aborted => "[bold yellow]aborted[/]",
+        _ => "[bold red]failed[/]",
+    };
+
+    public static string Duration(double seconds) => seconds switch
+    {
+        < 0.05 => "",
+        < 60 => $"{seconds:0.0}s",
+        _ => $"{(int)(seconds / 60)}m {(int)(seconds % 60):00}s",
+    };
+
+    private static string StageLine(StageState stage, int spinnerFrame)
+    {
+        var icon = stage.Status switch
+        {
+            StageStatus.Done => "[green]✓[/]",
+            StageStatus.Running => $"[blue]{Tui.SpinnerChar(spinnerFrame)}[/]",
+            StageStatus.Waiting => "[yellow]?[/]",
+            StageStatus.Failed => "[red]✗[/]",
+            StageStatus.Skipped => "[grey]–[/]",
+            _ => "[grey]·[/]",
+        };
+        var untouched = stage.Status == StageStatus.Pending && stage.Round == 0;
+        var name = untouched ? $"[grey]{Label(stage.Id)}[/]" : Label(stage.Id);
+        var line = $"{icon} {name}";
+        if (Duration(stage.Elapsed) is { Length: > 0 } duration) line += $"  [grey]{duration}[/]";
+        if (stage.Round > 1) line += $"  [grey]×{stage.Round}[/]";
+        if (stage.Status is not (StageStatus.Running or StageStatus.Waiting) && stage.Detail is { Length: > 0 } detail)
+            line += $"  [grey]{Markup.Escape(detail.Length > 60 ? detail[..59] + "…" : detail)}[/]";
+        return line;
+    }
+
+    private static void Bullets(List<IRenderable> rows, string title, IReadOnlyList<string> items)
+    {
+        if (items.Count == 0) return;
+        rows.Add(Text.Empty);
+        rows.Add(new Markup($"[bold]{Markup.Escape(title)}[/]"));
+        foreach (var item in items) rows.Add(new Markup($"[grey]-[/] {Markup.Escape(item)}"));
+    }
+
+    private static Panel Box(string title, IRenderable content) => new(content)
+    {
+        Header = new PanelHeader($"[bold aqua] {Markup.Escape(title)} [/]"),
+        Border = BoxBorder.Rounded,
+        BorderStyle = Frame,
+        Padding = new Padding(1, 0, 1, 0),
+        Expand = true,
+    };
+}

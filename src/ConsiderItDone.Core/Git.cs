@@ -1,0 +1,81 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace ConsiderItDone.Core;
+
+public sealed record ProcResult(int Code, string Out, string Err);
+
+public static class Proc
+{
+    public static async Task<ProcResult> RunAsync(string file, IEnumerable<string> args, string cwd, CancellationToken ct)
+    {
+        var info = new ProcessStartInfo(file)
+        {
+            WorkingDirectory = cwd,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+
+        Process process;
+        try
+        {
+            process = Process.Start(info) ?? throw new PipelineException($"Could not start {file}.");
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            throw new PipelineException($"'{file}' was not found. Is it installed and on the PATH?");
+        }
+
+        using (process)
+        {
+            process.StandardInput.Close();
+            var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+            try
+            {
+                await process.WaitForExitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                throw;
+            }
+
+            return new ProcResult(process.ExitCode, await stdout, await stderr);
+        }
+    }
+}
+
+public sealed class Git(string directory)
+{
+    public async Task<string> RunAsync(CancellationToken ct, params string[] args)
+    {
+        var result = await Proc.RunAsync("git", ["-c", "core.quotepath=off", .. args], directory, ct);
+        if (result.Code != 0)
+        {
+            var reason = result.Err.Trim().Length > 0 ? result.Err.Trim() : result.Out.Trim();
+            throw new PipelineException($"git {string.Join(' ', args)} failed: {reason}");
+        }
+
+        return result.Out;
+    }
+
+    public async Task<string> LineAsync(CancellationToken ct, params string[] args) => (await RunAsync(ct, args)).Trim();
+
+    public async Task<bool> IsDirtyAsync(CancellationToken ct) => (await LineAsync(ct, "status", "--porcelain")).Length > 0;
+
+    /// <summary>Commits everything in the working tree. Returns false when there was nothing to commit.</summary>
+    public async Task<bool> CommitAllAsync(string message, CancellationToken ct)
+    {
+        if (!await IsDirtyAsync(ct)) return false;
+        await RunAsync(ct, "add", "-A");
+        await RunAsync(ct, "commit", "-m", message);
+        return true;
+    }
+}
