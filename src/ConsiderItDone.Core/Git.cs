@@ -66,6 +66,13 @@ public sealed class Git(string directory)
         return result.Out;
     }
 
+    /// <summary>The trimmed output, or null where git refused: for questions that may have no answer.</summary>
+    public async Task<string?> TryLineAsync(CancellationToken ct, params string[] args)
+    {
+        var result = await Proc.RunAsync("git", ["-c", "core.quotepath=off", .. args], directory, ct);
+        return result.Code == 0 ? result.Out.Trim() : null;
+    }
+
     public async Task<string> LineAsync(CancellationToken ct, params string[] args) => (await RunAsync(ct, args)).Trim();
 
     public async Task<bool> IsDirtyAsync(CancellationToken ct) => (await LineAsync(ct, "status", "--porcelain")).Length > 0;

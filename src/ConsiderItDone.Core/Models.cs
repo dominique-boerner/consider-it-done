@@ -54,6 +54,31 @@ public sealed class RunState
     public string? PrUrl { get; set; }
     public double CostUsd { get; set; }
 
+    /// <summary>The process that works the run. A run that is not finished and whose process is gone was interrupted.</summary>
+    public int OwnerPid { get; set; }
+
+    [JsonIgnore]
+    public bool IsActive => Status is RunStatus.Running or RunStatus.Waiting;
+
+    /// <summary>True for a run that says it is at work while nobody works it any more.</summary>
+    public bool IsInterrupted()
+    {
+        if (!IsActive || OwnerPid == 0 || OwnerPid == Environment.ProcessId) return false;
+        try
+        {
+            using var owner = System.Diagnostics.Process.GetProcessById(OwnerPid);
+            return owner.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
     public StageState Stage(StageId id) => Stages.First(s => s.Id == id);
 
     /// <summary>The stage to show in detail: the one working or waiting, else the last one that did anything.</summary>

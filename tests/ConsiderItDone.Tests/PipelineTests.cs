@@ -150,6 +150,58 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(StageStatus.Failed, state.Stage(StageId.Implementation).Status);
     }
 
+    [Fact]
+    public async Task A_checkout_that_is_behind_can_start_from_the_main_branch_of_the_remote()
+    {
+        // A remote whose main branch has a commit this checkout lacks, as after a colleague pushed.
+        var remote = Path.Combine(_root, "remote.git");
+        var git = new Git(_repo);
+        await git.RunAsync(_ct, "clone", "-q", "--bare", _repo, remote);
+        await git.RunAsync(_ct, "remote", "add", "origin", remote);
+        await git.RunAsync(_ct, "fetch", "-q", "origin");
+        File.WriteAllText(Path.Combine(_repo, "newer.txt"), "newer\n");
+        await git.CommitAllAsync("Newer work", _ct);
+        await git.RunAsync(_ct, "push", "-q", "origin", "main");
+        await git.RunAsync(_ct, "reset", "-q", "--hard", "HEAD~1");
+        await git.RunAsync(_ct, "switch", "-q", "-c", "old-branch");
+
+        var points = await StartPoints.FindAsync(_repo, new CidConfig(), _ct);
+
+        Assert.False(points.Agree);
+        Assert.Equal(1, points.Behind);
+        Assert.Equal("old-branch", points.Here.BaseBranch);
+        Assert.Equal("origin/main", points.Remote!.Ref);
+        Assert.Equal("main", points.Remote.BaseBranch);
+
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct, points.Remote);
+
+        Assert.Equal("main", state.BaseBranch);
+        Assert.True(File.Exists(Path.Combine(state.WorktreePath, "newer.txt")));
+        Assert.False(File.Exists(Path.Combine(_repo, "newer.txt")));
+    }
+
+    [Fact]
+    public async Task Without_a_remote_a_run_starts_where_the_checkout_stands()
+    {
+        var points = await StartPoints.FindAsync(_repo, new CidConfig(), _ct);
+
+        Assert.True(points.Agree);
+        Assert.Null(points.Remote);
+        Assert.Equal("main", points.Here.BaseBranch);
+    }
+
+    [Fact]
+    public async Task An_implementer_that_changes_nothing_fails_the_run_with_its_reason()
+    {
+        var agent = new FakeAgent { ImplementsNothing = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Failed, state.Status);
+        Assert.Contains("The code this builds on is not here.", state.Error);
+    }
+
     [Theory]
     [InlineData("Add a dark theme to the settings", "add-a-dark-theme-to-the-settings")]
     [InlineData("Größe ändern!", "groesse-aendern")]
@@ -192,6 +244,7 @@ public sealed class PipelineTests : IDisposable
         public List<AgentRequest> Calls { get; } = [];
         public bool AlwaysBlocking { get; init; }
         public string? FailOn { get; init; }
+        public bool ImplementsNothing { get; init; }
 
         public Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
         {
@@ -218,6 +271,9 @@ public sealed class PipelineTests : IDisposable
                         Plan = ["Write greeting.txt with the word hello"],
                         Assumptions = ["Lower case"],
                     };
+                    break;
+                case "implementation" when ImplementsNothing:
+                    result = new ImplementationResult { Summary = "Nothing done.", OpenIssues = ["The code this builds on is not here."] };
                     break;
                 case "implementation":
                     File.WriteAllText(greeting, "helo\n");

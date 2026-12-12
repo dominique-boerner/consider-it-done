@@ -10,11 +10,20 @@ public static class Commands
         consider-it-done (cid): hand a task to a pipeline of agents and get a pull request.
 
           cid "<task>"            work a task in the repository of the current folder
+          cid paste               the same, with the task taken from the clipboard
           cid run -f <file>       the same, with the task read from a file
           cid runs                list the runs
           cid show [run]          the journal and the pull request text of a run
           cid publish [run]       push the branch of a run and open its pull request
           cid clean [run|--all]   remove the worktree of a run (its branch and record stay)
+
+        A task of several lines, or one with quotes in it, does not survive a command line:
+        copy it and use 'cid paste', or put it in a file.
+
+        Where a run begins: where your checkout stands, if that has everything the main branch
+        of the remote has. Otherwise you are asked. Say it up front with
+          --here                  where the checkout stands
+          --from <ref>            any branch or commit, such as origin/main
 
         Without [run], the newest run of the current repository is meant. A run can be named by
         any part of its id.
@@ -30,17 +39,30 @@ public static class Commands
     {
         try
         {
-            return args switch
+            // Where the run begins may be said anywhere on the line.
+            var words = args.ToList();
+            var here = words.Remove("--here");
+            string? from = null;
+            if (words.IndexOf("--from") is >= 0 and var at)
+            {
+                if (at + 1 >= words.Count) return Print("--from needs a branch or a commit.", 2);
+                from = words[at + 1];
+                words.RemoveRange(at, 2);
+            }
+
+            var begin = new Begin(here, from);
+            return words switch
             {
                 [] or ["help" or "--help" or "-h"] => Print(Help),
                 ["--version" or "-v"] => Print(Version()),
                 ["runs"] => Runs(),
-                ["show", .. var rest] => Show(rest),
-                ["publish", .. var rest] => await PublishAsync(rest),
-                ["clean", .. var rest] => await CleanAsync(rest),
-                ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file)),
-                ["run", .. var words] when words.Length > 0 => await WorkAsync(string.Join(' ', words)),
-                [var first, ..] when !first.StartsWith('-') => await WorkAsync(string.Join(' ', args)),
+                ["show", .. var rest] => Show([.. rest]),
+                ["publish", .. var rest] => await PublishAsync([.. rest]),
+                ["clean", .. var rest] => await CleanAsync([.. rest]),
+                ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, confirm: true),
+                ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file), begin, confirm: false),
+                ["run", .. var task] when task.Count > 0 => await WorkAsync(string.Join(' ', task), begin, confirm: false),
+                [var first, ..] when !first.StartsWith('-') => await WorkAsync(string.Join(' ', words), begin, confirm: false),
                 _ => Print(Help, 2),
             };
         }
@@ -56,9 +78,12 @@ public static class Commands
         }
     }
 
-    private static async Task<int> WorkAsync(string task)
+    /// <summary>What the command line said about where the run begins.</summary>
+    private sealed record Begin(bool Here, string? From);
+
+    private static async Task<int> WorkAsync(string task, Begin begin, bool confirm)
     {
-        if (task.Trim().Length == 0) return Print("The task is empty.", 2);
+        if (task.Trim().Length == 0) return Print(confirm ? "The clipboard holds no text." : "The task is empty.", 2);
         if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected)
             return Print("cid needs a terminal: it asks you questions on the way.", 2);
 
@@ -68,17 +93,48 @@ public static class Commands
         var root = await git.LineAsync(default, "rev-parse", "--show-toplevel");
         var config = CidConfig.Load(store, root);
 
-        if (await git.IsDirtyAsync(default))
+        if (confirm)
+        {
+            // What was copied is not always what one meant to copy.
+            AnsiConsole.Write(Views.Task(task));
+            if (!AnsiConsole.Confirm("Work this task?")) return 1;
+        }
+
+        var from = await ChooseStartAsync(root, config, begin);
+        if (from is null) return 1;
+
+        if (from.Ref == "HEAD" && await git.IsDirtyAsync(default))
         {
             AnsiConsole.MarkupLine(
                 "[yellow]There are uncommitted changes here.[/] The run starts from the last commit and will not see them.");
             if (!AnsiConsole.Confirm("Start anyway?")) return 1;
         }
 
-        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default);
+        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default, from);
         var tui = new Tui();
         var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, state);
         return await tui.RunAsync(pipeline, state);
+    }
+
+    /// <returns>Null when the user would rather not start.</returns>
+    private static async Task<StartPoint?> ChooseStartAsync(string root, CidConfig config, Begin begin)
+    {
+        if (begin.From is not null) return await StartPoints.NamedAsync(root, begin.From, config, default);
+
+        var points = await AnsiConsole.Status().StartAsync(
+            $"Asking {config.Remote} for the newest state…", _ => StartPoints.FindAsync(root, config, default));
+        if (begin.Here || points.Agree) return points.Here;
+
+        // The checkout lacks commits of the main branch. Building on it may mean building on code that is gone.
+        var remote = points.Remote!;
+        var where = points.Here.BaseBranch.Length > 0 ? points.Here.BaseBranch : "a detached commit";
+        AnsiConsole.MarkupLine(
+            $"[yellow]This checkout is on {Markup.Escape(where)}, which lacks {points.Behind} commit{(points.Behind == 1 ? "" : "s")} of {Markup.Escape(remote.Ref)}.[/]");
+        var newest = $"From {remote.Ref}, the newest state";
+        var checkout = $"From this checkout ({where})";
+        const string abort = "Do not start";
+        var choice = AnsiConsole.Prompt(new SelectionPrompt<string>().Title("Where should the run begin?").AddChoices(newest, checkout, abort));
+        return choice == newest ? remote : choice == checkout ? points.Here : null;
     }
 
     private static int Runs()
@@ -93,7 +149,7 @@ public static class Commands
             var task = run.Task.ReplaceLineEndings(" ");
             table.AddRow(
                 Markup.Escape(run.Id),
-                Views.Status(run),
+                run.IsInterrupted() ? "[bold yellow]interrupted[/]" : Views.Status(run),
                 Markup.Escape(Path.GetFileName(run.RepoPath)),
                 Markup.Escape(task.Length > 60 ? task[..59] + "…" : task));
         }
@@ -102,7 +158,7 @@ public static class Commands
         return 0;
     }
 
-    private static int Show(string[] args)
+    private static int Show(IReadOnlyList<string> args)
     {
         var store = new RunStore();
         var run = Find(store, args.FirstOrDefault());
@@ -133,7 +189,7 @@ public static class Commands
         return 0;
     }
 
-    private static async Task<int> PublishAsync(string[] args)
+    private static async Task<int> PublishAsync(IReadOnlyList<string> args)
     {
         var store = new RunStore();
         var run = Find(store, args.FirstOrDefault());
@@ -146,23 +202,12 @@ public static class Commands
         if (!AnsiConsole.Confirm($"Push {run.Branch} and open this pull request?", defaultValue: false)) return 1;
 
         var config = CidConfig.Load(store, run.RepoPath);
-        run.PrUrl = await Publisher.PublishAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
-        var stage = run.Stage(StageId.Publish);
-        stage.Status = StageStatus.Done;
-        stage.Detail = run.PrUrl;
-        store.Save(run);
-        store.AppendJournal(run.Id, new JournalEntry
-        {
-            Time = DateTimeOffset.Now,
-            Stage = StageId.Publish,
-            Kind = JournalKind.Human,
-            Text = $"Pushed and opened {run.PrUrl}.",
-        });
-        AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(run.PrUrl)}");
+        var url = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
+        AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(url)}");
         return 0;
     }
 
-    private static async Task<int> CleanAsync(string[] args)
+    private static async Task<int> CleanAsync(IReadOnlyList<string> args)
     {
         var store = new RunStore();
         var runs = args is ["--all"] ? store.List().Where(r => r.Status != RunStatus.Running && r.Status != RunStatus.Waiting).ToList() : [Find(store, args.FirstOrDefault())];

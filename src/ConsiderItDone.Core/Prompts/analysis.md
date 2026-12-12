@@ -29,6 +29,11 @@ You do not change any files. You read.
   are sensible ones (your recommendation first). Empty if you have none.
 - `plan`: the steps. If you have questions, give the plan you would follow under your
   recommended answers.
+- `blocker`: empty as a rule. Fill it in only when the task should not be worked in this run
+  at all: the code it builds on is not in this checkout, it is already done, it contradicts
+  itself. Say what is wrong and what the user should do instead. Do not ask a question whose
+  sensible answer is "stop": a run that goes on after such an answer builds nothing. The user
+  sees the blocker next to your plan and decides.
 - `assumptions`: what you take for granted that the task does not say. Each one is something
   the user may want to correct.
 - `out_of_scope`: what one might expect to be part of this, and is not.

@@ -57,7 +57,7 @@ public sealed class RunStore
         if (!File.Exists(path)) return null;
         try
         {
-            return JsonSerializer.Deserialize<RunState>(File.ReadAllText(path), Json.Indented);
+            return JsonSerializer.Deserialize<RunState>(ReadShared(path), Json.Indented);
         }
         catch (Exception e) when (e is JsonException or IOException)
         {
@@ -87,17 +87,50 @@ public sealed class RunStore
         lock (_gate)
         {
             Directory.CreateDirectory(RunDir(id));
-            File.AppendAllText(FilePath(id, "journal.jsonl"), JsonSerializer.Serialize(entry, Json.Line) + "\n");
+            var line = JsonSerializer.Serialize(entry, Json.Line) + "\n";
+
+            // Another surface may be reading the journal at this moment. A run must not fail over that.
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using var stream = new FileStream(FilePath(id, "journal.jsonl"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    stream.Write(Encoding.UTF8.GetBytes(line));
+                    return;
+                }
+                catch (IOException) when (attempt < 20)
+                {
+                    Thread.Sleep(25);
+                }
+            }
         }
+    }
+
+    /// <summary>Reads a file of a run without keeping its writer out.</summary>
+    public static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
     }
 
     public IReadOnlyList<JournalEntry> ReadJournal(string id)
     {
         var path = FilePath(id, "journal.jsonl");
         if (!File.Exists(path)) return [];
-        return File.ReadAllLines(path)
-            .Where(line => line.Length > 0)
-            .Select(line => JsonSerializer.Deserialize<JournalEntry>(line, Json.Line)!)
-            .ToList();
+        var entries = new List<JournalEntry>();
+        foreach (var line in ReadShared(path).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<JournalEntry>(line, Json.Line) is { } entry) entries.Add(entry);
+            }
+            catch (JsonException)
+            {
+                // The last line, caught while it was being written; the next read has it whole.
+            }
+        }
+
+        return entries;
     }
 }

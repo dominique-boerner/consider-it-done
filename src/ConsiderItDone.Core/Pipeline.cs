@@ -37,11 +37,12 @@ public sealed class Pipeline
     public event Action<RunState>? Changed;
 
     /// <summary>
-    /// Sets a run up: a branch from the current HEAD in a worktree outside the repository, so the
-    /// user's checkout stays as it is. Uncommitted changes are not part of the run.
+    /// Sets a run up: a branch in a worktree outside the repository, so the user's checkout stays
+    /// as it is. The branch begins at <paramref name="from"/>, or where the checkout stands.
+    /// Uncommitted changes are not part of the run.
     /// </summary>
     public static async Task<RunState> CreateRunAsync(
-        RunStore store, CidConfig config, string directory, string task, CancellationToken ct)
+        RunStore store, CidConfig config, string directory, string task, CancellationToken ct, StartPoint? from = null)
     {
         var here = new Git(directory);
         var root = Path.GetFullPath(await here.LineAsync(ct, "rev-parse", "--show-toplevel"));
@@ -56,15 +57,16 @@ public sealed class Pipeline
             RepoPath = root,
             WorktreePath = Path.Combine(store.WorktreesDir, id),
             Branch = $"{config.BranchPrefix}{slug}-{Guid.NewGuid().ToString("N")[..4]}",
-            BaseBranch = await git.LineAsync(ct, "branch", "--show-current"),
-            BaseCommit = await git.LineAsync(ct, "rev-parse", "HEAD"),
+            BaseBranch = from?.BaseBranch ?? await git.LineAsync(ct, "branch", "--show-current"),
+            BaseCommit = from?.Commit ?? await git.LineAsync(ct, "rev-parse", "HEAD"),
             Status = RunStatus.Running,
+            OwnerPid = Environment.ProcessId,
             CreatedAt = DateTimeOffset.Now,
             Stages = Enum.GetValues<StageId>().Select(stage => new StageState { Id = stage }).ToList(),
         };
 
         Directory.CreateDirectory(store.WorktreesDir);
-        await git.RunAsync(ct, "worktree", "add", "-b", state.Branch, state.WorktreePath, state.BaseCommit);
+        await git.RunAsync(ct, "worktree", "add", "--no-track", "-b", state.Branch, state.WorktreePath, state.BaseCommit);
         store.Write(id, "task.md", state.Task + "\n");
         store.Save(state);
         return state;
@@ -154,6 +156,8 @@ public sealed class Pipeline
                 ct);
         }
 
+        if (analysis.Blocker.Trim().Length > 0)
+            Journal(StageId.Analysis, JournalKind.Open, $"The analyst saw a reason not to go on: {analysis.Blocker.Trim()}");
         JournalAll(StageId.Analysis, JournalKind.Assumption, analysis.Assumptions);
         foreach (var question in analysis.Questions)
             Journal(StageId.Analysis, JournalKind.Open, $"Not clarified, left to the implementer: {question.Question}");
@@ -183,7 +187,12 @@ public sealed class Pipeline
 
         await _git.CommitAllAsync(Message(result.CommitMessage, "Implement the task"), ct);
         if (await _git.LineAsync(ct, "rev-parse", "HEAD") == _state.BaseCommit)
-            throw new PipelineException("The implementer changed nothing.");
+        {
+            // Its reason is worth more than the fact: it usually found that the task cannot be done here.
+            var reason = result.OpenIssues.FirstOrDefault() ?? result.Summary.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            throw new PipelineException(
+                string.IsNullOrWhiteSpace(reason) ? "The implementer changed nothing." : $"The implementer changed nothing. It says: {reason.Trim()}");
+        }
 
         End(StageId.Implementation, StageStatus.Done);
         return session;
@@ -542,6 +551,25 @@ public sealed class Pipeline
 /// <summary>Pushes the branch of a run and opens its pull request. Only ever called on the user's word.</summary>
 public static class Publisher
 {
+    /// <summary>Publishes a run that was kept local when it ended, and writes down that it happened.</summary>
+    public static async Task<string> PublishLaterAsync(
+        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct)
+    {
+        state.PrUrl = await PublishAsync(store, config, state, onActivity, ct);
+        var stage = state.Stage(StageId.Publish);
+        stage.Status = StageStatus.Done;
+        stage.Detail = state.PrUrl;
+        store.Save(state);
+        store.AppendJournal(state.Id, new JournalEntry
+        {
+            Time = DateTimeOffset.Now,
+            Stage = StageId.Publish,
+            Kind = JournalKind.Human,
+            Text = $"Pushed and opened {state.PrUrl}.",
+        });
+        return state.PrUrl;
+    }
+
     /// <returns>The address of the pull request.</returns>
     public static async Task<string> PublishAsync(
         RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct)

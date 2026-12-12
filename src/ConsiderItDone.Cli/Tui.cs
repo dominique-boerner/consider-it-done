@@ -57,6 +57,8 @@ public sealed class Tui : IRunInteraction
 
                 if (prompt is not null)
                 {
+                    // Keys typed or pasted while the agents worked must not answer a question nobody has read yet.
+                    KeyPressed('\0');
                     AnsiConsole.WriteLine();
                     prompt();
                 }
@@ -247,7 +249,16 @@ public static class Views
 
     public static IRenderable Plan(AnalysisResult analysis)
     {
-        var rows = new List<IRenderable> { new Text(analysis.Understanding.Trim()), Text.Empty };
+        var rows = new List<IRenderable>();
+        if (analysis.Blocker.Trim().Length > 0)
+        {
+            rows.Add(new Markup("[bold red]The analyst sees a reason not to go on[/]"));
+            rows.Add(new Markup($"[red]{Markup.Escape(analysis.Blocker.Trim())}[/]"));
+            rows.Add(Text.Empty);
+        }
+
+        rows.Add(new Text(analysis.Understanding.Trim()));
+        rows.Add(Text.Empty);
         rows.Add(new Markup("[bold]Plan[/]"));
         for (var i = 0; i < analysis.Plan.Count; i++) rows.Add(new Markup($"[aqua]{i + 1}.[/] {Markup.Escape(analysis.Plan[i])}"));
         Bullets(rows, "Assumptions", analysis.Assumptions);
@@ -264,6 +275,8 @@ public static class Views
             new Markup($"[{colour}]{Markup.Escape(finding.Id)} {Markup.Escape(finding.Severity)}[/]  [bold]{Markup.Escape(finding.Title)}[/]{location}"),
             new Padder(new Text(finding.Detail.Trim()), new Padding(2, 0, 0, 1)));
     }
+
+    public static IRenderable Task(string task) => Box("Task", new Text(task.Trim()));
 
     public static IRenderable PullRequest(string title, string body) =>
         Box("Pull request", new Rows(new Markup($"[bold]{Markup.Escape(title)}[/]"), Text.Empty, new Text(body.Trim())));

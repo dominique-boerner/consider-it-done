@@ -4,6 +4,11 @@ param([switch]$AddToPath)
 $ErrorActionPreference = 'Stop'
 $bin = Join-Path $HOME '.consider-it-done\bin'
 
+# A run that is at work keeps the files open, and must not be cut off.
+if (Get-Process -Name 'consider-it-done' -ErrorAction SilentlyContinue) {
+    throw 'cid is at work in another terminal. Let it finish, then run this script again.'
+}
+
 dotnet publish (Join-Path $PSScriptRoot 'src\ConsiderItDone.Cli') -c Release -o $bin --nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 

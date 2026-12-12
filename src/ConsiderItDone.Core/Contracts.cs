@@ -17,6 +17,9 @@ public sealed class AnalysisResult
     public List<string> Plan { get; set; } = [];
     public List<string> Assumptions { get; set; } = [];
     public List<string> OutOfScope { get; set; } = [];
+
+    /// <summary>Why the task should not be worked in this run at all, such as a checkout that lacks what the task builds on. Empty as a rule.</summary>
+    public string Blocker { get; set; } = "";
 }
 
 public sealed class ImplementationResult
@@ -89,6 +92,7 @@ public static class Schemas
           "questions":{"type":"array","items":{"type":"object","properties":{
             "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
             "required":["question","why"]}},
+          "blocker":{"type":"string"},
           "plan":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} },

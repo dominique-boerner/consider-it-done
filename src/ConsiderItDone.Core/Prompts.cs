@@ -56,6 +56,9 @@ public static class Texts
             text.AppendLine();
         }
 
+        if (analysis.Blocker.Trim().Length > 0)
+            text.AppendLine("### Reason not to go on, as the analyst saw it").AppendLine().AppendLine(analysis.Blocker.Trim()).AppendLine();
+
         text.AppendLine("### Plan").AppendLine();
         for (var i = 0; i < analysis.Plan.Count; i++) text.AppendLine($"{i + 1}. {analysis.Plan[i]}");
         text.AppendLine();
