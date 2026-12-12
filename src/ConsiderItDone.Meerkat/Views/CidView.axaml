@@ -5,9 +5,11 @@
     <!--
         The theme of the shell is reached with DynamicResource, so the page looks like the built-in
         ones and follows the dark and the light look. The panel provides the background.
+
+        A run reads from the top: what came of it, what needs a look, and only then how it got there.
     -->
     <UserControl.Resources>
-        <!-- A run in the list: a row to press, without the looks of a button. -->
+        <!-- A row to press, without the looks of a button: a run in the list, a stage of the journal. -->
         <ControlTheme x:Key="Row" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Padding" Value="10,7" />
@@ -28,7 +30,38 @@
                 <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
             </Style>
             <Style Selector="^.selected">
-                <Setter Property="Background" Value="{DynamicResource Overlay.SurfaceRaised}" />
+                <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
+            </Style>
+        </ControlTheme>
+
+        <!-- Words to press: what is rarely wanted, such as aborting, and the address of the pull request. -->
+        <ControlTheme x:Key="Quiet" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Template">
+                <ControlTemplate TargetType="Button">
+                    <Border Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <TextBlock Text="{TemplateBinding Content}"
+                                   Foreground="{TemplateBinding Foreground}"
+                                   FontSize="{TemplateBinding FontSize}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover">
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
+                <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
+            </Style>
+        </ControlTheme>
+        <ControlTheme x:Key="Link" TargetType="Button" BasedOn="{StaticResource Quiet}">
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
+            <Setter Property="Padding" Value="0" />
+            <Style Selector="^:pointerover">
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
+                <Setter Property="Background" Value="Transparent" />
             </Style>
         </ControlTheme>
     </UserControl.Resources>
@@ -42,6 +75,60 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
+        <Style Selector="Border.card.outlined">
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <!-- What needs a look before the result is taken over. -->
+        <Style Selector="Border.card.look">
+            <Setter Property="Background" Value="{DynamicResource Overlay.WarningSurface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+
+        <!-- A stage of the pipeline in the strip. -->
+        <Style Selector="Border.tile">
+            <Setter Property="Background" Value="{DynamicResource Overlay.SurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="6,7" />
+            <Setter Property="MinHeight" Value="58" />
+        </Style>
+        <Style Selector="Border.tile.current">
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Accent}" />
+            <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
+        </Style>
+        <Style Selector="Border.tile.ahead">
+            <Setter Property="Opacity" Value="0.5" />
+        </Style>
+
+        <!-- The state of the run in a word, and how many entries of a kind a stage wrote. -->
+        <Style Selector="Border.state">
+            <Setter Property="Background" Value="{DynamicResource Overlay.SurfaceRaised}" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="9,3" />
+        </Style>
+        <Style Selector="Border.state.good">
+            <Setter Property="Background" Value="{DynamicResource Overlay.SuccessSurface}" />
+        </Style>
+        <Style Selector="Border.state.ask">
+            <Setter Property="Background" Value="{DynamicResource Overlay.WarningSurface}" />
+        </Style>
+        <Style Selector="Border.state.bad">
+            <Setter Property="Background" Value="{DynamicResource Overlay.DangerSurface}" />
+        </Style>
+        <Style Selector="Border.kind">
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="5,0" />
+            <Setter Property="Margin" Value="0,1,6,1" />
+        </Style>
+        <Style Selector="Border.kind.notable">
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
+        </Style>
+
         <Style Selector="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
         </Style>
@@ -74,8 +161,30 @@
         <Style Selector="TextBlock.bad">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
         </Style>
-        <Style Selector="TextBlock.pale">
-            <Setter Property="Opacity" Value="0.5" />
+        <Style Selector="TextBlock.latest">
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
+        </Style>
+
+        <!-- Busy, which is neither good nor bad: a ring that turns. -->
+        <Style Selector="Arc.spinner">
+            <Setter Property="Width" Value="12" />
+            <Setter Property="Height" Value="12" />
+            <Setter Property="StartAngle" Value="0" />
+            <Setter Property="SweepAngle" Value="270" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Style.Animations>
+                <Animation Duration="0:0:1.1" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
         </Style>
     </UserControl.Styles>
 
@@ -83,7 +192,7 @@
         <StackPanel Margin="16" Spacing="14">
 
             <!-- Start a run. -->
-            <Border Classes="card">
+            <Border Classes="card outlined">
                 <StackPanel Spacing="8">
                     <Panel>
                         <TextBox x:Name="TaskInput"
@@ -110,7 +219,7 @@
                                   ItemsSource="{Binding Repositories}"
                                   SelectedItem="{Binding Repository}"
                                   HorizontalAlignment="Left"
-                                  MinWidth="200">
+                                  MinWidth="160">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding Name}" ToolTip.Tip="{Binding Path}" />
@@ -135,41 +244,50 @@
             </Border>
 
             <!-- The runs there are. -->
-            <StackPanel Spacing="4" IsVisible="{Binding HasRuns}">
-                <TextBlock Text="RUNS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,0,0,2" />
-                <ScrollViewer MaxHeight="172">
-                    <ItemsControl x:Name="RunList" ItemsSource="{Binding Runs}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Button Theme="{StaticResource Row}" Classes.selected="{Binding IsSelected}" Command="{Binding Select}">
-                                    <DockPanel>
-                                        <TextBlock DockPanel.Dock="Left"
-                                                   Classes="icon"
-                                                   Classes.good="{Binding IsDone}"
-                                                   Classes.busy="{Binding IsRunning}"
-                                                   Classes.ask="{Binding IsWaiting}"
-                                                   Classes.bad="{Binding IsBad}"
-                                                   Text="{Binding Icon}" />
-                                        <TextBlock DockPanel.Dock="Right"
-                                                   Classes="muted"
-                                                   Classes.ask="{Binding IsWaiting}"
-                                                   Classes.bad="{Binding IsBad}"
-                                                   FontSize="12"
-                                                   Margin="10,0,0,0"
-                                                   VerticalAlignment="Center"
-                                                   Text="{Binding StatusText}" />
-                                        <TextBlock DockPanel.Dock="Right"
-                                                   Classes="muted mono"
-                                                   Margin="10,0,0,0"
-                                                   VerticalAlignment="Center"
-                                                   Text="{Binding Repository}" />
-                                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+            <StackPanel Spacing="6" IsVisible="{Binding HasRuns}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="RUNS" Theme="{DynamicResource Overlay.ColumnHeader}" />
+                    <TextBlock Theme="{DynamicResource Overlay.ColumnHeader}" Text="{Binding Runs.Count}" />
+                </StackPanel>
+                <Border Classes="card outlined" Padding="2">
+                    <ScrollViewer MaxHeight="172">
+                        <ItemsControl x:Name="RunList" ItemsSource="{Binding Runs}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Theme="{StaticResource Row}" Classes.selected="{Binding IsSelected}" Command="{Binding Select}">
+                                        <DockPanel>
+                                            <Panel DockPanel.Dock="Left" Width="22">
+                                                <Arc Classes="spinner" HorizontalAlignment="Left" IsVisible="{Binding IsRunning}" />
+                                                <TextBlock Classes="icon"
+                                                           Classes.good="{Binding IsDone}"
+                                                           Classes.ask="{Binding IsWaiting}"
+                                                           Classes.bad="{Binding IsBad}"
+                                                           Text="{Binding Icon}"
+                                                           IsVisible="{Binding IsIdle}" />
+                                            </Panel>
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       Classes="muted"
+                                                       Classes.good="{Binding IsDone}"
+                                                       Classes.ask="{Binding IsWaiting}"
+                                                       Classes.bad="{Binding IsBad}"
+                                                       FontSize="12"
+                                                       Margin="10,0,0,0"
+                                                       VerticalAlignment="Center"
+                                                       Text="{Binding StatusText}" />
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       Classes="muted mono"
+                                                       FontSize="11"
+                                                       Margin="10,0,0,0"
+                                                       VerticalAlignment="Center"
+                                                       Text="{Binding Repository}" />
+                                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
             </StackPanel>
 
             <TextBlock Theme="{DynamicResource Overlay.Hint}"
@@ -182,58 +300,98 @@
                 <ContentControl.ContentTemplate>
                     <DataTemplate>
                         <StackPanel Spacing="12">
+
+                            <!-- What it is and what came of it. One strong button at most: the way to the result. -->
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Top">
-                                    <Button Content="Abort" Command="{Binding Abort}" IsVisible="{Binding CanAbort}" />
+                                    <Button Theme="{StaticResource Quiet}" Content="Abort …" Command="{Binding AskAbort}" IsVisible="{Binding ShowsAbort}" />
                                     <Button Theme="{DynamicResource Overlay.PrimaryButton}"
                                             Content="Push and open pull request"
                                             Command="{Binding Publish}"
                                             IsVisible="{Binding CanPublish}" />
-                                    <Button Content="Open pull request" Command="{Binding OpenPr}" IsVisible="{Binding HasPrUrl}" />
+                                    <Button Theme="{DynamicResource Overlay.PrimaryButton}"
+                                            Content="Open pull request"
+                                            Command="{Binding OpenPr}"
+                                            IsVisible="{Binding HasPrUrl}" />
                                 </StackPanel>
-                                <StackPanel Spacing="3">
-                                    <TextBlock Classes="strong" Text="{Binding Title}" TextWrapping="Wrap" MaxLines="3" />
-                                    <TextBlock Classes="muted mono" Text="{Binding Where}" TextTrimming="CharacterEllipsis" />
+                                <StackPanel Spacing="4">
+                                    <TextBlock Classes="strong" FontSize="15" Text="{Binding Title}" TextWrapping="Wrap" MaxLines="3" />
+                                    <TextBlock Classes="muted mono" FontSize="11" Text="{Binding Where}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </DockPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,-4,0,0">
+                                <Border x:Name="State"
+                                        Classes="state"
+                                        Classes.good="{Binding IsDone}"
+                                        Classes.ask="{Binding IsWaiting}"
+                                        Classes.bad="{Binding IsBad}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Arc Classes="spinner" IsVisible="{Binding IsRunning}" />
+                                        <TextBlock Classes="icon"
+                                                   Classes.good="{Binding IsDone}"
+                                                   Classes.ask="{Binding IsWaiting}"
+                                                   Classes.bad="{Binding IsBad}"
+                                                   Text="{Binding Icon}"
+                                                   IsVisible="{Binding IsIdle}" />
+                                        <TextBlock Classes="strong"
+                                                   Classes.good="{Binding IsDone}"
+                                                   Classes.ask="{Binding IsWaiting}"
+                                                   Classes.bad="{Binding IsBad}"
+                                                   FontSize="12"
+                                                   Text="{Binding StatusLabel}" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock Classes="muted mono" VerticalAlignment="Center" Text="{Binding TotalDuration}" />
+                                <TextBlock Classes="mono" VerticalAlignment="Center" Text="{Binding Cost}" />
+                            </StackPanel>
 
-                            <!-- The pipeline, and what the stage at work is doing. -->
-                            <Border Classes="card">
-                                <StackPanel Spacing="10">
-                                    <ItemsControl ItemsSource="{Binding Stages}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <DockPanel Margin="0,2">
+                            <Border Classes="card ask" IsVisible="{Binding IsAbortAsked}">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                                        <Button Content="Abort the run" Command="{Binding Abort}" />
+                                        <Button Content="Keep going" Command="{Binding KeepGoing}" />
+                                    </StackPanel>
+                                    <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Abort this run? It cannot be picked up again." />
+                                </DockPanel>
+                            </Border>
+
+                            <!-- The pipeline: where the run is, and how long each stage took. -->
+                            <ItemsControl x:Name="Stages" ItemsSource="{Binding Stages}" Margin="0,0,-4,0">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Rows="1" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Classes="tile" Classes.current="{Binding IsCurrent}" Classes.ahead="{Binding IsAhead}" Margin="0,0,4,0">
+                                            <StackPanel Spacing="3">
+                                                <DockPanel>
+                                                    <Arc DockPanel.Dock="Left" Classes="spinner" IsVisible="{Binding IsRunning}" />
                                                     <TextBlock DockPanel.Dock="Left"
                                                                Classes="icon"
                                                                Classes.good="{Binding IsDone}"
-                                                               Classes.busy="{Binding IsRunning}"
                                                                Classes.ask="{Binding IsWaiting}"
                                                                Classes.bad="{Binding IsFailed}"
-                                                               Text="{Binding Icon}" />
-                                                    <TextBlock DockPanel.Dock="Left" Width="118" Classes.pale="{Binding !IsTouched}" Text="{Binding Name}" />
-                                                    <TextBlock DockPanel.Dock="Left" Width="86" Classes="muted mono" VerticalAlignment="Center" Text="{Binding Duration}" />
-                                                    <TextBlock Classes="muted"
-                                                               Classes.ask="{Binding IsWaiting}"
-                                                               Classes.bad="{Binding IsFailed}"
-                                                               FontSize="12"
-                                                               VerticalAlignment="Center"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Text="{Binding Detail}"
-                                                               ToolTip.Tip="{Binding Detail}" />
+                                                               Width="14"
+                                                               FontSize="11"
+                                                               Text="{Binding Icon}"
+                                                               IsVisible="{Binding HasIcon}" />
+                                                    <TextBlock Classes="strong" FontSize="11.5" Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
                                                 </DockPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <ItemsControl ItemsSource="{Binding Activity}" IsVisible="{Binding HasActivity}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Classes="muted mono" Text="{Binding}" TextTrimming="CharacterEllipsis" Margin="18,1,0,1" />
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-                            </Border>
+                                                <TextBlock Classes="muted mono" FontSize="11.5" Text="{Binding Duration}" />
+                                                <TextBlock Classes="muted"
+                                                           Classes.ask="{Binding IsWaiting}"
+                                                           Classes.bad="{Binding IsFailed}"
+                                                           FontSize="11"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Text="{Binding Detail}"
+                                                           ToolTip.Tip="{Binding Detail}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
 
                             <TextBlock x:Name="Message"
                                        Classes="muted"
@@ -241,6 +399,23 @@
                                        Text="{Binding Message}"
                                        TextWrapping="Wrap"
                                        IsVisible="{Binding HasMessage}" />
+
+                            <!-- What the agent at work is doing, the newest set off. -->
+                            <StackPanel Spacing="6" IsVisible="{Binding HasActivity}">
+                                <TextBlock Text="ACTIVITY" Theme="{DynamicResource Overlay.ColumnHeader}" />
+                                <Border Classes="card outlined">
+                                    <ItemsControl x:Name="Activity" ItemsSource="{Binding Activity}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel Margin="0,2">
+                                                    <TextBlock DockPanel.Dock="Left" Width="84" Classes="muted mono strong" Classes.busy="{Binding IsLatest}" Text="{Binding Tool}" />
+                                                    <TextBlock Classes="muted mono" Classes.latest="{Binding IsLatest}" Text="{Binding Subject}" TextTrimming="CharacterEllipsis" />
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Border>
+                            </StackPanel>
 
                             <!-- Where the run needs its user. -->
                             <ContentControl Content="{Binding Prompt}" IsVisible="{Binding HasPrompt}">
@@ -380,45 +555,114 @@
                                 </ContentControl.DataTemplates>
                             </ContentControl>
 
-                            <!-- The pull request, once the reporter wrote it. -->
-                            <StackPanel Spacing="6" IsVisible="{Binding HasPr}">
-                                <TextBlock Text="PULL REQUEST" Theme="{DynamicResource Overlay.ColumnHeader}" />
-                                <Border Classes="card">
-                                    <StackPanel Spacing="8">
-                                        <SelectableTextBlock FontWeight="SemiBold" Foreground="{DynamicResource Overlay.Text}" Text="{Binding PrTitle}" TextWrapping="Wrap" />
-                                        <SelectableTextBlock Foreground="{DynamicResource Overlay.Text}"
-                                                             FontFamily="{DynamicResource Overlay.MonoFont}"
-                                                             FontSize="12"
-                                                             Text="{Binding PrBody}"
-                                                             TextWrapping="Wrap" />
+                            <!-- What to read before taking the result over: drawn up from the journal. -->
+                            <Border x:Name="Attention" Classes="card look" IsVisible="{Binding HasAttention}">
+                                <StackPanel Spacing="6">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Classes="icon ask" Text="&#xE7BA;" />
+                                        <TextBlock Classes="strong" FontSize="12.5" Text="{Binding AttentionHeading}" />
                                     </StackPanel>
+                                    <ItemsControl ItemsSource="{Binding Attention}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel Margin="0,2">
+                                                    <TextBlock DockPanel.Dock="Left" Width="92" Classes="mono strong ask" Classes.bad="{Binding IsBad}" Text="{Binding Kind}" />
+                                                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="12.5" />
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- The pull request, once the reporter wrote it: what it does, with its Markdown folded away. -->
+                            <Border x:Name="PullRequest" Classes="card outlined" IsVisible="{Binding HasPr}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="PULL REQUEST" Theme="{DynamicResource Overlay.ColumnHeader}" />
+                                    <SelectableTextBlock FontWeight="SemiBold" Foreground="{DynamicResource Overlay.Text}" Text="{Binding PrTitle}" TextWrapping="Wrap" />
+                                    <TextBlock Classes="muted" FontSize="12.5" Text="{Binding PrSummary}" TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis" />
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right"
+                                                Theme="{StaticResource Link}"
+                                                Content="{Binding PrLink}"
+                                                Command="{Binding OpenPr}"
+                                                Margin="12,0,0,0"
+                                                IsVisible="{Binding HasPrUrl}" />
+                                        <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding PrMeta}" IsVisible="{Binding HasPrMeta}" />
+                                    </DockPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="-6,0,0,0">
+                                        <Button Theme="{StaticResource Quiet}" Content="{Binding PrTextToggle}" Command="{Binding TogglePrText}" />
+                                        <Button x:Name="CopyPr"
+                                                Theme="{StaticResource Quiet}"
+                                                Content="Copy as Markdown"
+                                                Click="OnCopyPrClick"
+                                                ToolTip.Tip="Title and text, to paste into a ticket or a message." />
+                                    </StackPanel>
+                                    <SelectableTextBlock Foreground="{DynamicResource Overlay.Text}"
+                                                         FontFamily="{DynamicResource Overlay.MonoFont}"
+                                                         FontSize="12"
+                                                         Text="{Binding PrBody}"
+                                                         TextWrapping="Wrap"
+                                                         IsVisible="{Binding ShowPrText}" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- How the result came to be, by stage and folded away. -->
+                            <StackPanel Spacing="6" IsVisible="{Binding HasJournal}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="WHAT HAPPENED" Theme="{DynamicResource Overlay.ColumnHeader}" />
+                                    <TextBlock Classes="muted" FontSize="11" VerticalAlignment="Center" Text="{Binding JournalCount}" />
+                                </StackPanel>
+                                <Border Classes="card outlined" Padding="2">
+                                    <ItemsControl x:Name="Journal" ItemsSource="{Binding Journal}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel>
+                                                    <Button Theme="{StaticResource Row}" Command="{Binding Toggle}">
+                                                        <DockPanel>
+                                                            <TextBlock DockPanel.Dock="Left" Classes="muted" Width="16" FontSize="11" VerticalAlignment="Center" Text="{Binding Arrow}" />
+                                                            <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center" Text="{Binding Count}" />
+                                                            <TextBlock DockPanel.Dock="Left" Classes="strong" FontSize="12.5" Margin="0,0,10,0" VerticalAlignment="Center" Text="{Binding Stage}" />
+                                                            <ItemsControl ItemsSource="{Binding Kinds}" VerticalAlignment="Center">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <WrapPanel />
+                                                                    </ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Classes="kind" Classes.notable="{Binding IsNotable}">
+                                                                            <TextBlock Classes="muted mono" Classes.ask="{Binding IsNotable}" FontSize="11" Text="{Binding Text}" />
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </DockPanel>
+                                                    </Button>
+                                                    <ItemsControl ItemsSource="{Binding Rows}" IsVisible="{Binding IsOpen}" Margin="26,2,10,8">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <DockPanel Margin="0,4">
+                                                                    <TextBlock DockPanel.Dock="Left"
+                                                                               Width="104"
+                                                                               Classes="muted mono"
+                                                                               Classes.bad="{Binding IsBad}"
+                                                                               Classes.good="{Binding IsGood}"
+                                                                               Classes.ask="{Binding IsNotable}"
+                                                                               Classes.busy="{Binding IsHuman}"
+                                                                               FontSize="11.5"
+                                                                               Text="{Binding Kind}" />
+                                                                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="12.5" />
+                                                                </DockPanel>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </Border>
                             </StackPanel>
-
-                            <!-- What a human should know about how the result came to be. -->
-                            <StackPanel Spacing="6" IsVisible="{Binding HasJournal}">
-                                <TextBlock Text="WHAT HAPPENED" Theme="{DynamicResource Overlay.ColumnHeader}" />
-                                <ItemsControl ItemsSource="{Binding Journal}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <DockPanel Margin="0,3">
-                                                <StackPanel DockPanel.Dock="Left" Width="128">
-                                                    <TextBlock Classes="muted mono"
-                                                               Classes.bad="{Binding IsBad}"
-                                                               Classes.good="{Binding IsGood}"
-                                                               Classes.ask="{Binding IsNotable}"
-                                                               Classes.busy="{Binding IsHuman}"
-                                                               Text="{Binding Kind}" />
-                                                    <TextBlock Classes="muted pale" FontSize="11" Text="{Binding Stage}" />
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="12.5" />
-                                            </DockPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-
-                            <TextBlock Classes="muted mono" Text="{Binding Cost}" HorizontalAlignment="Right" />
                         </StackPanel>
                     </DataTemplate>
                 </ContentControl.ContentTemplate>

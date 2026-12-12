@@ -54,6 +54,7 @@ public sealed class CidWidget : IOverlayWidget
         _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action));
         _page = new PageViewModel(store, _host, commands.OpenUrl);
         _page.RunsChanged += UpdateStatus;
+        _page.IsWatched = () => _overlayState.IsPanelOpen && _view is { IsEffectivelyVisible: true };
     }
 
     public event EventHandler? StatusChanged;
@@ -66,7 +67,13 @@ public sealed class CidWidget : IOverlayWidget
 
     public Control View => _view ??= new CidView { DataContext = _page, OpenSettings = _commands.OpenSettings };
 
-    public IWidgetSettings Settings => new CidSettingsPage(() => _settings, Save);
+    /// <summary>
+    /// The run at work with its stages, kept in view below the status bar. The bar itself only
+    /// names what is not fine, so a run that works quietly would not be seen at all without it.
+    /// </summary>
+    public WidgetStatusCard? StatusCard { get; private set; }
+
+    public IWidgetSettings Settings => new CidSettingsPage(() => _settings, Save, _store);
 
     public WidgetStatus? Status { get; private set; }
 
@@ -100,6 +107,7 @@ public sealed class CidWidget : IOverlayWidget
         // A run that waits has to be told even while the panel is closed. Only when the user has
         // hidden Meerkat and nothing runs here there is nobody to tell.
         if (!_overlayState.IsVisible && !_host.AnyActive) return;
+        if (_page.IsWatched()) _page.MarkSeen();
 
         // The clocks of the stages move every second; the disk is read less often.
         if (++_ticks % 3 == 0) _ = ReadAsync();
@@ -128,7 +136,9 @@ public sealed class CidWidget : IOverlayWidget
         var now = DateTimeOffset.Now;
         var active = _page.Runs.Where(run => run.IsActive).ToList();
         var waiting = active.Where(run => run.IsWaiting).ToList();
-        var failed = _page.Runs.Where(run => _page.UnseenFailures.Contains(run.Id)).ToList();
+        var unseen = _page.Runs.Where(run => _page.Unseen.Contains(run.Id)).ToList();
+        var failed = unseen.Where(run => run.IsBad).ToList();
+        var finished = unseen.Where(run => run.IsDone).ToList();
 
         Keep(_waitingSince, waiting, now);
         Keep(_failedSince, failed, now);
@@ -155,7 +165,28 @@ public sealed class CidWidget : IOverlayWidget
             : active.Count > 1 ? new WidgetStatus("cid", $"{active.Count} running", WidgetSeverity.Ok)
             : null;
         Alerts = alerts;
+
+        // One card: the run that needs the user before the one that works, and that before one that is done.
+        var shown = waiting.FirstOrDefault() ?? active.FirstOrDefault() ?? finished.FirstOrDefault();
+        StatusCard = _settings.KeepRunInView && shown is not null ? Card(shown, active.Count + finished.Count - 1) : null;
         StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static WidgetStatusCard Card(RunViewModel run, int others)
+    {
+        var lines = new List<WidgetStatusCardLine>();
+        foreach (var stage in run.Stages.Where(stage => stage.IsTouched || run.IsActive))
+        {
+            var text = stage.IsWaiting ? $"{stage.Name}: {(run.IsHosted ? "waits for you" : "waits for you in its terminal")}"
+                : stage.IsRunning ? $"{stage.Name} …"
+                : !stage.IsDone && stage.IsTouched && stage.Detail.Length > 0 ? $"{stage.Name}: {stage.Detail}"
+                : stage.Name;
+            lines.Add(new WidgetStatusCardLine(text, stage.IsDone));
+        }
+
+        if (run.IsDone) lines.Add(new WidgetStatusCardLine(run.HasPrUrl ? "The pull request is open" : "Done; nothing was pushed"));
+        var title = run.IsDone ? $"Done: {Short(run.Title)}" : Short(run.Title);
+        return new WidgetStatusCard(others > 0 ? $"{title} (+{others} more)" : title, lines);
     }
 
     private static void Keep(Dictionary<string, DateTimeOffset> since, List<RunViewModel> runs, DateTimeOffset now)

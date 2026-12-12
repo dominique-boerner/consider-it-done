@@ -53,6 +53,15 @@
     </ItemGroup>
     <Copy SourceFiles="@(PluginFile)" DestinationFolder="$(PluginFolder)%(RecursiveDir)" Retries="0" ContinueOnError="true" />
     <Error Condition="'$(MSBuildLastTaskResult)' == 'false'" Text="The plugin could not be copied to $(PluginFolder). Exit Meerkat first: a loaded plugin keeps its files open." />
+    <!--
+      cid for the terminal comes along, so that the plugin and the terminal are one installation
+      and cannot be at two versions. The settings of the widget point the terminal to it.
+    -->
+    <MSBuild Projects="..\ConsiderItDone.Cli\ConsiderItDone.Cli.csproj"
+             Targets="Restore;Publish"
+             Properties="Configuration=Release;PublishDir=$(PluginFolder)cli/;NoLogo=true"
+             ContinueOnError="true" />
+    <Error Condition="'$(MSBuildLastTaskResult)' == 'false'" Text="cid could not be put into $(PluginFolder)cli/. If a run is at work in a terminal, let it finish first." />
     <Message Importance="high" Text="Installed to $(PluginFolder). Start Meerkat to load it." />
   </Target>
 </Project>

@@ -46,8 +46,20 @@ public sealed class PageViewModel : Observable
     public bool HasRepositories => Repositories.Count > 0;
     public bool HasRuns => Runs.Count > 0;
 
-    /// <summary>The runs that failed and that the user has not looked at since.</summary>
-    public HashSet<string> UnseenFailures { get; } = [];
+    /// <summary>The runs that ended, well or badly, and that the user has not looked at since.</summary>
+    public HashSet<string> Unseen { get; } = [];
+
+    /// <summary>
+    /// Whether the user has the page before them right now. The run in view is chosen for them as
+    /// often as by them, so that it is chosen does not mean that anybody saw how it ended.
+    /// </summary>
+    public Func<bool> IsWatched { get; set; } = () => false;
+
+    /// <summary>Called when the user looks at the page: what the run in view came to is seen now.</summary>
+    public void MarkSeen()
+    {
+        if (Selected is not null && Unseen.Remove(Selected.Id)) RunsChanged?.Invoke();
+    }
 
     public RunViewModel? Selected
     {
@@ -61,7 +73,7 @@ public sealed class PageViewModel : Observable
             Raise(nameof(HasSelected));
             if (value is null) return;
             value.LoadDetails();
-            if (UnseenFailures.Remove(value.Id)) RunsChanged?.Invoke();
+            if (IsWatched()) MarkSeen();
         }
     }
 
@@ -169,16 +181,17 @@ public sealed class PageViewModel : Observable
             {
                 changed = true;
 
-                // Seen to fail just now, as opposed to found failed when Meerkat started.
-                if (known && run.Kind == RunKind.Failed && before.Kind is RunKind.Running or RunKind.Waiting && run != Selected)
-                    UnseenFailures.Add(run.Id);
+                // Seen to end just now, as opposed to found ended when Meerkat started.
+                var ended = run.Kind is RunKind.Failed or RunKind.Done or RunKind.Interrupted;
+                if (known && ended && before.Kind is RunKind.Running or RunKind.Waiting && !(run == Selected && IsWatched()))
+                    Unseen.Add(run.Id);
             }
         }
 
         foreach (var gone in Runs.Where(run => states.All(state => state.Id != run.Id)).ToList())
         {
             Runs.Remove(gone);
-            UnseenFailures.Remove(gone.Id);
+            Unseen.Remove(gone.Id);
             changed = true;
         }
 

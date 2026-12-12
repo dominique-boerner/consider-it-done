@@ -8,7 +8,7 @@ namespace ConsiderItDone.Meerkat.Tests;
 internal sealed class FakeOverlayState : IOverlayState
 {
     public bool IsVisible => true;
-    public bool IsPanelOpen => true;
+    public bool IsPanelOpen { get; set; }
     public string PanelHotkeyText => "Ctrl+Alt+M";
 
     public event EventHandler? Changed
@@ -100,6 +100,9 @@ internal sealed class FakeAgent : IAgentRunner
                 break;
             case "review":
                 result = new ReviewResult { Summary = "Fine.", Findings = [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }] };
+                break;
+            case "fix":
+                result = new FixResult { CommitMessage = "Nothing", Responses = [new FindingResponse { FindingId = "R1-1", Action = "rejected", Note = "A test is outside the requirements." }] };
                 break;
             case "report":
                 result = new PrDraft { Title = "Add greeting", Body = "## Summary\n\nAdds a greeting." };

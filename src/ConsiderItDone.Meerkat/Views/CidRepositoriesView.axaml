@@ -1,0 +1,143 @@
+<UserControl x:Class="ConsiderItDone.Meerkat.Views.CidRepositoriesView"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!--
+      What the options cannot say, shown above them in the settings: the repositories runs may work
+      in. A folder is chosen with a dialog; nobody likes to type a path.
+    -->
+    <UserControl.Styles>
+        <!-- A card as the options below are in, so that the section reads as part of the same page. -->
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="{DynamicResource Overlay.SurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="16,11" />
+        </Style>
+    </UserControl.Styles>
+
+    <StackPanel>
+        <TextBlock Theme="{DynamicResource Overlay.ColumnHeader}" FontSize="10.5" Text="REPOSITORIES" Margin="0,4,0,6" HorizontalAlignment="Left" />
+        <Border Classes="card">
+            <StackPanel>
+                <TextBlock Theme="{DynamicResource Overlay.Hint}"
+                           TextWrapping="Wrap"
+                           Text="Where a run can be started, from the page of the widget and from the menu of a note." />
+                <ItemsControl x:Name="Entries" ItemsSource="{Binding Repositories}" Margin="0,8,0,0" IsVisible="{Binding HasRepositories}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel Margin="0,3">
+                                <Button DockPanel.Dock="Right" Content="Remove" Margin="12,0,0,0" VerticalAlignment="Center" Command="{Binding Remove}" />
+                                <TextBlock DockPanel.Dock="Left"
+                                           Text="{Binding Name}"
+                                           FontSize="13"
+                                           Foreground="{DynamicResource Overlay.Text}"
+                                           VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Path}"
+                                           ToolTip.Tip="{Binding Path}"
+                                           Margin="12,0,0,0"
+                                           FontSize="12"
+                                           FontFamily="{DynamicResource Overlay.MonoFont}"
+                                           FontWeight="Normal"
+                                           Foreground="{DynamicResource Overlay.TextMuted}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button x:Name="AddButton" Content="+ Add repository …" Margin="0,10,0,2" HorizontalAlignment="Left" Click="OnAddClick" />
+                <TextBlock x:Name="Error"
+                           Text="{Binding Error}"
+                           Margin="0,6,0,0"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource Overlay.Danger}"
+                           IsVisible="{Binding HasError}" />
+            </StackPanel>
+        </Border>
+
+        <!-- What the pipeline is set to lives in a file the terminal reads as well; it is opened, not mirrored here. -->
+        <TextBlock Theme="{DynamicResource Overlay.ColumnHeader}" FontSize="10.5" Text="PIPELINE" Margin="0,18,0,6" HorizontalAlignment="Left" />
+        <Border Classes="card">
+            <DockPanel>
+                <Button x:Name="OpenConfigButton" DockPanel.Dock="Right" Content="Open config.json" Margin="12,0,0,0" VerticalAlignment="Center" Click="OnOpenConfigClick" />
+                <StackPanel>
+                    <TextBlock Text="Models and limits" FontSize="13" Foreground="{DynamicResource Overlay.Text}" />
+                    <TextBlock x:Name="Models"
+                               Theme="{DynamicResource Overlay.Hint}"
+                               Margin="0,2,0,0"
+                               TextWrapping="Wrap"
+                               Text="{Binding Models}" />
+                    <TextBlock Theme="{DynamicResource Overlay.Hint}"
+                               Margin="0,2,0,0"
+                               FontFamily="{DynamicResource Overlay.MonoFont}"
+                               FontSize="11"
+                               TextTrimming="CharacterEllipsis"
+                               Text="{Binding ConfigPath}"
+                               ToolTip.Tip="{Binding ConfigPath}" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- cid at a terminal is the copy that came with the plugin, once it is pointed there. -->
+        <Border Classes="card" Margin="0,8,0,0">
+            <DockPanel>
+                <Button x:Name="LinkButton"
+                        DockPanel.Dock="Right"
+                        Content="{Binding LinkLabel}"
+                        Margin="12,0,0,0"
+                        VerticalAlignment="Center"
+                        Click="OnLinkClick"
+                        IsVisible="{Binding CanLink}" />
+                <StackPanel>
+                    <TextBlock Text="cid in the terminal" FontSize="13" Foreground="{DynamicResource Overlay.Text}" />
+                    <TextBlock x:Name="TerminalState" Theme="{DynamicResource Overlay.Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding TerminalState}" />
+                    <TextBlock Margin="0,4,0,0"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Overlay.Danger}"
+                               Text="{Binding LinkError}"
+                               IsVisible="{Binding HasLinkError}" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- What the agents are told. The texts ship with the program; opening one gives the user a copy to change. -->
+        <Border Classes="card" Margin="0,8,0,0">
+            <StackPanel>
+                <TextBlock Text="Instructions of the agents" FontSize="13" Foreground="{DynamicResource Overlay.Text}" />
+                <TextBlock Theme="{DynamicResource Overlay.Hint}"
+                           Margin="0,2,0,6"
+                           TextWrapping="Wrap"
+                           Text="Opening one puts a copy into your prompts folder, which holds for every repository once you change it. Keep the {{marks}}: the pipeline fills them in." />
+                <ItemsControl x:Name="Instructions" ItemsSource="{Binding Instructions}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel Margin="0,4">
+                                <Button DockPanel.Dock="Right" Content="Open" Margin="8,0,0,0" VerticalAlignment="Center" Click="OnOpenInstructionClick" />
+                                <Button DockPanel.Dock="Right"
+                                        Content="Reset"
+                                        Margin="12,0,0,0"
+                                        VerticalAlignment="Center"
+                                        Command="{Binding Reset}"
+                                        IsVisible="{Binding IsChanged}"
+                                        ToolTip.Tip="Deletes your text and goes back to the built-in one." />
+                                <TextBlock DockPanel.Dock="Right"
+                                           Margin="12,0,0,0"
+                                           FontSize="11.5"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Overlay.TextMuted}"
+                                           Text="{Binding State}" />
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}" FontSize="12.5" Foreground="{DynamicResource Overlay.Text}" />
+                                    <TextBlock Theme="{DynamicResource Overlay.Hint}" TextTrimming="CharacterEllipsis" Text="{Binding What}" />
+                                </StackPanel>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
