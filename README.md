@@ -157,7 +157,8 @@ A run can look for faults its tests would not notice. After the implementation, 
 up to `mutation_limit` small faults in the code the run changed, the kind a person makes by
 mistake, and names the tests that should fail with each. What the tests miss goes to the
 implementer together with the findings of the review: it adds a test, or says why the fault cannot
-matter. `mutation` says how the faults are judged:
+matter. With `measured`, its answer is tried again (see below). `mutation` says how the faults are
+judged:
 
 | `mutation` | What happens |
 |---|---|
@@ -193,8 +194,14 @@ the nearest folder above the test with a project or build file. Set it per repos
 - It suits tests that are fast and close to the code. Where a test needs the product installed
   or a service started first, `estimated` is the mode to use.
 - A run that changed no code skips the stage without calling the agent.
-- The implementer's answer to a fault is not tried again: whether its new test fails with the
-  fault in place is not measured.
+- With `measured`, the implementer's answer is tried again. Every fault it says it fixed is put in
+  place once more after its answer and run the same way as the first time, against the tests named
+  for it before and the tests the implementer says it added. The journal and the pull request say
+  for each whether the tests notice it now. One they still do not notice, or one that could not be
+  tried again, is listed under "Known issues"; it does not go to the implementer a second time. A
+  fault the implementer rejected is not tried again. No fault stays in the worktree or in a commit.
+- With `estimated`, the implementer's answer is not checked: nothing is run, and the journal and
+  the pull request say so.
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.

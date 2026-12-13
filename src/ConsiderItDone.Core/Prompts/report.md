@@ -59,10 +59,15 @@ translate them, as you would say them to a colleague.
   with what result, and what was not run. Where the journal has an entry on mutation testing,
   that line also says how many faults were tried and how many the tests noticed, and whether
   that was measured or estimated: an estimate is no result of a test run, so call it one.
+  Where the journal shows that the faults the implementer says it fixed were tried again
+  after its answer, the line also says how many of them the tests notice now; where the
+  journal says that its answer was not checked, the line says that.
   If nothing can be tried by hand, as with a change
   no user sees, say so in a sentence and say what stands in for it.
 - `## Known issues`: only if there are any: a finding of the reviewer that was not fixed or that the
   implementer refused, a fault the tests do not notice that was refused or never handed on,
+  a fault the implementer says it fixed that the tests still do not notice when tried again or
+  that could not be tried again,
   a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product. Leave the section
   out when there is nothing; most runs have nothing.
 

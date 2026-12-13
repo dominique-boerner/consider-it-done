@@ -125,12 +125,20 @@ public static class Texts
         $"{mutant.File}:{mutant.Line}, `{OneLine(mutant.Original)}` changed to `{OneLine(mutant.Replacement)}`.";
 
     /// <summary>A fault the tests did not notice, as a finding the implementer answers like one of the reviewer.</summary>
-    public static Finding Unnoticed(Mutant mutant, bool measured)
+    /// <param name="testCommand">The command the tests were run with, where they were run; null where the result is an estimate.</param>
+    public static Finding Unnoticed(Mutant mutant, string? testCommand)
     {
         var tests = string.Join(", ", mutant.Tests.Select(test => test.Selector).Distinct());
-        var basis = measured
+        var basis = testCommand is not null
             ? $"With this fault in place, these tests were run and passed: {tests}."
             : $"An agent that read the tests expects them to pass with this fault in place; nothing was run. Its reason: {OneLine(mutant.Reason)}";
+
+        // Said with the finding and not only in the instructions, which a repository can replace with its own.
+        var again = testCommand is not null
+            ? " Where you answer `fixed`, the pipeline puts the fault in place again after you and runs the tests named above and "
+                + "those you name in `tests` of your response; the report says whether they notice it then. A selector there is "
+                + $"what stands for {{test}} in `{testCommand}`."
+            : "";
         return new Finding
         {
             Id = mutant.Id,
@@ -142,7 +150,7 @@ public static class Texts
                 $"From mutation testing, not from the reviewer. The fault: `{OneLine(mutant.Original)}` changed to `{OneLine(mutant.Replacement)}`. "
                 + $"What is wrong then: {OneLine(mutant.Breaks)} {basis} "
                 + "Add or sharpen a test that fails with this fault, and leave the code as it is. Reject it where the fault "
-                + "changes nothing a user or caller could tell, or where the case cannot occur, and say why.",
+                + "changes nothing a user or caller could tell, or where the case cannot occur, and say why." + again,
         };
     }
 

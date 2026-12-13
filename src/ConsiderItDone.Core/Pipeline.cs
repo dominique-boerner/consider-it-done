@@ -250,7 +250,7 @@ public sealed class Pipeline
             return [];
         }
 
-        var measured = mode == MutationMode.Measured;
+        var measured = _measured = mode == MutationMode.Measured;
         var limit = Math.Max(1, _config.MutationLimit);
         _store.Write(_state.Id, "mutation.diff", await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
         var prompt = _prompts.Fill(
@@ -300,6 +300,7 @@ public sealed class Pipeline
         }
 
         _store.Write(_state.Id, "mutation.json", JsonSerializer.Serialize(mutants, Json.Indented));
+        _mutants = mutants;
         var survived = mutants.Where(mutant => mutant.Survived).ToList();
         var invalid = mutants.Count(mutant => mutant.Outcome == MutantOutcome.Invalid);
         var killed = mutants.Count - survived.Count - invalid;
@@ -312,7 +313,7 @@ public sealed class Pipeline
         foreach (var mutant in mutants.Where(mutant => mutant.Outcome == MutantOutcome.Invalid))
             Journal(StageId.Mutation, JournalKind.Note, $"Told nothing: {Texts.Mutant(mutant)} {mutant.OutcomeNote}", mutant.Id);
 
-        var findings = survived.Select(mutant => Texts.Unnoticed(mutant, measured)).ToList();
+        var findings = survived.Select(mutant => Texts.Unnoticed(mutant, measured ? _config.MutationTest.Trim() : null)).ToList();
         foreach (var finding in findings)
             Journal(StageId.Mutation, JournalKind.Finding, Texts.Finding(finding), finding.Id);
 
@@ -324,6 +325,110 @@ public sealed class Pipeline
                 ? $"{killed} of {tried} noticed" + (measured ? "" : ", estimated")
                 : $"{survived.Count} of {tried} not noticed" + (measured ? "" : ", estimated"));
         return findings;
+    }
+
+    /// <summary>The faults of this run as they were first judged, and whether the tests were run for that.</summary>
+    private List<Mutant> _mutants = [];
+    private bool _measured;
+
+    /// <summary>
+    /// Checks what the implementer answered to the faults the tests did not notice. Where the tests are
+    /// run, every fault it says it fixed is put in place again, on the code as it stands now, and run
+    /// against the tests named for it before and those the implementer names. A fault it rejected or
+    /// did not answer is not tried again. Whatever comes out, nothing goes to the implementer again.
+    /// </summary>
+    /// <param name="faults">The findings of mutation testing that were handed to the implementer in this round.</param>
+    private async Task CheckAnswersAsync(FixResult fix, IReadOnlyList<Finding> faults, CancellationToken ct)
+    {
+        var again = new List<Mutant>();
+        foreach (var fault in faults)
+        {
+            var response = fix.Responses.FirstOrDefault(r => r.FindingId == fault.Id);
+            var mutant = _mutants.FirstOrDefault(m => m.Id == fault.Id);
+            if (response is null || mutant is null || !response.Action.Trim().Equals("fixed", StringComparison.OrdinalIgnoreCase)) continue;
+
+            // A copy: what the first measurement said stays as it was.
+            var added = (response.Tests ?? []).Where(test => test.File.Trim().Length > 0 && test.Selector.Trim().Length > 0);
+            again.Add(new Mutant
+            {
+                Id = mutant.Id,
+                File = mutant.File,
+                Line = mutant.Line,
+                Original = mutant.Original,
+                Replacement = mutant.Replacement,
+                Breaks = mutant.Breaks,
+                Caught = mutant.Caught,
+                Reason = mutant.Reason,
+                Tests = mutant.Tests.Concat(added)
+                    .Select(test => new MutantTest { File = test.File.Trim(), Selector = test.Selector.Trim() })
+                    .DistinctBy(test => (test.File.Replace('\\', '/'), test.Selector))
+                    .ToList(),
+            });
+        }
+
+        if (again.Count == 0) return;
+        if (!_measured)
+        {
+            foreach (var mutant in again)
+            {
+                Journal(
+                    StageId.Mutation,
+                    JournalKind.Note,
+                    "Mutation testing: the implementer's answer to this fault was not checked; with \"estimated\" nothing is run, "
+                    + "so whether a test notices it now is not known.",
+                    mutant.Id);
+            }
+
+            return;
+        }
+
+        var stage = _state.Stage(StageId.Mutation);
+        var (status, detail) = (stage.Status, stage.Detail);
+        Begin(StageId.Mutation, "trying the answers again");
+        var logs = Path.GetDirectoryName(_store.FilePath(_state.Id, Path.Combine("logs", "mutation.jsonl")))!;
+        Directory.CreateDirectory(logs);
+
+        // A runner of its own: the tests are run with nothing changed once more, on the code as it is now.
+        var runner = new MutationRunner(
+            _state.WorktreePath,
+            _config,
+            _shell,
+            line => Activity(StageId.Mutation, line),
+            (id, text) => File.AppendAllText(Path.Combine(logs, $"mutation-retry-{id}.log"), text));
+        await runner.RunAsync(again, ct);
+        _store.Write(_state.Id, "mutation-retry.json", JsonSerializer.Serialize(again, Json.Indented));
+
+        foreach (var mutant in again)
+        {
+            switch (mutant.Outcome)
+            {
+                case MutantOutcome.Killed:
+                    Journal(
+                        StageId.Mutation,
+                        JournalKind.Note,
+                        $"Tried again after the implementer's fix: the tests notice it now. {mutant.OutcomeNote}",
+                        mutant.Id);
+                    break;
+                case MutantOutcome.Survived:
+                    Journal(
+                        StageId.Mutation,
+                        JournalKind.Open,
+                        $"Tried again after the implementer's fix: the tests still do not notice it. {Texts.Mutant(mutant)} {mutant.OutcomeNote}",
+                        mutant.Id);
+                    break;
+                default:
+                    Journal(
+                        StageId.Mutation,
+                        JournalKind.Open,
+                        $"Could not be tried again after the implementer's fix: {mutant.OutcomeNote} {Texts.Mutant(mutant)}",
+                        mutant.Id);
+                    break;
+            }
+        }
+
+        var noticed = again.Count(mutant => mutant.Outcome == MutantOutcome.Killed);
+        var tried = $"tried again: {noticed} of {again.Count} noticed now";
+        End(StageId.Mutation, status, string.IsNullOrEmpty(detail) ? tried : $"{detail}; {tried}");
     }
 
     // ---- Review -----------------------------------------------------------------------------
@@ -391,9 +496,11 @@ public sealed class Pipeline
                 // Nothing blocks, but what was found has a remedy: better fixed now than handed on.
                 // Once, and without another review, which a few small fixes are not worth.
                 End(StageId.Review, StageStatus.Done, $"{said}, to the implementer");
-                var withFaults = unnoticed.Count > 0;
+                var faults = unnoticed;
+                var withFaults = faults.Count > 0;
                 unnoticed = [];
-                await FixAsync(round, handed, implementer, history, afterLastReview: true, ct);
+                var answers = await FixAsync(round, handed, implementer, history, afterLastReview: true, ct);
+                if (withFaults) await CheckAnswersAsync(answers, faults, ct);
                 Journal(
                     StageId.Review,
                     JournalKind.Note,
@@ -435,13 +542,19 @@ public sealed class Pipeline
 
             End(StageId.Review, StageStatus.Pending, $"{Count(blocking.Count, "blocking finding")}, back to the implementer");
             List<Finding> all = [.. review.Findings, .. unnoticed];
+            var handedFaults = unnoticed;
             unnoticed = [];
-            await FixAsync(round, all, implementer, history, afterLastReview: false, ct);
+            var fixes = await FixAsync(round, all, implementer, history, afterLastReview: false, ct);
+
+            // Once, right after the answer and before the next review. What comes out is for the report:
+            // the faults do not go to the implementer a second time.
+            if (handedFaults.Count > 0) await CheckAnswersAsync(fixes, handedFaults, ct);
         }
     }
 
     /// <summary>Hands the findings of a round to the implementer, in its own session, and commits what it did about them.</summary>
-    private async Task FixAsync(int round, IReadOnlyList<Finding> findings, string implementer, StringBuilder history, bool afterLastReview, CancellationToken ct)
+    /// <returns>What the implementer answered.</returns>
+    private async Task<FixResult> FixAsync(int round, IReadOnlyList<Finding> findings, string implementer, StringBuilder history, bool afterLastReview, CancellationToken ct)
     {
         {
             Begin(StageId.Implementation, afterLastReview ? "fixing minor findings" : $"fixing findings of review round {round}");
@@ -482,6 +595,7 @@ public sealed class Pipeline
             await _git.CommitAllAsync(Message(fix.CommitMessage, $"Address findings of review round {round}"), ct);
             await MeasureAsync(ct);
             End(StageId.Implementation, StageStatus.Done);
+            return fix;
         }
     }
 
