@@ -491,6 +491,11 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains("what stands for {test} in `test {module} --only {test} ({file})`", fix.Prompt);
         Assert.Contains("`tests`", fix.Prompt[fix.Prompt.IndexOf("## What to return", StringComparison.Ordinal)..]);
 
+        // That is said to the implementer alone: not to the reviewer, and not in the journal that ends in the pull request.
+        Assert.All(agent.Calls.Where(call => call.Name == "review"), review => Assert.DoesNotContain("puts the fault in place again", review.Prompt));
+        Assert.DoesNotContain("puts the fault in place again", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
+        Assert.DoesNotContain("puts the fault in place again", agent.Calls.Last(call => call.Name == "fix").Prompt);
+
         // Its answer may name tests and need not: an answer to a finding of the reviewer has none.
         var response = JsonDocument.Parse(fix.JsonSchema!).RootElement.GetProperty("properties").GetProperty("responses").GetProperty("items");
         Assert.Equal("array", response.GetProperty("properties").GetProperty("tests").GetProperty("type").GetString());
@@ -554,14 +559,130 @@ public sealed class PipelineTests : IDisposable
         await AssertNoFaultStayedAsync(state);
     }
 
+    // Whatever the journal calls fixed is tried again: an answer is refused or it is not, however it is written.
+    [Theory]
+    [InlineData("Fixed")]
+    [InlineData("done")]
+    [InlineData("")]
+    public async Task An_answer_that_does_not_refuse_counts_as_fixed_and_is_tried_again(string action)
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants(), MutantAction = action };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns(commands)).RunAsync(_ct);
+
+        Assert.Contains(_store.ReadJournal(state.Id), e => e is { Kind: JournalKind.Fixed, Ref: "M2" });
+        Assert.Equal(10, commands.Count);
+        Assert.Equal(JournalKind.Open, Assert.Single(SaidAfterTheAnswer(state, "M2")).Kind);
+    }
+
     [Fact]
-    public async Task A_fault_the_implementer_rejected_is_not_tried_again()
+    public async Task A_test_the_implementer_named_that_did_not_run_is_said()
+    {
+        // The test it names is there and fails with nothing changed, as with a selector that selects nothing.
+        var agent = new FakeAgent
+        {
+            WritesCode = true,
+            Mutants = TwoMutants(),
+            MutantTests = [new MutantTest { File = "tests/SpaceTests.cs", Selector = "SpaceTests" }, new MutantTest { File = "tests/Gone.cs", Selector = "GoneTests" }],
+        };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+        var runs = TestRuns(commands);
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, async (line, directory, ct) =>
+        {
+            var result = await runs(line, directory, ct);
+            return line.Contains("--only GoneTests") ? new ProcResult(1, "", "no test matches") : result;
+        }).RunAsync(_ct);
+
+        // SpaceTests ran and noticed it, so nothing is said about the one that did not.
+        Assert.Equal("Tried again after the implementer's fix: the tests notice it now. SpaceTests failed.", Assert.Single(SaidAfterTheAnswer(state, "M2")).Text);
+
+        // Where the fault is still not noticed, the journal says which of the tests it named did not run.
+        var blind = new FakeAgent
+        {
+            WritesCode = true,
+            Mutants = TwoMutants(),
+            MutantTests = [new MutantTest { File = "tests/Gone.cs", Selector = "GoneTests" }],
+        };
+        var second = await Pipeline.CreateRunAsync(_store, config, _repo, "Add another greeting", _ct);
+        await new Pipeline(_store, config, blind, new ScriptedUser(), second, async (line, directory, ct) =>
+        {
+            var result = await runs(line, directory, ct);
+            return line.Contains("--only GoneTests") ? new ProcResult(1, "", "no test matches") : result;
+        }).RunAsync(_ct);
+
+        var said = Assert.Single(SaidAfterTheAnswer(second, "M2"));
+        Assert.Equal(JournalKind.Open, said.Kind);
+        Assert.EndsWith(
+            "Passed with it in place: GreetingTests. Named by the implementer and not run: GoneTests (does not pass with nothing changed, or is not there).",
+            said.Text);
+    }
+
+    [Fact]
+    public async Task A_fault_that_cannot_be_tried_again_is_left_open()
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants() };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+        var runs = TestRuns(commands);
+
+        // After the first measurement the code no longer builds with the fault in place.
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, async (line, directory, ct) =>
+        {
+            var result = await runs(line, directory, ct);
+            var second = commands.Count > 6 && line.StartsWith("build", StringComparison.Ordinal);
+            return second && File.ReadAllText(Path.Combine(directory, "greeting.cs")).Contains("TrimEnd()") ? new ProcResult(1, "", "") : result;
+        }).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal("1 of 2 not noticed; tried again: 0 of 1 noticed now", state.Stage(StageId.Mutation).Detail);
+        var said = Assert.Single(SaidAfterTheAnswer(state, "M2"));
+        Assert.Equal(JournalKind.Open, said.Kind);
+        Assert.StartsWith("Could not be tried again after the implementer's fix: The code does not build with it.", said.Text);
+        await AssertNoFaultStayedAsync(state);
+    }
+
+    [Fact]
+    public async Task Faults_handed_on_after_a_review_that_passed_are_tried_again_as_well()
     {
         var agent = new FakeAgent
         {
             WritesCode = true,
             Mutants = TwoMutants(),
-            MutantAction = "rejected",
+            PassesAtOnce = true,
+            MutantTests = [new MutantTest { File = "tests/SpaceTests.cs", Selector = "SpaceTests" }],
+        };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns(commands)).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Single(agent.Calls, call => call.Name == "review");
+        Assert.Contains("Nobody reviews your change again", Assert.Single(agent.Calls, call => call.Name == "fix").Prompt);
+        Assert.Equal(14, commands.Count);
+        Assert.Equal("1 of 2 not noticed; tried again: 1 of 1 noticed now", state.Stage(StageId.Mutation).Detail);
+        Assert.Equal("Tried again after the implementer's fix: the tests notice it now. SpaceTests failed.", Assert.Single(SaidAfterTheAnswer(state, "M2")).Text);
+        await AssertNoFaultStayedAsync(state);
+    }
+
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData(" Rejected")]
+    public async Task A_fault_the_implementer_rejected_is_not_tried_again(string action)
+    {
+        var agent = new FakeAgent
+        {
+            WritesCode = true,
+            Mutants = TwoMutants(),
+            MutantAction = action,
             MutantTests = [new MutantTest { File = "tests/SpaceTests.cs", Selector = "SpaceTests" }],
         };
         var config = Measuring();
@@ -759,6 +880,11 @@ public sealed class PipelineTests : IDisposable
         /// <summary>What the implementer answers to a fault the tests did not notice: "fixed" or "rejected".</summary>
         public string MutantAction { get; init; } = "fixed";
 
+        private bool Fixes => !MutantAction.Trim().Equals("rejected", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The first review finds nothing that blocks, so what there is goes to the implementer after it.</summary>
+        public bool PassesAtOnce { get; init; }
+
         /// <summary>The tests the implementer names in that answer. It writes the file of each, as one that added a test does.</summary>
         public List<MutantTest> MutantTests { get; init; } = [];
 
@@ -819,7 +945,7 @@ public sealed class PipelineTests : IDisposable
                     result = new ReviewResult
                     {
                         Summary = "Read it.",
-                        Findings = _reviews == 1 || AlwaysBlocking
+                        Findings = (_reviews == 1 && !PassesAtOnce) || AlwaysBlocking
                             ? [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Typo", Detail = "It says helo." }]
                             : [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }],
                     };
@@ -834,7 +960,7 @@ public sealed class PipelineTests : IDisposable
                 case "fix":
                     File.WriteAllText(greeting, "hello\n");
                     var faults = Mutants.Select((_, i) => $"M{i + 1}").Where(id => request.Prompt.Contains($"- {id} [")).ToList();
-                    if (faults.Count > 0 && MutantAction == "fixed")
+                    if (faults.Count > 0 && Fixes)
                     {
                         foreach (var test in MutantTests)
                             File.WriteAllText(Path.Combine(request.WorkingDirectory, test.File), "// tests\n");
@@ -850,8 +976,8 @@ public sealed class PipelineTests : IDisposable
                             {
                                 FindingId = id,
                                 Action = MutantAction,
-                                Note = MutantAction == "fixed" ? "Added a test for it." : "No caller passes a space in front.",
-                                Tests = MutantAction == "fixed" ? MutantTests : [],
+                                Note = Fixes ? "Added a test for it." : "No caller passes a space in front.",
+                                Tests = Fixes ? MutantTests : [],
                             }),
                         ],
                         Verification = "Read the file.",

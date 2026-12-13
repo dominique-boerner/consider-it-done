@@ -313,7 +313,7 @@ public sealed class Pipeline
         foreach (var mutant in mutants.Where(mutant => mutant.Outcome == MutantOutcome.Invalid))
             Journal(StageId.Mutation, JournalKind.Note, $"Told nothing: {Texts.Mutant(mutant)} {mutant.OutcomeNote}", mutant.Id);
 
-        var findings = survived.Select(mutant => Texts.Unnoticed(mutant, measured ? _config.MutationTest.Trim() : null)).ToList();
+        var findings = survived.Select(mutant => Texts.Unnoticed(mutant, measured)).ToList();
         foreach (var finding in findings)
             Journal(StageId.Mutation, JournalKind.Finding, Texts.Finding(finding), finding.Id);
 
@@ -326,6 +326,9 @@ public sealed class Pipeline
                 : $"{survived.Count} of {tried} not noticed" + (measured ? "" : ", estimated"));
         return findings;
     }
+
+    /// <summary>Whether the implementer refused a finding. Every other answer counts as fixed, in the journal and for trying a fault again.</summary>
+    private static bool Rejected(FindingResponse response) => response.Action.Trim().Equals("rejected", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The faults of this run as they were first judged, and whether the tests were run for that.</summary>
     private List<Mutant> _mutants = [];
@@ -341,14 +344,16 @@ public sealed class Pipeline
     private async Task CheckAnswersAsync(FixResult fix, IReadOnlyList<Finding> faults, CancellationToken ct)
     {
         var again = new List<Mutant>();
+        var named = new Dictionary<string, List<string>>();
         foreach (var fault in faults)
         {
             var response = fix.Responses.FirstOrDefault(r => r.FindingId == fault.Id);
             var mutant = _mutants.FirstOrDefault(m => m.Id == fault.Id);
-            if (response is null || mutant is null || !response.Action.Trim().Equals("fixed", StringComparison.OrdinalIgnoreCase)) continue;
+            if (response is null || mutant is null || Rejected(response)) continue;
 
             // A copy: what the first measurement said stays as it was.
-            var added = (response.Tests ?? []).Where(test => test.File.Trim().Length > 0 && test.Selector.Trim().Length > 0);
+            var added = (response.Tests ?? []).Where(test => test.File.Trim().Length > 0 && test.Selector.Trim().Length > 0).ToList();
+            named[mutant.Id] = added.Select(test => test.Selector.Trim()).Distinct().ToList();
             again.Add(new Mutant
             {
                 Id = mutant.Id,
@@ -410,10 +415,19 @@ public sealed class Pipeline
                         mutant.Id);
                     break;
                 case MutantOutcome.Survived:
+                    // The runner leaves out a test that fails with nothing changed or is not there, and names
+                    // those that ran. One the implementer named and that did not run says nothing about its fix.
+                    const string passed = "Passed with it in place: ";
+                    var at = mutant.OutcomeNote.IndexOf(passed, StringComparison.Ordinal);
+                    var ran = at < 0 ? [] : mutant.OutcomeNote[(at + passed.Length)..].TrimEnd('.').Split(", ");
+                    var notRun = named[mutant.Id].Where(selector => !ran.Contains(selector)).ToList();
                     Journal(
                         StageId.Mutation,
                         JournalKind.Open,
-                        $"Tried again after the implementer's fix: the tests still do not notice it. {Texts.Mutant(mutant)} {mutant.OutcomeNote}",
+                        $"Tried again after the implementer's fix: the tests still do not notice it. {Texts.Mutant(mutant)} {mutant.OutcomeNote}"
+                        + (notRun.Count > 0
+                            ? $" Named by the implementer and not run: {string.Join(", ", notRun)} (does not pass with nothing changed, or is not there)."
+                            : ""),
                         mutant.Id);
                     break;
                 default:
@@ -561,11 +575,14 @@ public sealed class Pipeline
             var after = afterLastReview
                 ? "Nobody reviews your change again after this: the pull request tells the user what you fixed and what you refused. Keep each fix as small as the finding, and leave alone what no finding names."
                 : "The reviewer reads your reason in the next round and decides whether it holds.";
+            var again = _measured && findings.Any(finding => _mutants.Any(mutant => mutant.Id == finding.Id))
+                ? "\n\n" + Texts.TriedAgain(_config.MutationTest.Trim())
+                : "";
             var fix = await CallAsync<FixResult>(
                 StageId.Implementation,
                 Writing(
                     "fix",
-                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings)), ("after", after)),
+                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again), ("after", after)),
                     Schemas.Fix,
                     implementer,
                     resume: true),
@@ -583,7 +600,7 @@ public sealed class Pipeline
                     continue;
                 }
 
-                var rejected = response.Action.Equals("rejected", StringComparison.OrdinalIgnoreCase);
+                var rejected = Rejected(response);
                 Journal(StageId.Implementation, rejected ? JournalKind.Rejected : JournalKind.Fixed, response.Note, finding.Id);
                 history.AppendLine($"  Implementer ({(rejected ? "rejected" : "fixed")}): {response.Note.ReplaceLineEndings(" ")}");
             }
