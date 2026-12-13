@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>consider-it-done</AssemblyName>
     <RootNamespace>ConsiderItDone.Cli</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <RollForward>Major</RollForward>
   </PropertyGroup>
