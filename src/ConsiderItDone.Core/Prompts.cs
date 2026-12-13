@@ -146,6 +146,15 @@ public static class Texts
         };
     }
 
+    /// <summary>
+    /// What the implementer is told below findings that hold faults the tests are run for: its answer is tried.
+    /// Said to it alone, and not in the finding, which the reviewer and the pull request show as well.
+    /// </summary>
+    public static string TriedAgain(string testCommand) =>
+        "For the faults from mutation testing among these: where you answer `fixed`, the pipeline puts the fault in place "
+        + "again after you and runs the tests named for it above and those you name in `tests` of your response; the report "
+        + $"says whether they notice it then. A selector there is what stands for {{test}} in `{testCommand}`.";
+
     private static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>The journal as the reporter reads it.</summary>

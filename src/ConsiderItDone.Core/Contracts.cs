@@ -46,6 +46,12 @@ public sealed class FindingResponse
     /// <summary>"fixed" or "rejected".</summary>
     public string Action { get; set; } = "";
     public string Note { get; set; } = "";
+
+    /// <summary>
+    /// For a fault from mutation testing answered with "fixed": the tests that fail with it now.
+    /// Where the tests are run, the pipeline puts the fault in place again and runs these too.
+    /// </summary>
+    public List<MutantTest> Tests { get; set; } = [];
 }
 
 public sealed class FixResult
@@ -123,7 +129,9 @@ public static class Schemas
         {"type":"object","properties":{
           "commit_message":{"type":"string"},
           "responses":{"type":"array","items":{"type":"object","properties":{
-            "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"}},
+            "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"},
+            "tests":{"type":"array","items":{"type":"object","properties":{
+              "file":{"type":"string"},"selector":{"type":"string"}},"required":["file","selector"]}} },
             "required":["finding_id","action","note"]}},
           "assumptions":{{{Strings}}} ,
           "verification":{"type":"string"}},

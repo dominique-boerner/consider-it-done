@@ -21,6 +21,9 @@ Do not commit or push; the pipeline commits.
 
 - `commit_message`: for the fixes of this round, in the style of the repository.
 - `responses`: one per finding, with its `finding_id`, `action` (`fixed` or `rejected`) and a
-  `note` that says what you changed or why you refuse.
+  `note` that says what you changed or why you refuse. Only for a fault from mutation testing
+  (its id begins with `M`) that you answer with `fixed`, also `tests`: the tests that fail with
+  that fault in place now, each with its `file` (from the root of the repository) and its
+  `selector`. For every other finding leave `tests` empty.
 - `assumptions`: new ones you made while fixing, if any.
 - `verification`: what you built and ran after the fixes, and the result.
