@@ -40,6 +40,8 @@ public interface IAgentRunner
 /// <summary>Runs an agent as a headless Claude Code process (<c>claude -p</c>) and reads its event stream.</summary>
 public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
 {
+    private readonly SessionCosts _costs = new();
+
     public async Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
     {
         var info = new ProcessStartInfo(config.ClaudePath)
@@ -129,7 +131,8 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
                         sawResult = true;
                         text = Text(root, "result") ?? "";
                         failed = root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True;
-                        if (root.TryGetProperty("total_cost_usd", out var total) && total.TryGetDouble(out var usd)) cost = usd;
+                        if (root.TryGetProperty("total_cost_usd", out var total) && total.TryGetDouble(out var usd))
+                            cost = _costs.OfCall(request.SessionId, usd);
                         if (root.TryGetProperty("structured_output", out var output) && output.ValueKind == JsonValueKind.Object)
                             structured = output.Clone();
                         break;
@@ -259,4 +262,28 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
             : null;
 
     private static string Shorten(string value, int length) => value.Length <= length ? value : value[..(length - 1)] + "…";
+}
+
+/// <summary>
+/// What a call cost, from what Claude Code reports. For a session that is taken up again it reports
+/// the cost of the whole session so far, so adding up what the calls report counts the earlier ones twice.
+/// </summary>
+public sealed class SessionCosts
+{
+    private readonly Dictionary<string, double> _reported = [];
+
+    /// <param name="total">What the call reported as its total cost.</param>
+    /// <returns>The part of it that this call added.</returns>
+    public double OfCall(string? session, double total)
+    {
+        if (string.IsNullOrEmpty(session)) return total;
+        lock (_reported)
+        {
+            var before = _reported.GetValueOrDefault(session);
+            _reported[session] = total;
+
+            // Less than before is no sum that went on: then the number is that of the call alone.
+            return total >= before ? total - before : total;
+        }
+    }
 }

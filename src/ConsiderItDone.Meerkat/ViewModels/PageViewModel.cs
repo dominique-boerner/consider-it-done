@@ -125,8 +125,23 @@ public sealed class PageViewModel : Observable
     {
         var earlier = Runs.Where(run => run != Selected).ToList();
         if (!earlier.SequenceEqual(Earlier)) Earlier = earlier;
+        var others = earlier.Where(run => run.IsActive).OrderByDescending(run => run.IsWaiting).ToList();
+        if (!others.SequenceEqual(Others))
+        {
+            Others = others;
+            Raise(nameof(Others), nameof(HasOthers));
+        }
+
         Raise(nameof(ShowsEarlier));
     }
+
+    /// <summary>
+    /// The runs that are at work or wait besides the one in view. The page shows one run at a time,
+    /// so these are named above it: a run that waits for an answer must not wait unseen.
+    /// </summary>
+    public IReadOnlyList<RunViewModel> Others { get; private set; } = [];
+
+    public bool HasOthers => Others.Count > 0;
 
     public RepositoryChoice? Repository
     {
@@ -286,6 +301,10 @@ public sealed class PageViewModel : Observable
     /// <summary>Starts the task of a run that did not get to its end once more, where it was started.</summary>
     private async Task RetryAsync(RunViewModel run)
     {
+        // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
+        if (_starting) return;
+        _starting = true;
+        Start.Refresh();
         try
         {
             await StartAsync(run.State.RepoPath, run.Task);
@@ -293,6 +312,11 @@ public sealed class PageViewModel : Observable
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
             run.PublishError = e.Message;
+        }
+        finally
+        {
+            _starting = false;
+            Start.Refresh();
         }
     }
 

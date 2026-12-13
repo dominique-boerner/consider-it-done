@@ -434,11 +434,28 @@ public sealed class WidgetTests : IDisposable
         Headless.Picture(window, "failed");
 
         // "Retry" starts the same task again, in the same repository, and that run comes into view.
+        // A second click while that run is being set up starts no second one.
         Assert.True(failed.CanRetry);
+        failed.Retry.Execute(null);
         failed.Retry.Execute(null);
         await Headless.Until(() => widget.Page.Selected is { IsActive: true } again && again != failed, "the new run");
         Assert.Equal(failed.Task, widget.Page.Selected!.Task);
         Assert.Equal(1, widget.Page.EarlierCount);
+        Assert.Empty(widget.Page.Others);
+
+        // A second run, started on purpose, is named above the one in view and can be turned to.
+        var first = widget.Page.Selected!;
+        var second = await widget.Page.StartAsync(_repo, "Add a farewell");
+        await Headless.Until(() => widget.Page.Others.Count == 1, "the other run to be named");
+        Assert.Same(second, widget.Page.Selected);
+        Assert.Same(first, widget.Page.Others[0]);
+        Headless.Settle();
+        Assert.Contains("Also:", window.Texts());
+        Headless.Picture(window, "two-runs");
+        widget.Page.Others[0].Select.Execute(null);
+        Headless.Settle();
+        Assert.Same(first, widget.Page.Selected);
+        Assert.Same(second, Assert.Single(widget.Page.Others));
 
         window.Close();
         await widget.StopAsync(default);

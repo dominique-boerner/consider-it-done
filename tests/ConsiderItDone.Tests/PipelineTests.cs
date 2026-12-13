@@ -816,6 +816,21 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal("a + b;\r\nx > 0;\r\na + b;\r\n", File.ReadAllText(code));
     }
 
+    // Claude Code reports the cost of the whole session when a session is taken up again.
+    [Fact]
+    public void A_session_that_is_taken_up_again_is_not_paid_for_twice()
+    {
+        var costs = new SessionCosts();
+
+        Assert.Equal(3.32, costs.OfCall("implementer", 3.32), 2);
+        Assert.Equal(4.85, costs.OfCall("implementer", 8.17), 2);
+        Assert.Equal(1.04, costs.OfCall("analyst", 1.04), 2);
+
+        // A number that went down is no sum that went on.
+        Assert.Equal(0.50, costs.OfCall("implementer", 0.50), 2);
+        Assert.Equal(0.20, costs.OfCall(null, 0.20), 2);
+    }
+
     // A command of the configuration is a line for the shell, with its quotes, and its exit code is the answer.
     [Fact]
     public async Task A_command_of_the_configuration_runs_through_the_shell()

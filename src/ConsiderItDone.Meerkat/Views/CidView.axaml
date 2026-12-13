@@ -347,6 +347,29 @@
             </StackPanel>
 
             <!-- The run in view. -->
+            <!-- What else is at work or waits: the page shows one run, and none may wait unseen. -->
+            <ItemsControl x:Name="Others" ItemsSource="{Binding Others}" IsVisible="{Binding HasOthers}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Classes="card outlined" Padding="2" Margin="0,0,0,4">
+                            <Button Theme="{StaticResource Row}" Padding="10,7" Command="{Binding Select}" ToolTip.Tip="{Binding Where}">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="12.5" Margin="0,0,8,0" VerticalAlignment="Center" Text="Also:" />
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Classes="muted"
+                                               Classes.ask="{Binding IsWaiting}"
+                                               FontSize="11.5"
+                                               Margin="10,0,0,0"
+                                               VerticalAlignment="Center"
+                                               Text="{Binding StatusText}" />
+                                    <TextBlock FontSize="12.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Button>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
             <ContentControl x:Name="Detail" Content="{Binding Selected}" IsVisible="{Binding HasSelected}">
                 <ContentControl.ContentTemplate>
                     <DataTemplate>
