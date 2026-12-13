@@ -3,7 +3,8 @@ using System.Text.Json.Serialization;
 
 namespace ConsiderItDone.Core;
 
-public enum StageId { Analysis, Implementation, Review, Report, Publish }
+/// <summary>The steps of a run, in their order. A run without mutation testing has no <see cref="Mutation"/>.</summary>
+public enum StageId { Analysis, Implementation, Mutation, Review, Report, Publish }
 
 public enum StageStatus { Pending, Running, Waiting, Done, Failed, Skipped }
 

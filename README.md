@@ -128,6 +128,11 @@ them can show a run. `CID_HOME` moves the folder.
   "max_review_rounds": 3,
   "fix_minor_findings": true,
   "language": "German",
+  "mutation": "off",
+  "mutation_limit": 10,
+  "mutation_test": "",
+  "mutation_build": "",
+  "mutation_timeout_minutes": 10,
   "branch_prefix": "cid/",
   "remote": "origin",
   "agent_timeout_minutes": 60,
@@ -137,7 +142,7 @@ them can show a run. `CID_HOME` moves the folder.
 }
 ```
 
-Without `models`, the analyst runs on `opus`, the reporter on `sonnet`, and the implementer and the
+Without `models`, the analyst and the mutation tester run on `opus`, the reporter on `sonnet`, and the implementer and the
 reviewer on the default of your Claude Code. Name a stage to change that; an empty name
 (`"analysis": ""`) gives it the default of your Claude Code as well. The agents run with your Claude
 Code settings and the `CLAUDE.md` of the repository, so its conventions apply to them.
@@ -145,6 +150,51 @@ Code settings and the `CLAUDE.md` of the repository, so its conventions apply to
 `language` is what the agents write in for you: questions, the plan, the journal and the pull
 request text. Without it, that follows the settings of your Claude Code, and the pull request the
 commit history of the repository. Commit messages follow the commit history either way.
+
+### Mutation testing
+
+A run can look for faults its tests would not notice. After the implementation, an agent proposes
+up to `mutation_limit` small faults in the code the run changed, the kind a person makes by
+mistake, and names the tests that should fail with each. What the tests miss goes to the
+implementer together with the findings of the review: it adds a test, or says why the fault cannot
+matter. `mutation` says how the faults are judged:
+
+| `mutation` | What happens |
+|---|---|
+| `off` | Nothing. This is the default. |
+| `estimated` | The agent reads the tests and says which fault they would miss. Nothing is run, and the journal and the pull request call the result an estimate. |
+| `measured` | The pipeline puts each fault in place in the worktree, runs the tests named for it, and takes it out again. A test that fails has noticed the fault. |
+
+`measured` needs `mutation_test`, the command that runs one test: a line for the shell, run in the
+root of the repository, that ends with 0 where the test passes. `{test}` stands for what selects
+the test, `{file}` for its file, and `{module}` for the folder of the module it lies in, which is
+the nearest folder above the test with a project or build file. Set it per repository in
+`.cid.json`:
+
+```json
+{ "mutation": "measured",
+  "mutation_build": "dotnet build {module} -v q",
+  "mutation_test": "dotnet test {module} --no-build --filter FullyQualifiedName~{test} -- RunConfiguration.TreatNoTestsAsError=true" }
+```
+
+```json
+{ "mutation": "measured",
+  "mutation_build": "./gradlew -p {module} testClasses -q",
+  "mutation_test": "./gradlew -p {module} test --tests {test}" }
+```
+
+- Set `mutation_build` for a compiled language. A fault with which it fails does not build and
+  counts for nothing; without it, such a fault looks like one the tests noticed.
+- Every test named is run once with nothing changed first. One that fails then is left out.
+- The faults are tried one after the other, each with one build and its tests, so the stage takes
+  as long as that takes times `mutation_limit`. It costs time and no tokens; the agent is done
+  before the first test runs. A command that runs longer than `mutation_timeout_minutes` is
+  stopped and counts as noticed.
+- It suits tests that are fast and close to the code. Where a test needs the product installed
+  or a service started first, `estimated` is the mode to use.
+- A run that changed no code skips the stage without calling the agent.
+- The implementer's answer to a fault is not tried again: whether its new test fails with the
+  fault in place is not measured.
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.

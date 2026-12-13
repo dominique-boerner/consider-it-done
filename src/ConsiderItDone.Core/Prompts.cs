@@ -16,7 +16,7 @@ public sealed class Prompts(RunStore store, string repoRoot)
     }
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
-    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "review", "review-previous", "fix", "report"];
+    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "report"];
 
     /// <summary>Where the user's own text for an instruction lies, if there is one; it holds for every repository.</summary>
     public static string HomePath(RunStore store, string name) => Path.Combine(store.Home, "prompts", name + ".md");
@@ -119,6 +119,34 @@ public static class Texts
         var location = finding.Location.Length > 0 ? $" {finding.Location}" : "";
         return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}";
     }
+
+    /// <summary>A mutant in a line: where, and what was changed to what.</summary>
+    public static string Mutant(Mutant mutant) =>
+        $"{mutant.File}:{mutant.Line}, `{OneLine(mutant.Original)}` changed to `{OneLine(mutant.Replacement)}`.";
+
+    /// <summary>A fault the tests did not notice, as a finding the implementer answers like one of the reviewer.</summary>
+    public static Finding Unnoticed(Mutant mutant, bool measured)
+    {
+        var tests = string.Join(", ", mutant.Tests.Select(test => test.Selector).Distinct());
+        var basis = measured
+            ? $"With this fault in place, these tests were run and passed: {tests}."
+            : $"An agent that read the tests expects them to pass with this fault in place; nothing was run. Its reason: {OneLine(mutant.Reason)}";
+        return new Finding
+        {
+            Id = mutant.Id,
+            Severity = "minor",
+            File = mutant.File,
+            Line = mutant.Line,
+            Title = "A fault the tests do not notice",
+            Detail =
+                $"From mutation testing, not from the reviewer. The fault: `{OneLine(mutant.Original)}` changed to `{OneLine(mutant.Replacement)}`. "
+                + $"What is wrong then: {OneLine(mutant.Breaks)} {basis} "
+                + "Add or sharpen a test that fails with this fault, and leave the code as it is. Reject it where the fault "
+                + "changes nothing a user or caller could tell, or where the case cannot occur, and say why.",
+        };
+    }
+
+    private static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>The journal as the reporter reads it.</summary>
     public static string Journal(IEnumerable<JournalEntry> entries)

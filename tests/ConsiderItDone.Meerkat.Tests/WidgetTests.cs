@@ -179,6 +179,51 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task A_run_with_mutation_testing_shows_it_as_a_stage_of_its_own() => Headless.Run(async () =>
+    {
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig { Mutation = "estimated" }, _repo, "Updates: take the newest of what was downloaded", default);
+        state.Status = RunStatus.Done;
+        foreach (var (stage, seconds) in state.Stages.Zip([160d, 270, 41, 52, 35, 8]))
+        {
+            stage.Status = StageStatus.Done;
+            stage.Round = 1;
+            stage.Seconds = seconds;
+        }
+
+        state.Stage(StageId.Mutation).Detail = "1 of 6 not noticed, estimated";
+        state.Stage(StageId.Review).Detail = "no findings, to the implementer";
+        state.Stage(StageId.Publish).Status = StageStatus.Skipped;
+        state.Stage(StageId.Publish).Detail = "kept local";
+        state.PrTitle = "Updates: take the newest of what was downloaded";
+        _store.Save(state);
+        _store.Write(state.Id, "pr.md", "## Changes\n\n- The newest download is taken.");
+        void Entry(StageId stage, JournalKind kind, string text, string? reference = null) =>
+            _store.AppendJournal(state.Id, new JournalEntry { Stage = stage, Kind = kind, Text = text, Ref = reference, Time = DateTimeOffset.UtcNow });
+        Entry(StageId.Mutation, JournalKind.Note, "Mutation testing (estimated by an agent that read the tests; nothing was run): 6 faults tried, 5 noticed by the tests, 1 not noticed.");
+        Entry(StageId.Mutation, JournalKind.Finding, "[minor] src/Updates/StagedUpdate.cs:98: A fault the tests do not notice.", "M4");
+        Entry(StageId.Implementation, JournalKind.Fixed, "Added a test with two downloads.", "M4");
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, height: 1000);
+        await Headless.Until(() => widget.Page.EarlierCount == 1, "the run on disk");
+        widget.Page.ToggleEarlier.Execute(null);
+        Headless.Settle();
+        widget.Page.Earlier[0].Select.Execute(null);
+        await Headless.Until(() => widget.Page.Selected?.HasJournal == true, "the journal of the run");
+        var run = widget.Page.Selected!;
+
+        // Six stages, the new one between the implementation and the review, with what it found below it.
+        Assert.Equal(["Analysis", "Implementation", "Mutation", "Review", "Report", "PR"], run.Stages.Select(stage => stage.Name));
+        Assert.Equal("1 of 6 not noticed, estimated", run.Stages[2].Note);
+        Assert.Contains("Mutation", window.Texts());
+        Assert.Contains("Mutation", run.Journal.Select(stage => stage.Stage));
+        Assert.Equal("3 entries  ·  1 fault the tests missed", run.JournalSummary);
+        Headless.Picture(window, "finished-mutation");
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
     public Task A_finished_run_shows_its_result_first_and_its_journal_folded_by_stage() => Headless.Run(async () =>
     {
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Plugins: the page of a plugin names what it can do", default);
@@ -449,7 +494,7 @@ public sealed class WidgetTests : IDisposable
 
         // What the agents are told can be opened too. A copy nobody changed is no text of the user's.
         var analyst = repositories.Instructions[0];
-        Assert.Equal(["Analyst", "Implementer", "Reviewer", "Reviewer, from the second round", "Implementer, after a review", "Reporter"],
+        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer, from the second round", "Implementer, after a review", "Reporter"],
             repositories.Instructions.Select(instruction => instruction.Name));
         Assert.Equal("built in", analyst.State);
         var copy = analyst.Ensure();

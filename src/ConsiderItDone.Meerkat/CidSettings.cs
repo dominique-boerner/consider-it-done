@@ -82,6 +82,7 @@ public sealed class InstructionEntry : Observable
     [
         ("analysis", "Analyst", "Takes the task apart, asks what is unclear, and writes the plan."),
         ("implementation", "Implementer", "Builds what the requirements say."),
+        ("mutation", "Mutation tester", "Proposes faults in the changed code that the tests should notice. Only where mutation testing is on."),
         ("review", "Reviewer", "Checks the change against the requirements."),
         ("review-previous", "Reviewer, from the second round", "What it is told about the rounds before."),
         ("fix", "Implementer, after a review", "Fixes what the reviewer found, or says why not."),
@@ -184,6 +185,8 @@ public sealed class RepositoriesViewModel : Observable
                 var config = CidConfig.Load(_store, null);
                 var models = string.Join("  ·  ", new[] { "analysis", "implementation", "review", "report" }
                     .Select(stage => $"{char.ToUpperInvariant(stage[0])}{stage[1..]} {config.ModelFor(stage) ?? "default"}"));
+                if (config.Mutation.Trim().ToLowerInvariant() is var mutation and not MutationMode.Off)
+                    models += $"  ·  mutation testing {mutation}";
                 return config.Language.Trim().Length > 0 ? $"{models}  ·  writes {config.Language.Trim()}" : models;
             }
             catch (PipelineException e)
@@ -207,7 +210,7 @@ public sealed class RepositoriesViewModel : Observable
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
             File.WriteAllText(
                 ConfigPath,
-                $"{{\n  \"models\": {{ {string.Join(", ", models)} }},\n  \"max_review_rounds\": {defaults.MaxReviewRounds},\n  \"language\": \"\"\n}}\n");
+                $"{{\n  \"models\": {{ {string.Join(", ", models)} }},\n  \"max_review_rounds\": {defaults.MaxReviewRounds},\n  \"language\": \"\",\n  \"mutation\": \"{defaults.Mutation}\"\n}}\n");
         }
 
         return ConfigPath;

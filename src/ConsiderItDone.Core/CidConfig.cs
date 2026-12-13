@@ -13,7 +13,7 @@ public sealed class CidConfig
     public string ClaudePath { get; set; } = "claude";
 
     /// <summary>
-    /// Model per stage ("analysis", "implementation", "review", "report"). A stage that is not
+    /// Model per stage ("analysis", "implementation", "mutation", "review", "report"). A stage that is not
     /// named here gets its entry of <see cref="DefaultModels"/>, or else the default of Claude
     /// Code; an empty name asks for the default of Claude Code outright.
     /// </summary>
@@ -28,6 +28,7 @@ public sealed class CidConfig
     public static IReadOnlyDictionary<string, string> DefaultModels { get; } = new Dictionary<string, string>
     {
         ["analysis"] = "opus",
+        ["mutation"] = "opus",
         ["report"] = "sonnet",
     };
 
@@ -48,6 +49,35 @@ public sealed class CidConfig
     /// messages follow the commit history either way.
     /// </summary>
     public string Language { get; set; } = "";
+
+    /// <summary>
+    /// Whether a run looks for faults its tests would not notice, and how: "off", "estimated" (an
+    /// agent reads the tests and says; nothing is run) or "measured" (each fault is put in place
+    /// and its tests are run, which needs <see cref="MutationTest"/>). What the tests miss goes to
+    /// the implementer with the findings of the review.
+    /// </summary>
+    public string Mutation { get; set; } = MutationMode.Off;
+
+    /// <summary>How many faults are tried at most in a run.</summary>
+    public int MutationLimit { get; set; } = 10;
+
+    /// <summary>
+    /// The command that runs one test, for "measured": a line for the shell, run in the root of the
+    /// repository, that ends with 0 where the test passes. <c>{test}</c> stands for what selects
+    /// the test, <c>{file}</c> for its file, <c>{module}</c> for the folder of the module it lies
+    /// in. Such as <c>./gradlew -p {module} test --tests {test}</c>.
+    /// </summary>
+    public string MutationTest { get; set; } = "";
+
+    /// <summary>
+    /// A command run before <see cref="MutationTest"/>, with the same placeholders. A fault with
+    /// which it fails does not build and counts for nothing; without it, such a fault looks like
+    /// one the tests noticed.
+    /// </summary>
+    public string MutationBuild { get; set; } = "";
+
+    /// <summary>How long one such command may take. A test that does not end with a fault in place has noticed it.</summary>
+    public int MutationTimeoutMinutes { get; set; } = 10;
 
     public string BranchPrefix { get; set; } = "cid/";
     public string Remote { get; set; } = "origin";

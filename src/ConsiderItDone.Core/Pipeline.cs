@@ -20,10 +20,13 @@ public sealed class Pipeline
     private readonly RunState _state;
     private readonly Prompts _prompts;
     private readonly Git _git;
+    private readonly ShellRunner _shell;
     private DateTimeOffset _lastSave;
 
-    public Pipeline(RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state)
+    /// <param name="shell">Runs the commands of the configuration; the shell of the system where none is given.</param>
+    public Pipeline(RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null)
     {
+        _shell = shell ?? Shell.RunAsync;
         _store = store;
         _config = config;
         _agent = agent;
@@ -44,6 +47,15 @@ public sealed class Pipeline
     public static async Task<RunState> CreateRunAsync(
         RunStore store, CidConfig config, string directory, string task, CancellationToken ct, StartPoint? from = null)
     {
+        // Said before anything is set up, and not as the end of a run that worked for an hour.
+        var mutation = config.Mutation.Trim().ToLowerInvariant();
+        if (!MutationMode.IsKnown(mutation))
+            throw new PipelineException($"\"mutation\" is \"{config.Mutation}\" in the configuration; it is \"off\", \"estimated\" or \"measured\".");
+        if (mutation == MutationMode.Measured && config.MutationTest.Trim().Length == 0)
+            throw new PipelineException(
+                "\"mutation\" is \"measured\", which runs the tests, and \"mutation_test\" does not say how. "
+                + "Set it to the command that runs one test, such as \"dotnet test {module} --filter {test}\", or set \"mutation\" to \"estimated\".");
+
         var here = new Git(directory);
         var root = Path.GetFullPath(await here.LineAsync(ct, "rev-parse", "--show-toplevel"));
         var git = new Git(root);
@@ -66,7 +78,10 @@ public sealed class Pipeline
             Status = RunStatus.Running,
             OwnerPid = Environment.ProcessId,
             CreatedAt = DateTimeOffset.Now,
-            Stages = Enum.GetValues<StageId>().Select(stage => new StageState { Id = stage }).ToList(),
+            Stages = Enum.GetValues<StageId>()
+                .Where(stage => stage != StageId.Mutation || mutation != MutationMode.Off)
+                .Select(stage => new StageState { Id = stage })
+                .ToList(),
         };
 
         Directory.CreateDirectory(store.WorktreesDir);
@@ -82,7 +97,8 @@ public sealed class Pipeline
         {
             var requirements = await AnalyseAsync(ct);
             var implementer = await ImplementAsync(requirements, ct);
-            await ReviewAsync(requirements, implementer, ct);
+            var unnoticed = await MutateAsync(requirements, ct);
+            await ReviewAsync(requirements, implementer, unnoticed, ct);
             var draft = await ReportAsync(requirements, ct);
             await PublishAsync(draft, ct);
             _state.Status = RunStatus.Done;
@@ -205,9 +221,115 @@ public sealed class Pipeline
         return session;
     }
 
+    // ---- Mutation ---------------------------------------------------------------------------
+
+    private static readonly HashSet<string> NotCode = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", ".md", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".lock",
+        ".json", ".yml", ".yaml", ".toml", ".xml", ".csv", ".gitignore", ".editorconfig",
+    };
+
+    /// <summary>
+    /// Looks for faults in the changed code that the tests would not notice. An agent proposes them;
+    /// whether the tests notice is its estimate or, where the configuration says how to run a test,
+    /// measured: the pipeline puts each fault in place and runs the tests named for it.
+    /// </summary>
+    /// <returns>What the tests did not notice, as findings for the implementer.</returns>
+    private async Task<List<Finding>> MutateAsync(string requirements, CancellationToken ct)
+    {
+        var mode = _config.Mutation.Trim().ToLowerInvariant();
+        if (mode == MutationMode.Off || _state.Stages.All(stage => stage.Id != StageId.Mutation)) return [];
+
+        Begin(StageId.Mutation);
+        var changed = (await _git.RunAsync(ct, "diff", "--name-only", _state.BaseCommit, "HEAD"))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (!changed.Any(file => !NotCode.Contains(Path.GetExtension(file))))
+        {
+            Journal(StageId.Mutation, JournalKind.Note, "No mutation testing: the run changed no code.");
+            End(StageId.Mutation, StageStatus.Skipped, "no code changed");
+            return [];
+        }
+
+        var measured = mode == MutationMode.Measured;
+        var limit = Math.Max(1, _config.MutationLimit);
+        _store.Write(_state.Id, "mutation.diff", await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
+        var prompt = _prompts.Fill(
+            "mutation",
+            ("requirements", requirements),
+            ("diff_path", _store.FilePath(_state.Id, "mutation.diff")),
+            ("limit", limit),
+            ("selector", measured
+                ? $"The tests are run with this command, in which {{test}} is replaced by the selector, {{file}} by the file and {{module}} by the folder of its module: `{_config.MutationTest.Trim()}`. Give the selector so that the command runs the tests of that class or file and no others."
+                : "The selector is the name by which the test runner of this repository runs that test alone, such as the full name of its class."),
+            ("judgement", measured
+                ? "your estimate of whether one of these tests fails with the fault in place, and in `reason` the test that would, or what no test looks at. The pipeline runs the tests after you and goes by what they say."
+                : "whether one of these tests fails with the fault in place. Nothing is run after you, so your word is the result: read each test you name down to what it asserts before you say `caught`. In `reason` name the test and what in it fails, or say what no test looks at. Where you are not sure, it is not caught."));
+
+        var request = ReadOnly("mutation", "mutation", prompt, MutationSchema.Proposal, Guid.NewGuid().ToString()) with
+        {
+            ExtraDirectories = [_store.RunDir(_state.Id)],
+        };
+        var mutants = (await CallAsync<MutationProposal>(StageId.Mutation, request, ct)).Mutants.Take(limit).ToList();
+        for (var i = 0; i < mutants.Count; i++) mutants[i].Id = $"M{i + 1}";
+        if (mutants.Count == 0)
+        {
+            Journal(StageId.Mutation, JournalKind.Note, "Mutation testing: the agent proposed no fault worth trying.");
+            End(StageId.Mutation, StageStatus.Done, "nothing to try");
+            return [];
+        }
+
+        if (measured)
+        {
+            var logs = Path.GetDirectoryName(_store.FilePath(_state.Id, Path.Combine("logs", "mutation.jsonl")))!;
+            Directory.CreateDirectory(logs);
+            var runner = new MutationRunner(
+                _state.WorktreePath,
+                _config,
+                _shell,
+                line => Activity(StageId.Mutation, line),
+                (id, text) => File.AppendAllText(Path.Combine(logs, $"mutation-{id}.log"), text));
+            await runner.RunAsync(mutants, ct);
+        }
+        else
+        {
+            foreach (var mutant in mutants)
+            {
+                mutant.Outcome = mutant.Caught ? MutantOutcome.Killed : MutantOutcome.Survived;
+                mutant.OutcomeNote = mutant.Reason.Trim();
+            }
+        }
+
+        _store.Write(_state.Id, "mutation.json", JsonSerializer.Serialize(mutants, Json.Indented));
+        var survived = mutants.Where(mutant => mutant.Survived).ToList();
+        var invalid = mutants.Count(mutant => mutant.Outcome == MutantOutcome.Invalid);
+        var killed = mutants.Count - survived.Count - invalid;
+        var basis = measured ? "measured: the tests were run with each in place" : "estimated by an agent that read the tests; nothing was run";
+        Journal(
+            StageId.Mutation,
+            JournalKind.Note,
+            $"Mutation testing ({basis}): {Count(mutants.Count, "fault")} tried, {killed} noticed by the tests, {survived.Count} not noticed"
+            + (invalid > 0 ? $", {invalid} told nothing" : "") + ".");
+        foreach (var mutant in mutants.Where(mutant => mutant.Outcome == MutantOutcome.Invalid))
+            Journal(StageId.Mutation, JournalKind.Note, $"Told nothing: {Texts.Mutant(mutant)} {mutant.OutcomeNote}", mutant.Id);
+
+        var findings = survived.Select(mutant => Texts.Unnoticed(mutant, measured)).ToList();
+        foreach (var finding in findings)
+            Journal(StageId.Mutation, JournalKind.Finding, Texts.Finding(finding), finding.Id);
+
+        var tried = mutants.Count - invalid;
+        End(
+            StageId.Mutation,
+            StageStatus.Done,
+            survived.Count == 0
+                ? $"{killed} of {tried} noticed" + (measured ? "" : ", estimated")
+                : $"{survived.Count} of {tried} not noticed" + (measured ? "" : ", estimated"));
+        return findings;
+    }
+
     // ---- Review -----------------------------------------------------------------------------
 
-    private async Task ReviewAsync(string requirements, string implementer, CancellationToken ct)
+    /// <param name="unnoticed">What mutation testing found the tests to miss. It goes to the implementer with the first findings that do.</param>
+    private async Task ReviewAsync(string requirements, string implementer, List<Finding> unnoticed, CancellationToken ct)
     {
         var history = new StringBuilder();
         var maxRounds = Math.Max(1, _config.MaxReviewRounds);
@@ -221,6 +343,16 @@ public sealed class Pipeline
             var previous = round == 1
                 ? ""
                 : _prompts.Fill("review-previous", ("round", round), ("history", history.ToString().TrimEnd()));
+
+            // The reviewer judges the tests too, so it reads what they were found to miss. It is not its
+            // finding to make again: these go to the implementer either way.
+            if (unnoticed.Count > 0)
+            {
+                previous = (previous + "\n\n## Faults the tests do not notice\n\n"
+                    + "Mutation testing came before you. These faults in the changed code would pass the tests. They go to "
+                    + "the implementer after your review, so do not report them again; weigh what they say about the tests.\n\n"
+                    + Texts.Findings(unnoticed)).Trim();
+            }
             var prompt = _prompts.Fill(
                 "review",
                 ("requirements", requirements),
@@ -248,20 +380,26 @@ public sealed class Pipeline
                     JournalKind.Note,
                     $"Review passed in round {round} with no blocking findings. {review.Summary.Trim()}".TrimEnd());
                 var minor = review.Findings.Count;
-                if (minor == 0 || !_config.FixMinorFindings)
+                List<Finding> handed = [.. _config.FixMinorFindings ? review.Findings : [], .. unnoticed];
+                var said = minor == 0 ? "no findings" : Count(minor, "minor finding");
+                if (handed.Count == 0)
                 {
-                    End(StageId.Review, StageStatus.Done, minor == 0 ? "no findings" : Count(minor, "minor finding"));
+                    End(StageId.Review, StageStatus.Done, said);
                     return;
                 }
 
                 // Nothing blocks, but what was found has a remedy: better fixed now than handed on.
                 // Once, and without another review, which a few small fixes are not worth.
-                End(StageId.Review, StageStatus.Done, $"{Count(minor, "minor finding")}, to the implementer");
-                await FixAsync(round, review, implementer, history, afterLastReview: true, ct);
+                End(StageId.Review, StageStatus.Done, $"{said}, to the implementer");
+                var withFaults = unnoticed.Count > 0;
+                unnoticed = [];
+                await FixAsync(round, handed, implementer, history, afterLastReview: true, ct);
                 Journal(
                     StageId.Review,
                     JournalKind.Note,
-                    "The minor findings went to the implementer after the review had passed. What it changed for them was not reviewed again.");
+                    withFaults
+                        ? "The minor findings and the faults the tests did not notice went to the implementer after the review had passed. What it changed for them was not reviewed again."
+                        : "The minor findings went to the implementer after the review had passed. What it changed for them was not reviewed again.");
                 return;
             }
 
@@ -279,6 +417,14 @@ public sealed class Pipeline
                         StageId.Review,
                         JournalKind.Human,
                         $"Accepted the change with blocking findings open: {string.Join(", ", blocking.Select(f => f.Id))}.");
+                    if (unnoticed.Count > 0)
+                    {
+                        Journal(
+                            StageId.Review,
+                            JournalKind.Open,
+                            $"The faults the tests did not notice were not handed to the implementer: {string.Join(", ", unnoticed.Select(f => f.Id))}.");
+                    }
+
                     End(StageId.Review, StageStatus.Done, $"{Count(blocking.Count, "finding")} left open");
                     return;
                 }
@@ -288,12 +434,14 @@ public sealed class Pipeline
             }
 
             End(StageId.Review, StageStatus.Pending, $"{Count(blocking.Count, "blocking finding")}, back to the implementer");
-            await FixAsync(round, review, implementer, history, afterLastReview: false, ct);
+            List<Finding> all = [.. review.Findings, .. unnoticed];
+            unnoticed = [];
+            await FixAsync(round, all, implementer, history, afterLastReview: false, ct);
         }
     }
 
     /// <summary>Hands the findings of a round to the implementer, in its own session, and commits what it did about them.</summary>
-    private async Task FixAsync(int round, ReviewResult review, string implementer, StringBuilder history, bool afterLastReview, CancellationToken ct)
+    private async Task FixAsync(int round, IReadOnlyList<Finding> findings, string implementer, StringBuilder history, bool afterLastReview, CancellationToken ct)
     {
         {
             Begin(StageId.Implementation, afterLastReview ? "fixing minor findings" : $"fixing findings of review round {round}");
@@ -304,14 +452,14 @@ public sealed class Pipeline
                 StageId.Implementation,
                 Writing(
                     "fix",
-                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(review.Findings)), ("after", after)),
+                    _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings)), ("after", after)),
                     Schemas.Fix,
                     implementer,
                     resume: true),
                 ct);
 
             history.AppendLine($"Round {round}:");
-            foreach (var finding in review.Findings)
+            foreach (var finding in findings)
             {
                 var response = fix.Responses.FirstOrDefault(r => r.FindingId == finding.Id);
                 history.AppendLine(Texts.Findings([finding]));

@@ -284,6 +284,7 @@ public sealed partial class RunViewModel : Observable
     private bool _journalOpen;
     private bool _journalTouched;
     private int _findings;
+    private int _unnoticed;
     private double _weightStamp;
     private IReadOnlyList<JournalGroup> _journal = [];
     private int _journalCount;
@@ -318,7 +319,8 @@ public sealed partial class RunViewModel : Observable
         Title = firstLine.TrimStart('#', ' ');
         Repository = Path.GetFileName(state.RepoPath.TrimEnd('\\', '/'));
         Where = $"{Repository} · {state.Branch}";
-        Stages = Enum.GetValues<StageId>().Select(id => new StageRow(id)).ToList();
+        // The stages of this run, which are not those of every run: one without mutation testing has no such stage.
+        Stages = state.Stages.Select(stage => new StageRow(stage.Id)).ToList();
         Select = new Command(() => select(this));
 
         // Aborting throws work away, so it is asked for and then confirmed.
@@ -502,8 +504,12 @@ public sealed partial class RunViewModel : Observable
     {
         RunKind.Running or RunKind.Waiting => "so far",
         RunKind.Failed or RunKind.Interrupted => "last entries",
-        _ when _findings > 0 => $"{JournalCount}  ·  {_findings} review finding{(_findings == 1 ? "" : "s")}",
-        _ => JournalCount,
+        _ => string.Join("  ·  ", new[]
+        {
+            JournalCount,
+            _findings > 0 ? $"{_findings} review finding{(_findings == 1 ? "" : "s")}" : null,
+            _unnoticed > 0 ? $"{_unnoticed} fault{(_unnoticed == 1 ? "" : "s")} the tests missed" : null,
+        }.OfType<string>()),
     };
 
     /// <summary>The journal, by stage.</summary>
@@ -691,7 +697,9 @@ public sealed partial class RunViewModel : Observable
         {
             var rows = _store.ReadJournal(Id).Select(entry => (entry.Stage, Row: new JournalRow(entry))).ToList();
             _journalCount = rows.Count;
-            _findings = rows.Count(row => row.Row.Entry == JournalKind.Finding);
+            // A finding of the mutation stage is no finding of the reviewer: a fault the tests would not notice.
+            _findings = rows.Count(row => row.Row.Entry == JournalKind.Finding && row.Stage != StageId.Mutation);
+            _unnoticed = rows.Count(row => row.Row.Entry == JournalKind.Finding && row.Stage == StageId.Mutation);
             Changed = new NoteList(
                 "Changed from the plan", "check these in the review", true,
                 rows.Where(row => row.Row.Entry == JournalKind.Deviation).Select(row => row.Row.Text));

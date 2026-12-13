@@ -56,11 +56,14 @@ translate them, as you would say them to a colleague.
   the implementer says can be tried, and from the requirements. Keep to what this change
   touches: a step is here because the change could have broken or made what it tries.
   End the section with one line that says what was checked automatically (build, tests) and
-  with what result, and what was not run. If nothing can be tried by hand, as with a change
+  with what result, and what was not run. Where the journal has an entry on mutation testing,
+  that line also says how many faults were tried and how many the tests noticed, and whether
+  that was measured or estimated: an estimate is no result of a test run, so call it one.
+  If nothing can be tried by hand, as with a change
   no user sees, say so in a sentence and say what stands in for it.
 - `## Known issues`: only if there are any: a finding of the reviewer that was not fixed or that the
-  implementer refused, a fix nobody reviewed, something that was meant to be done and is
-  not. One bullet each, with what it means for someone using the product. Leave the section
+  implementer refused, a fault the tests do not notice that was refused or never handed on,
+  a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product. Leave the section
   out when there is nothing; most runs have nothing.
 
 Rules:

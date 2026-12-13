@@ -1,0 +1,5 @@
+{
+  "mutation": "measured",
+  "mutation_build": "dotnet build {module} -v q -nologo",
+  "mutation_test": "dotnet test {module} --no-build --nologo --filter FullyQualifiedName~{test} -- RunConfiguration.TreatNoTestsAsError=true"
+}
