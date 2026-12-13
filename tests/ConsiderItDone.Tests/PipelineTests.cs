@@ -320,21 +320,26 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Where_the_user_is_to_be_asked_nothing_is_allowed_ahead_and_a_refusal_is_kept()
+    public async Task What_Claude_Code_would_ask_at_a_terminal_is_asked_of_the_user_and_a_refusal_is_kept()
     {
-        var config = new CidConfig { AskPermission = true };
-        var agent = new FakeAgent();
+        var config = new CidConfig();
+        var agent = new FakeAgent { Asks = true };
         var user = new ScriptedUser { Permit = _ => new PermissionAnswer(false, "Not on this machine.") };
         var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
 
         await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
 
-        // Every agent has someone to ask, and the implementer may neither edit nor run a command unasked.
-        Assert.All(agent.Calls, call => Assert.NotNull(call.Permission));
+        // Every agent has someone to ask. Nothing is allowed ahead and no mode is set: that is for
+        // the settings of Claude Code. What publishing needs stays refused.
+        Assert.All(agent.Calls, call =>
+        {
+            Assert.NotNull(call.Permission);
+            Assert.Null(call.PermissionMode);
+            Assert.Empty(call.AllowedTools);
+        });
         var implementer = agent.Calls.First(call => call.Name == "implementation");
-        Assert.Equal("manual", implementer.PermissionMode);
-        Assert.Empty(implementer.AllowedTools);
         Assert.NotEmpty(implementer.DeniedTools);
+        Assert.All(agent.Calls.Where(call => call.DeniedTools.Length == 0), call => Assert.DoesNotContain("Edit", call.Tools!));
 
         var asked = Assert.Single(user.Permissions);
         Assert.Equal(
@@ -352,18 +357,18 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_that_setting_nobody_is_asked_and_the_implementer_works_with_what_it_is_allowed()
+    public async Task What_the_configuration_lets_the_implementer_do_unasked_is_passed_on_to_it_alone()
     {
+        // Only the calls that write are refused what publishing needs: by that they are told apart here.
+        var config = new CidConfig { ImplementerAllowedTools = ["Bash(dotnet *)"] };
         var agent = new FakeAgent();
         var user = new ScriptedUser();
-        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
 
-        await new Pipeline(_store, new CidConfig(), agent, user, state).RunAsync(_ct);
+        await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
 
-        Assert.All(agent.Calls, call => Assert.Null(call.Permission));
-        var implementer = agent.Calls.First(call => call.Name == "implementation");
-        Assert.Equal("acceptEdits", implementer.PermissionMode);
-        Assert.Equal(["Bash", "PowerShell"], implementer.AllowedTools);
+        Assert.All(agent.Calls, call =>
+            Assert.Equal(call.DeniedTools.Length > 0 ? ["Bash(dotnet *)"] : [], call.AllowedTools));
         Assert.Empty(user.Permissions);
     }
 
@@ -977,6 +982,9 @@ public sealed class PipelineTests : IDisposable
         /// <summary>The implementer returns its result inside the object it was asked for, as a real one does.</summary>
         public bool Wraps { get; init; }
 
+        /// <summary>Whether the implementer meets something the settings of Claude Code leave to the user.</summary>
+        public bool Asks { get; init; }
+
         /// <summary>The implementer also writes a file of code, with a test project beside it.</summary>
         public bool WritesCode { get; init; }
 
@@ -1000,7 +1008,7 @@ public sealed class PipelineTests : IDisposable
             onActivity($"working on {request.Name}");
 
             // Where it has someone to ask, the implementer asks before it runs the tests.
-            if (request is { Name: "implementation", Permission: { } ask })
+            if (Asks && request is { Name: "implementation", Permission: { } ask })
                 Answers.Add(ask(new ToolCall("Bash", "Run the tests", "dotnet test"), ct).GetAwaiter().GetResult());
             if (request.Name == FailOn) return Task.FromResult(new AgentResult(false, null, "", 0, "boom"));
 

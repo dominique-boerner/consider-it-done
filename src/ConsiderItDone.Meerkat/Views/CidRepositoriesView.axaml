@@ -5,7 +5,83 @@
       What the options cannot say, shown above them in the settings: the repositories runs may work
       in. A folder is chosen with a dialog; nobody likes to type a path.
     -->
+    <UserControl.Resources>
+        <!-- The looks of the Machines page of Meerkat, which are its own and not among what plugins are handed: rebuilt here. -->
+        <!-- Something to do with a row, said in a word: no frame, and no line below it. -->
+        <ControlTheme x:Key="QuietLink" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
+            <Setter Property="Template">
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent" Padding="0,2">
+                        <ContentPresenter Name="PART_ContentPresenter"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover">
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
+            </Style>
+            <Style Selector="^.accent">
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+            <Style Selector="^.danger">
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+        </ControlTheme>
+
+        <ControlTheme x:Key="ChoiceRadio" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
+            <Setter Property="Margin" Value="0,0,16,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate TargetType="RadioButton">
+                    <StackPanel Orientation="Horizontal" Background="Transparent">
+                        <Panel Width="14" Height="14" VerticalAlignment="Center">
+                            <Ellipse Name="Ring" Stroke="{DynamicResource Overlay.TextMuted}" StrokeThickness="1" Fill="Transparent" />
+                            <Ellipse Name="Dot" Width="6" Height="6" Fill="{DynamicResource Overlay.Accent}" IsVisible="False" />
+                        </Panel>
+                        <ContentPresenter Name="PART_ContentPresenter"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          Margin="7,0,0,0"
+                                          VerticalAlignment="Center" />
+                    </StackPanel>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:checked /template/ Ellipse#Ring">
+                <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
+            </Style>
+            <Style Selector="^:checked /template/ Ellipse#Dot">
+                <Setter Property="IsVisible" Value="True" />
+            </Style>
+        </ControlTheme>
+    </UserControl.Resources>
+
     <UserControl.Styles>
+        <!-- What a field is, at its left: the fields of the form line up below each other. -->
+        <Style Selector="TextBlock.field">
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
+            <Setter Property="Width" Value="110" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="DockPanel.field">
+            <Setter Property="Margin" Value="0,8,0,0" />
+        </Style>
+        <!-- What is said about a field stands below the field, not below its name. -->
+        <Style Selector="TextBlock.below">
+            <Setter Property="Margin" Value="110,4,0,0" />
+        </Style>
+        <Style Selector="TextBox.mono">
+            <Setter Property="FontFamily" Value="{DynamicResource Overlay.MonoFont}" />
+        </Style>
+        <Style Selector="Button.danger">
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+        </Style>
         <!-- A card as the options below are in, so that the section reads as part of the same page. -->
         <Style Selector="Border.card">
             <Setter Property="Background" Value="{DynamicResource Overlay.SurfaceRaised}" />
@@ -18,116 +94,153 @@
 
     <StackPanel>
         <TextBlock Theme="{DynamicResource Overlay.ColumnHeader}" FontSize="10.5" Text="REPOSITORIES" Margin="0,4,0,6" HorizontalAlignment="Left" />
-        <Border Classes="card">
+        <!-- The repositories as the rows of a card, and below them the way to add another: as the machines are in the settings of Meerkat. -->
+        <Border Padding="16,0"
+                CornerRadius="8"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource Overlay.Border}"
+                Background="{DynamicResource Overlay.SurfaceRaised}">
             <StackPanel>
-                <TextBlock Theme="{DynamicResource Overlay.Hint}"
-                           TextWrapping="Wrap"
-                           Text="Where a run can be started, from the page of the widget and from the menu of a note." />
-                <ItemsControl x:Name="Entries" ItemsSource="{Binding Repositories}" Margin="0,8,0,0" IsVisible="{Binding HasRepositories}">
+                <ItemsControl x:Name="Entries" ItemsSource="{Binding Repositories}" Focusable="False" IsVisible="{Binding HasRepositories}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Margin="0,3">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="Remove" Margin="8,0,0,0" VerticalAlignment="Center" Command="{Binding Remove}" />
-                                    <Button DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center" Command="{Binding Toggle}">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="Runs here" />
-                                            <TextBlock FontSize="10" VerticalAlignment="Center" Text="{Binding Arrow}" />
-                                        </StackPanel>
-                                    </Button>
-                                    <TextBlock DockPanel.Dock="Left"
-                                               Text="{Binding Name}"
-                                               FontSize="13"
-                                               Foreground="{DynamicResource Overlay.Text}"
-                                               VerticalAlignment="Center" />
-                                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Path}"
-                                                   ToolTip.Tip="{Binding Path}"
-                                                   FontSize="12"
-                                                   FontFamily="{DynamicResource Overlay.MonoFont}"
-                                                   FontWeight="Normal"
-                                                   Foreground="{DynamicResource Overlay.TextMuted}"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Theme="{DynamicResource Overlay.Hint}"
-                                                   Text="{Binding Summary}"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   IsVisible="{Binding Summary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                    </StackPanel>
-                                </DockPanel>
-
-                                <!-- What holds for the runs in this repository. Kept in its .cid.json, which the terminal reads as well. -->
-                                <Border IsVisible="{Binding IsOpen}"
-                                        Margin="0,8,0,8"
-                                        Padding="12,10"
-                                        CornerRadius="6"
-                                        BorderThickness="1"
-                                        BorderBrush="{DynamicResource Overlay.Border}">
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="Language" FontSize="12.5" Foreground="{DynamicResource Overlay.Text}" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <ComboBox MinWidth="210" ItemsSource="{Binding LanguageChoices}" SelectedIndex="{Binding LanguageIndex}" />
-                                            <TextBox Width="170"
-                                                     Watermark="French, Dutch, …"
-                                                     Text="{Binding OtherLanguage}"
-                                                     IsVisible="{Binding IsOtherLanguage}" />
-                                        </StackPanel>
-                                        <TextBlock Theme="{DynamicResource Overlay.Hint}" TextWrapping="Wrap" Text="{Binding LanguageHint}" />
-
-                                        <TextBlock Text="Mutation testing" FontSize="12.5" Foreground="{DynamicResource Overlay.Text}" Margin="0,10,0,0" />
-                                        <ComboBox MinWidth="320" HorizontalAlignment="Left" ItemsSource="{Binding ModeChoices}" SelectedIndex="{Binding ModeIndex}" />
-                                        <TextBlock Theme="{DynamicResource Overlay.Hint}" TextWrapping="Wrap" Text="{Binding ModeHint}" />
-
-                                        <StackPanel Spacing="4" Margin="0,6,0,0" IsVisible="{Binding IsMeasured}">
+                            <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,0,0,1" Padding="0,10">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right"
+                                                Theme="{StaticResource QuietLink}"
+                                                Content="Edit"
+                                                VerticalAlignment="Center"
+                                                Command="{Binding Edit}"
+                                                IsVisible="{Binding !IsEdited}" />
+                                        <StackPanel Margin="0,0,10,0">
                                             <DockPanel>
-                                                <ItemsControl DockPanel.Dock="Right" ItemsSource="{Binding Presets}" VerticalAlignment="Center">
+                                                <TextBlock DockPanel.Dock="Left" Text="{Binding Name}" FontSize="13" Foreground="{DynamicResource Overlay.Text}" />
+                                                <TextBlock Theme="{DynamicResource Overlay.Hint}"
+                                                           Margin="12,0,0,0"
+                                                           VerticalAlignment="Center"
+                                                           Text="{Binding Summary}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding Path}"
+                                                       ToolTip.Tip="{Binding Path}"
+                                                       FontFamily="{DynamicResource Overlay.MonoFont}"
+                                                       FontSize="10.5"
+                                                       Margin="0,2,0,0"
+                                                       Foreground="{DynamicResource Overlay.TextMuted}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </DockPanel>
+
+                                    <!-- A repository is edited where it stands, so that it is plain which one the fields belong to. Saved to its .cid.json, which the terminal reads as well. -->
+                                    <StackPanel Margin="0,4,0,4" IsVisible="{Binding IsEdited}">
+                                        <DockPanel Classes="field">
+                                            <TextBlock DockPanel.Dock="Left" Classes="field" Text="Language" />
+                                            <TextBox Watermark="follows the repository" Text="{Binding Language}" />
+                                        </DockPanel>
+                                        <TextBlock Classes="below" Theme="{DynamicResource Overlay.Hint}" TextWrapping="Wrap" Text="{Binding LanguageHint}" />
+
+                                        <DockPanel Classes="field">
+                                            <TextBlock DockPanel.Dock="Left" Classes="field" Text="Mutation testing" />
+                                            <StackPanel Orientation="Horizontal">
+                                                <RadioButton Theme="{StaticResource ChoiceRadio}" Content="Off" IsChecked="{Binding IsOff}" />
+                                                <RadioButton Theme="{StaticResource ChoiceRadio}" Content="Estimated" IsChecked="{Binding IsEstimated}" />
+                                                <RadioButton Theme="{StaticResource ChoiceRadio}" Content="Measured" IsChecked="{Binding IsMeasured}" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock Classes="below" Theme="{DynamicResource Overlay.Hint}" TextWrapping="Wrap" Text="{Binding ModeHint}" />
+
+                                        <StackPanel IsVisible="{Binding IsMeasured}">
+                                            <DockPanel Classes="field">
+                                                <TextBlock DockPanel.Dock="Left" Classes="field" Text="Test" />
+                                                <TextBox Classes="mono" Watermark="the command that runs one test" Text="{Binding MutationTest}" />
+                                            </DockPanel>
+                                            <DockPanel Classes="field">
+                                                <TextBlock DockPanel.Dock="Left" Classes="field" Text="Build" />
+                                                <TextBox Classes="mono" Watermark="for a compiled language; may stay empty" Text="{Binding MutationBuild}" />
+                                            </DockPanel>
+                                            <TextBlock Classes="below"
+                                                       Theme="{DynamicResource Overlay.Hint}"
+                                                       TextWrapping="Wrap"
+                                                       Text="In a command, {test} is what selects the test, {file} its file and {module} the folder of its module." />
+                                            <DockPanel Classes="field">
+                                                <TextBlock DockPanel.Dock="Left" Classes="field" Text="Fill in for" />
+                                                <ItemsControl ItemsSource="{Binding Presets}" Focusable="False">
                                                     <ItemsControl.ItemsPanel>
                                                         <ItemsPanelTemplate>
-                                                            <StackPanel Orientation="Horizontal" Spacing="6" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="14" />
                                                         </ItemsPanelTemplate>
                                                     </ItemsControl.ItemsPanel>
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
-                                                            <Button Content="{Binding Name}" Command="{Binding Apply}" ToolTip.Tip="Fills in the commands for this kind of repository." />
+                                                            <Button Theme="{StaticResource QuietLink}"
+                                                                    Content="{Binding Name}"
+                                                                    Command="{Binding Apply}"
+                                                                    ToolTip.Tip="Fills in the two commands for this kind of repository." />
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                                <TextBlock Theme="{DynamicResource Overlay.Hint}" VerticalAlignment="Center" Text="Runs one test. {test} is what selects it, {file} its file, {module} the folder of its module." TextWrapping="Wrap" />
                                             </DockPanel>
-                                            <DockPanel>
-                                                <TextBlock DockPanel.Dock="Left" Width="42" Theme="{DynamicResource Overlay.Hint}" VerticalAlignment="Center" Text="Test" />
-                                                <TextBox FontFamily="{DynamicResource Overlay.MonoFont}" FontSize="12" Watermark="The command that runs one test" Text="{Binding MutationTest}" />
-                                            </DockPanel>
-                                            <DockPanel>
-                                                <TextBlock DockPanel.Dock="Left" Width="42" Theme="{DynamicResource Overlay.Hint}" VerticalAlignment="Center" Text="Build" />
-                                                <TextBox FontFamily="{DynamicResource Overlay.MonoFont}" FontSize="12" Watermark="For a compiled language; may stay empty" Text="{Binding MutationBuild}" />
-                                            </DockPanel>
-                                            <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Overlay.Warning}" Text="{Binding Warning}" IsVisible="{Binding HasWarning}" />
                                         </StackPanel>
 
-                                        <TextBlock Text="Permissions" FontSize="12.5" Foreground="{DynamicResource Overlay.Text}" Margin="0,10,0,0" />
-                                        <CheckBox Content="Ask me before an agent changes a file or runs a command" IsChecked="{Binding AskPermission}" />
-                                        <TextBlock Theme="{DynamicResource Overlay.Hint}"
+                                        <TextBlock Text="{Binding Status}"
                                                    TextWrapping="Wrap"
-                                                   Text="As Claude Code asks at a terminal, for where nothing may be allowed in advance. Every edit and every command waits on the page of the run until you allow or deny it. There is no answer for all that follow." />
-
-                                        <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Overlay.Danger}" Text="{Binding Error}" IsVisible="{Binding HasError}" />
-                                        <TextBlock Theme="{DynamicResource Overlay.Hint}"
-                                                   Margin="0,6,0,0"
-                                                   FontFamily="{DynamicResource Overlay.MonoFont}"
                                                    FontSize="11"
+                                                   Margin="0,10,0,0"
+                                                   Foreground="{DynamicResource Overlay.Danger}"
+                                                   IsVisible="{Binding HasStatus}" />
+
+                                        <DockPanel Margin="0,14,0,0" IsVisible="{Binding !IsRemoving}">
+                                            <Button DockPanel.Dock="Right"
+                                                    Theme="{StaticResource QuietLink}"
+                                                    Classes="danger"
+                                                    VerticalAlignment="Center"
+                                                    Content="Remove …"
+                                                    Command="{Binding AskRemove}"
+                                                    ToolTip.Tip="Takes the repository off this list. Its folder and its .cid.json stay as they are." />
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Theme="{DynamicResource Overlay.PrimaryButton}" Content="Save" Command="{Binding Save}" />
+                                                <Button Content="Cancel" Margin="8,0,0,0" Command="{Binding Cancel}" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,14,0,0" IsVisible="{Binding IsRemoving}">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Classes="danger" Content="Remove" Command="{Binding Remove}" />
+                                                <Button Content="Keep" Margin="8,0,0,0" Command="{Binding Keep}" />
+                                            </StackPanel>
+                                            <TextBlock VerticalAlignment="Center"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,12,0"
+                                                       Foreground="{DynamicResource Overlay.Text}"
+                                                       Text="Take this repository off the list? Its folder and its .cid.json stay as they are." />
+                                        </DockPanel>
+
+                                        <TextBlock Margin="0,10,0,0"
+                                                   FontFamily="{DynamicResource Overlay.MonoFont}"
+                                                   FontSize="10.5"
+                                                   Foreground="{DynamicResource Overlay.TextMuted}"
                                                    TextTrimming="CharacterEllipsis"
                                                    Text="{Binding ConfigPath}"
                                                    ToolTip.Tip="{Binding ConfigPath}" />
                                     </StackPanel>
-                                </Border>
-                            </StackPanel>
+                                </StackPanel>
+                            </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-                <Button x:Name="AddButton" Content="+ Add repository …" Margin="0,10,0,2" HorizontalAlignment="Left" Click="OnAddClick" />
+                <TextBlock Theme="{DynamicResource Overlay.Hint}" Text="No repositories yet." Margin="0,12,0,0" IsVisible="{Binding !HasRepositories}" />
+                <DockPanel Margin="0,11">
+                    <Button x:Name="AddButton"
+                            Theme="{StaticResource QuietLink}"
+                            Classes="accent"
+                            HorizontalAlignment="Left"
+                            Content="+ Add repository …"
+                            ToolTip.Tip="A run can be started in these repositories, from the page of the widget and from the menu of a note."
+                            Click="OnAddClick" />
+                </DockPanel>
                 <TextBlock x:Name="Error"
                            Text="{Binding Error}"
-                           Margin="0,6,0,0"
+                           Margin="0,0,0,11"
                            FontSize="12"
                            TextWrapping="Wrap"
                            Foreground="{DynamicResource Overlay.Danger}"

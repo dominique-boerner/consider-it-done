@@ -91,13 +91,6 @@ public sealed class CidConfig
     public bool AgentConnectors { get; set; }
 
     /// <summary>
-    /// Whether the user is asked before an agent changes a file or runs a command, as Claude Code
-    /// asks at a terminal. Off, the implementer edits and runs what it is allowed to and is refused
-    /// the rest. For where nothing may be allowed in advance.
-    /// </summary>
-    public bool AskPermission { get; set; }
-
-    /// <summary>
     /// The built-in tools the implementer has at all. Claude Code describes every tool it offers
     /// in every step, and its full set costs about twice the context of this one. An empty list
     /// leaves Claude Code's full set, with subagents, the web and the rest.
@@ -107,10 +100,11 @@ public sealed class CidConfig
         : ["Read", "Grep", "Glob", "Edit", "Write", "Bash"];
 
     /// <summary>
-    /// What the implementer may do without anyone to ask, on top of editing files. The default
-    /// lets it run any command, which it needs to build and test.
+    /// What the implementer may do without asking, on top of what the settings of Claude Code
+    /// allow. Empty by default: what runs unasked is for those settings to say, the user's, the
+    /// repository's and the organization's, and what they leave open is asked of the user.
     /// </summary>
-    public List<string> ImplementerAllowedTools { get; set; } = ["Bash", "PowerShell"];
+    public List<string> ImplementerAllowedTools { get; set; } = [];
 
     /// <summary>What the implementer may never do. Publishing stays with the user.</summary>
     public List<string> ImplementerDeniedTools { get; set; } =

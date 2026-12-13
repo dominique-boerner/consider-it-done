@@ -479,8 +479,8 @@ public sealed class WidgetTests : IDisposable
     [Fact]
     public Task An_agent_that_asks_first_is_answered_on_the_page_one_step_at_a_time() => Headless.Run(async () =>
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
-        File.WriteAllText(_store.ConfigPath, """{ "ask_permission": true }""");
+        // Nothing is set for this: the agent meets what the settings of Claude Code leave to the user.
+        _agent.Asks = true;
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
         var widget = Widget();
         await widget.StartAsync(default);
@@ -525,84 +525,119 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
-    public Task What_holds_for_the_runs_in_a_repository_is_set_on_its_row_and_kept_in_its_own_file() => Headless.Run(() =>
+    public Task A_repository_is_edited_where_it_stands_and_saved_to_its_own_file_when_the_user_says_so() => Headless.Run(() =>
     {
-        var stored = new CidSettings { Repositories = [Path.GetFullPath(_repo)] };
+        var other = Path.Combine(_root, "other");
+        Directory.CreateDirectory(Path.Combine(other, ".git"));
+        var stored = new CidSettings { Repositories = [Path.GetFullPath(_repo), other] };
         var file = Path.Combine(_repo, ".cid.json");
         File.WriteAllText(file, """{ "max_review_rounds": 2 }""");
         File.WriteAllText(Path.Combine(_repo, "app.csproj"), "<Project />");
         var section = new CidSettingsPage(() => stored, settings => stored = settings, _store).CreateSection();
         var window = Headless.Show(section, height: 900);
-        var repository = ((RepositoriesViewModel)section.DataContext!).Repositories[0];
+        var repositories = ((RepositoriesViewModel)section.DataContext!).Repositories;
+        var repository = repositories[0];
 
-        // Folded, a repository without settings says nothing about them.
+        // A row says the repository and offers to edit it. No form is in sight, and nothing about asking first:
+        // that is for the settings of Claude Code.
         Assert.Equal("", repository.Summary);
         Assert.DoesNotContain("Mutation testing", window.Texts());
-        repository.Toggle.Execute(null);
+        Assert.DoesNotContain("Permissions", window.Texts());
+        repository.Edit.Execute(null);
         Headless.Settle();
-        Assert.Contains("Everything is written in the language of the commits of this repository", window.Texts());
+        Assert.Contains("Empty, everything is written in the language of the commits of this repository", window.Texts());
 
-        // A language is written at once, beside what the file held.
-        repository.LanguageIndex = 1;
-        Assert.Equal("German", CidConfig.Load(_store, _repo).Language);
-        Assert.Equal(2, CidConfig.Load(_store, _repo).MaxReviewRounds);
-        Assert.Equal("writes German", repository.Summary);
-
-        // One that is not in the list is typed.
-        repository.LanguageIndex = 3;
-        repository.OtherLanguage = "Dutch";
-        Assert.Equal("Dutch", CidConfig.Load(_store, _repo).Language);
+        // The language is typed. Nothing is written before it is saved.
+        repository.Language = "German";
+        Assert.Equal("", CidConfig.Load(_store, _repo).Language);
 
         // Measured needs a command; what the repository is shows which.
-        repository.ModeIndex = 2;
+        repository.IsMeasured = true;
         Headless.Settle();
-        var config = CidConfig.Load(_store, _repo);
-        Assert.Equal(MutationMode.Measured, config.Mutation);
-        Assert.StartsWith("dotnet test {module}", config.MutationTest);
-        Assert.StartsWith("dotnet build {module}", config.MutationBuild);
-        Assert.False(repository.HasWarning);
-        Assert.Equal("writes Dutch  ·  mutation testing measured", repository.Summary);
+        Assert.StartsWith("dotnet test {module}", repository.MutationTest);
+        Assert.StartsWith("dotnet build {module}", repository.MutationBuild);
+        Assert.False(repository.IsOff);
         Headless.Picture(window, "settings-repository");
 
-        // Without one, the row says what a run would say, before a run is started.
-        repository.MutationTest = "";
+        // Without one it is not saved, and the form says why, before a run would say it.
+        repository.MutationTest = " ";
+        repository.Save.Execute(null);
         Headless.Settle();
+        Assert.True(repository.IsEdited);
         Assert.Contains("Say how one test is run.", window.Texts());
-        repository.Presets.Single(preset => preset.Name == "Node").Apply.Execute(null);
-        Assert.Equal("node --test {file}", CidConfig.Load(_store, _repo).MutationTest);
-        Assert.Equal("", CidConfig.Load(_store, _repo).MutationBuild);
+        Assert.Equal(["max_review_rounds"], RepositoryConfig.Read(_repo).Select(entry => entry.Key));
 
-        // Whether the agents ask first is a setting of the repository as well.
-        repository.AskPermission = true;
-        Assert.True(CidConfig.Load(_store, _repo).AskPermission);
-        Assert.EndsWith("asks before each edit and command", repository.Summary);
-        repository.AskPermission = false;
+        repository.Presets.Single(preset => preset.Name == "Node").Apply.Execute(null);
+        repository.Save.Execute(null);
+        Headless.Settle();
+        Assert.False(repository.IsEdited);
+        var config = CidConfig.Load(_store, _repo);
+        Assert.Equal(("German", MutationMode.Measured, "node --test {file}", ""), (config.Language, config.Mutation, config.MutationTest, config.MutationBuild));
+        Assert.Equal(2, config.MaxReviewRounds);
+        Assert.Equal("writes German  ·  mutation testing measured", repository.Summary);
+        Assert.DoesNotContain("Mutation testing", window.Texts());
+
+        // Cancel leaves the file as it is, and the form opens on what is stored.
+        repository.Edit.Execute(null);
+        repository.Language = "Dutch";
+        repository.IsOff = true;
+        repository.Cancel.Execute(null);
+        Assert.Equal("German", CidConfig.Load(_store, _repo).Language);
+        repository.Edit.Execute(null);
+        Assert.Equal("German", repository.Language);
+        Assert.True(repository.IsMeasured);
+
+        // One form is open at a time.
+        repositories[1].Edit.Execute(null);
+        Assert.False(repository.IsEdited);
+        Assert.True(repositories[1].IsEdited);
+        repositories[1].Cancel.Execute(null);
 
         // Put back, a setting leaves the file: what remains is what was there before.
-        repository.ModeIndex = 0;
-        repository.LanguageIndex = 0;
+        repository.Edit.Execute(null);
+        repository.Language = "";
+        repository.IsOff = true;
         repository.MutationTest = "";
+        repository.Save.Execute(null);
         Assert.Equal("", repository.Summary);
         Assert.Equal(["max_review_rounds"], RepositoryConfig.Read(_repo).Select(entry => entry.Key));
 
-        // Where the user's own file sets a language, "follow the repository" has to be written out to win.
+        // Where the user's own file sets a language, an empty field has to be written out to win.
         Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
         File.WriteAllText(_store.ConfigPath, """{ "language": "German", "mutation": "estimated" }""");
-        repository.Reread();
-        Assert.Equal(1, repository.LanguageIndex);
-        Assert.Equal(1, repository.ModeIndex);
-        repository.LanguageIndex = 0;
-        repository.ModeIndex = 0;
+        repository.Edit.Execute(null);
+        Assert.Equal("German", repository.Language);
+        Assert.True(repository.IsEstimated);
+        repository.Language = "";
+        repository.IsOff = true;
+        repository.Save.Execute(null);
         Assert.Equal("", CidConfig.Load(_store, _repo).Language);
         Assert.Equal(MutationMode.Off, CidConfig.Load(_store, _repo).Mutation);
         File.Delete(_store.ConfigPath);
 
-        // A file that is no JSON is not written over.
+        // A file that is no JSON is not written over, and the form stays open on what is wrong.
         File.WriteAllText(file, "{ not json");
-        repository.LanguageIndex = 2;
+        repository.Edit.Execute(null);
+        repository.Language = "English";
+        repository.Save.Execute(null);
         Headless.Settle();
+        Assert.True(repository.IsEdited);
         Assert.Contains("is not valid JSON", window.Texts());
         Assert.Equal("{ not json", File.ReadAllText(file));
+        repository.Cancel.Execute(null);
+
+        // Taking a repository off the list is said twice, and leaves its file.
+        repository.Edit.Execute(null);
+        repository.AskRemove.Execute(null);
+        Headless.Settle();
+        Assert.Contains("Take this repository off the list?", window.Texts());
+        Assert.Equal(2, stored.Repositories.Count);
+        repository.Keep.Execute(null);
+        Assert.True(repository.IsEdited);
+        repository.AskRemove.Execute(null);
+        repository.Remove.Execute(null);
+        Assert.Equal([other], stored.Repositories);
+        Assert.True(File.Exists(file));
         return Task.CompletedTask;
     });
 

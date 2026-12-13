@@ -706,7 +706,6 @@ public sealed class Pipeline
         SessionId = session,
         Resume = resume,
         Tools = ReadOnlyTools,
-        AllowedTools = ReadOnlyTools,
         Permission = Asking(name),
         Model = _config.ModelFor(modelKey),
         LogPath = _store.FilePath(_state.Id, Path.Combine("logs", name + ".jsonl")),
@@ -737,18 +736,19 @@ public sealed class Pipeline
         ResultProperty = result,
         SessionId = session,
         Resume = resume,
-        // Where the user is asked, nothing is allowed ahead: each edit and each command is theirs to answer.
-        PermissionMode = _config.AskPermission ? "manual" : "acceptEdits",
+        // No permission mode is set here: which edits and commands run unasked is for the settings
+        // of Claude Code to say, and what they leave open is asked of the user.
         Tools = _config.ImplementerTools.Count > 0 ? [.. _config.ImplementerTools] : null,
-        AllowedTools = _config.AskPermission ? [] : [.. _config.ImplementerAllowedTools],
+        AllowedTools = [.. _config.ImplementerAllowedTools],
         Permission = Asking(name),
         DeniedTools = [.. _config.ImplementerDeniedTools],
         Model = _config.ModelFor("implementation"),
         LogPath = _store.FilePath(_state.Id, Path.Combine("logs", "implementation.jsonl")),
     };
 
-    private Func<ToolCall, CancellationToken, Task<PermissionAnswer>>? Asking(string agent) =>
-        _config.AskPermission ? (call, ct) => PermitAsync(agent, call, ct) : null;
+    /// <summary>Every agent has the user to ask, for what the settings of Claude Code do not let it do unasked.</summary>
+    private Func<ToolCall, CancellationToken, Task<PermissionAnswer>> Asking(string agent) =>
+        (call, ct) => PermitAsync(agent, call, ct);
 
     /// <summary>
     /// Asks the user whether the agent may do what it needs leave for. The stage waits meanwhile,

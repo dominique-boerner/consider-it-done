@@ -137,9 +137,8 @@ them can show a run. `CID_HOME` moves the folder.
   "remote": "origin",
   "agent_timeout_minutes": 60,
   "agent_connectors": false,
-  "ask_permission": false,
   "implementer_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
-  "implementer_allowed_tools": ["Bash", "PowerShell"],
+  "implementer_allowed_tools": [],
   "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"]
 }
 ```
@@ -159,13 +158,25 @@ with. They are left out unless you say so: no stage needs one, and a connector t
 the first request changes the tools an agent is told about, so that the session is written to the
 cache anew with every call instead of read from it.
 
-`ask_permission` has the agents ask before each change to a file and each command, as Claude
-Code does at a terminal. It is for where nothing may be allowed in advance. The implementer then
-runs without its list of allowed tools; each step waits until you allow or deny it, at the
-terminal or on the page in Meerkat, and a refusal is kept in the journal with what you said about
-it. There is no answer for all that follow. The time you take does not count against
-`agent_timeout_minutes`. What cid runs itself, such as the tests of mutation testing, is not
-asked for.
+### What an agent may do without asking
+
+That is for the settings of Claude Code to say, not for cid: yours, those of the repository and
+those of your organization, with the permission mode and the rules they hold. cid sets no mode
+and allows nothing on top. What Claude Code would ask at a terminal, it asks in a run: the step
+waits until you allow or deny it, at the terminal or on the page in Meerkat, and a refusal is
+kept in the journal with what you said about it. There is no answer for all that follow. The time
+you take does not count against `agent_timeout_minutes`.
+
+So a run goes through without you where your settings let Claude Code edit files and run
+commands, and asks for each of them where they do not. To have runs go through without changing
+those settings, name what the implementer may do unasked in `implementer_allowed_tools`, for
+example `["Edit", "Write", "Bash(dotnet *)", "Bash(git status)"]`. Rules of an organization
+still come first.
+
+cid only narrows: the analyst, the mutation tester, the reviewer and the reporter have tools for
+reading alone, and the implementer is refused what publishing needs
+(`implementer_denied_tools`). What cid runs itself, such as the tests of mutation testing, is
+not asked for.
 
 ### Mutation testing
 
@@ -224,9 +235,9 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 
 ## What to know
 
-- The implementer can run any command, because it has to build and test. It works in a
-  worktree, but that is a convention and not a sandbox. Narrow `implementer_allowed_tools`
-  if you want less, for example `["Bash(npm *)", "Bash(dotnet *)"]`.
+- The implementer has to build and test, so it runs commands: those your Claude Code settings
+  allow, and those you allow when it asks. It works in a worktree, but that is a convention and
+  not a sandbox.
 - What a run costs is mostly context that is read again with every step an agent takes. The
   implementer therefore gets a short list of tools (`implementer_tools`; an empty list gives
   it all of Claude Code's, at about twice the context per step), the analyst hands it the
@@ -265,12 +276,12 @@ release is the same for every system and is started with `dotnet`.
 - **The page** shows one run at a time. With none in view it asks for a task, typed or pasted.
   With one it shows the stages as a line, what the agent at work says and does, and when the run
   is done its result first: the pull request text, what to look at in the review, and the journal
-  folded by stage. Questions of the analyst, the plan, findings that stay, the pull request and,
-  with `ask_permission`, each step an agent asks for are answered there. Other runs that work or
+  folded by stage. Questions of the analyst, the plan, findings that stay, the pull request and
+  each step an agent needs your leave for are answered there. Other runs that work or
   wait are named above the one in view; earlier ones are folded below.
-- **The settings** name the repositories runs may work in. Each has what holds for the runs in
-  it: the language, mutation testing with the commands for it, and whether the agents ask first.
-  That is kept in the `.cid.json` of the repository, which `cid` at a terminal reads as well.
+- **The settings** name the repositories runs may work in. "Edit" opens what holds for the runs
+  in one: the language, and mutation testing with the commands for it. "Save" writes it to the
+  `.cid.json` of the repository, which `cid` at a terminal reads as well.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it.
 - **The menu of a note** gets an entry per repository: the note becomes the task.
