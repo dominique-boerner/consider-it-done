@@ -136,6 +136,8 @@ them can show a run. `CID_HOME` moves the folder.
   "branch_prefix": "cid/",
   "remote": "origin",
   "agent_timeout_minutes": 60,
+  "agent_connectors": false,
+  "ask_permission": false,
   "implementer_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
   "implementer_allowed_tools": ["Bash", "PowerShell"],
   "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"]
@@ -147,9 +149,23 @@ reviewer on the default of your Claude Code. Name a stage to change that; an emp
 (`"analysis": ""`) gives it the default of your Claude Code as well. The agents run with your Claude
 Code settings and the `CLAUDE.md` of the repository, so its conventions apply to them.
 
-`language` is what the agents write in for you: questions, the plan, the journal and the pull
-request text. Without it, that follows the settings of your Claude Code, and the pull request the
-commit history of the repository. Commit messages follow the commit history either way.
+`language` is what the agents write in for you: questions, the plan, the journal, and the pull
+request with its title. Without it, all of that is written in the language of the repository,
+which its newest commits show; neither the language of the task nor the one your Claude Code is
+set to decides. Commit messages follow the commit history either way.
+
+`agent_connectors` lets the agents have the connectors (MCP servers) your Claude Code is set up
+with. They are left out unless you say so: no stage needs one, and a connector that joins after
+the first request changes the tools an agent is told about, so that the session is written to the
+cache anew with every call instead of read from it.
+
+`ask_permission` has the agents ask before each change to a file and each command, as Claude
+Code does at a terminal. It is for where nothing may be allowed in advance. The implementer then
+runs without its list of allowed tools; each step waits until you allow or deny it, at the
+terminal or on the page in Meerkat, and a refusal is kept in the journal with what you said about
+it. There is no answer for all that follow. The time you take does not count against
+`agent_timeout_minutes`. What cid runs itself, such as the tests of mutation testing, is not
+asked for.
 
 ### Mutation testing
 
@@ -246,10 +262,15 @@ terminal to that copy: `~/.consider-it-done/bin` then holds only two starters, a
 `install.ps1` is not needed. The copy needs the .NET runtime 10 on the machine; the one of a
 release is the same for every system and is started with `dotnet`.
 
-- **The page** starts a run from a task you type or paste, lists the runs, and shows the one in
-  view: the pipeline with its stages, what the agent at work is doing, the journal and the pull
-  request text. Questions of the analyst, the plan, findings that stay and the pull request are
-  answered there.
+- **The page** shows one run at a time. With none in view it asks for a task, typed or pasted.
+  With one it shows the stages as a line, what the agent at work says and does, and when the run
+  is done its result first: the pull request text, what to look at in the review, and the journal
+  folded by stage. Questions of the analyst, the plan, findings that stay, the pull request and,
+  with `ask_permission`, each step an agent asks for are answered there. Other runs that work or
+  wait are named above the one in view; earlier ones are folded below.
+- **The settings** name the repositories runs may work in. Each has what holds for the runs in
+  it: the language, mutation testing with the commands for it, and whether the agents ask first.
+  That is kept in the `.cid.json` of the repository, which `cid` at a terminal reads as well.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it.
 - **The menu of a note** gets an entry per repository: the note becomes the task.

@@ -64,12 +64,266 @@ public sealed class CidSettingsPage(Func<CidSettings> read, Action<CidSettings> 
     public Control CreateSection() => new CidRepositoriesView { DataContext = new RepositoriesViewModel(read, save, store) };
 }
 
-/// <summary>A repository in the list of the settings.</summary>
-public sealed class RepositoryEntry(string path, Action<string> remove)
+/// <summary>One of the commands known for a kind of repository, to fill the two fields with.</summary>
+public sealed class PresetEntry(MutationPreset preset, Action<MutationPreset> apply)
 {
-    public string Name { get; } = new RepositoryChoice(path).Name;
-    public string Path { get; } = path;
-    public Command Remove { get; } = new(() => remove(path));
+    public string Name { get; } = preset.Name;
+    public Command Apply { get; } = new(() => apply(preset));
+}
+
+/// <summary>
+/// A repository in the list of the settings, with what holds for the runs in it: the language they
+/// write in and whether they try faults against the tests. Both are kept in the <c>.cid.json</c>
+/// of the repository, where cid at a terminal reads them too; every change is written at once.
+/// </summary>
+public sealed class RepositoryEntry : Observable
+{
+    private static readonly string[] Languages = ["", "German", "English"];
+    private static readonly string[] Modes = [MutationMode.Off, MutationMode.Estimated, MutationMode.Measured];
+
+    private readonly RunStore _store;
+    private bool _open;
+    private bool _other;
+    private string _error = "";
+    private CidConfig _config = new();
+
+    public RepositoryEntry(string path, Action<string> remove, RunStore store)
+    {
+        _store = store;
+        Path = path;
+        Name = new RepositoryChoice(path).Name;
+        Remove = new Command(() => remove(path));
+        Toggle = new Command(() => IsOpen = !IsOpen);
+        Presets = MutationPreset.All.Select(preset => new PresetEntry(preset, Apply)).ToList();
+        Load();
+        _other = Array.IndexOf(Languages, Language) < 0;
+    }
+
+    public string Name { get; }
+    public string Path { get; }
+    public Command Remove { get; }
+    public Command Toggle { get; }
+    public IReadOnlyList<PresetEntry> Presets { get; }
+
+    public bool IsOpen
+    {
+        get => _open;
+        set
+        {
+            if (Set(ref _open, value)) Raise(nameof(Arrow));
+        }
+    }
+
+    public string Arrow => IsOpen ? "▾" : "▸";
+
+    /// <summary>What differs from a run as it is without any setting, for the folded row.</summary>
+    public string Summary
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (Language.Length > 0) parts.Add($"writes {Language}");
+            if (Mode != MutationMode.Off) parts.Add($"mutation testing {Mode}");
+            if (AskPermission) parts.Add("asks before each edit and command");
+            return string.Join("  ·  ", parts);
+        }
+    }
+
+    public IReadOnlyList<string> LanguageChoices { get; } = ["Follow the repository", "German", "English", "Another language …"];
+
+    public IReadOnlyList<string> ModeChoices { get; } =
+        ["Off", "Estimated: an agent reads the tests", "Measured: the tests run against each fault"];
+
+    private string Language => _config.Language.Trim();
+    private string Mode => _config.Mutation.Trim().ToLowerInvariant() is var mode && Modes.Contains(mode) ? mode : MutationMode.Off;
+
+    public int LanguageIndex
+    {
+        get => _other ? 3 : Math.Max(0, Array.IndexOf(Languages, Language));
+        set
+        {
+            if (value < 0 || value == LanguageIndex) return;
+            _other = value == 3;
+            if (!_other) Write(("language", Kept(Languages[value], CidConfig.Load(_store, null).Language.Trim())));
+            Shown();
+        }
+    }
+
+    public bool IsOtherLanguage => _other;
+
+    /// <summary>A language that is not in the list, as the agents are to be told it: "French", "Dutch".</summary>
+    public string OtherLanguage
+    {
+        get => _other ? Language : "";
+        set
+        {
+            if (!_other || value.Trim() == Language) return;
+            Write(("language", Kept(value.Trim(), CidConfig.Load(_store, null).Language.Trim())));
+            Shown();
+        }
+    }
+
+    public string LanguageHint => Language.Length > 0
+        ? $"Questions, the plan, the journal and the pull request with its title are written in {Language}. Commit messages follow the repository."
+        : "Everything is written in the language of the commits of this repository, whatever language the task is in.";
+
+    public int ModeIndex
+    {
+        get => Array.IndexOf(Modes, Mode);
+        set
+        {
+            if (value < 0 || value == ModeIndex) return;
+            Write(("mutation", Kept(Modes[value], Global(config => config.Mutation).ToLowerInvariant())));
+
+            // Measured needs to know how a test is run. Where the repository shows what it is, that is filled in.
+            if (Modes[value] == MutationMode.Measured && MutationTest.Length == 0 && MutationPreset.For(Path) is { } preset) Apply(preset);
+            Shown();
+        }
+    }
+
+    public string ModeHint => Mode switch
+    {
+        MutationMode.Estimated =>
+            "After the implementation an agent proposes small faults in the changed code and says, from reading the tests, which of them no test would notice. Nothing is run; the result is an estimate and is called one.",
+        MutationMode.Measured =>
+            "After the implementation an agent proposes small faults in the changed code. Each is put in place, the tests named for it are run, and it is taken out again. What the tests miss goes to the implementer.",
+        _ => "Runs do not look for faults their tests would miss.",
+    };
+
+    public bool IsMeasured => Mode == MutationMode.Measured;
+
+    public string MutationTest
+    {
+        get => _config.MutationTest.Trim();
+        set
+        {
+            if (value.Trim() == MutationTest) return;
+            Write(("mutation_test", Kept(value.Trim(), Global(config => config.MutationTest))));
+            Shown();
+        }
+    }
+
+    public string MutationBuild
+    {
+        get => _config.MutationBuild.Trim();
+        set
+        {
+            if (value.Trim() == MutationBuild) return;
+            Write(("mutation_build", Kept(value.Trim(), Global(config => config.MutationBuild))));
+            Shown();
+        }
+    }
+
+    /// <summary>
+    /// Whether the agents ask before each change to a file and each command, as Claude Code does at
+    /// a terminal. For where nothing may be allowed in advance.
+    /// </summary>
+    public bool AskPermission
+    {
+        get => _config.AskPermission;
+        set
+        {
+            if (value == AskPermission) return;
+            bool global;
+            try
+            {
+                global = CidConfig.Load(_store, null).AskPermission;
+            }
+            catch (PipelineException)
+            {
+                global = false;
+            }
+
+            Write(("ask_permission", value == global ? null : System.Text.Json.Nodes.JsonValue.Create(value)));
+            Shown();
+        }
+    }
+
+    /// <summary>Measured without a command does not start; said here, before a run says it.</summary>
+    public string Warning => IsMeasured && MutationTest.Length == 0
+        ? "Say how one test is run. Without that, a run in this repository does not start."
+        : "";
+
+    public bool HasWarning => Warning.Length > 0;
+
+    public string Error
+    {
+        get => _error;
+        private set
+        {
+            if (Set(ref _error, value)) Raise(nameof(HasError));
+        }
+    }
+
+    public bool HasError => Error.Length > 0;
+
+    public string ConfigPath => RepositoryConfig.PathOf(Path);
+
+    /// <summary>Takes what the file says now: it may have been edited elsewhere.</summary>
+    public void Reread()
+    {
+        Load();
+        if (Array.IndexOf(Languages, Language) < 0) _other = true;
+        Shown();
+    }
+
+    private void Apply(MutationPreset preset)
+    {
+        Write(
+            ("mutation_test", Kept(preset.Test, Global(config => config.MutationTest))),
+            ("mutation_build", Kept(preset.Build, Global(config => config.MutationBuild))));
+        Shown();
+    }
+
+    private string Global(Func<CidConfig, string> value)
+    {
+        try
+        {
+            return value(CidConfig.Load(_store, null)).Trim();
+        }
+        catch (PipelineException)
+        {
+            return "";
+        }
+    }
+
+    /// <summary>
+    /// What to write for a value: nothing where it is what holds without the file anyway. An empty
+    /// value is written out where the user's own file says something else, since it has to win.
+    /// </summary>
+    private static string? Kept(string value, string global) => value == global.Trim() ? null : value;
+
+    private void Write(params (string Key, System.Text.Json.Nodes.JsonNode? Value)[] values)
+    {
+        try
+        {
+            RepositoryConfig.Set(Path, values);
+            Error = "";
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
+        {
+            Error = e.Message;
+        }
+
+        Load();
+    }
+
+    private void Load()
+    {
+        try
+        {
+            _config = CidConfig.Load(_store, Path);
+        }
+        catch (PipelineException e)
+        {
+            Error = e.Message;
+        }
+    }
+
+    private void Shown() => Raise(
+        nameof(Summary), nameof(LanguageIndex), nameof(IsOtherLanguage), nameof(OtherLanguage), nameof(LanguageHint), nameof(ModeIndex),
+        nameof(ModeHint), nameof(IsMeasured), nameof(MutationTest), nameof(MutationBuild), nameof(Warning), nameof(HasWarning),
+        nameof(AskPermission));
 }
 
 /// <summary>
@@ -277,6 +531,7 @@ public sealed class RepositoriesViewModel : Observable
     {
         Raise(nameof(Models), nameof(TerminalState), nameof(CanLink), nameof(LinkLabel));
         foreach (var instruction in Instructions) instruction.Reread();
+        foreach (var repository in Repositories) repository.Reread();
     }
 
     public ObservableCollection<RepositoryEntry> Repositories { get; } = [];
@@ -337,7 +592,7 @@ public sealed class RepositoriesViewModel : Observable
     private void Show()
     {
         Repositories.Clear();
-        foreach (var path in _read().Repositories) Repositories.Add(new RepositoryEntry(path, Remove));
+        foreach (var path in _read().Repositories) Repositories.Add(new RepositoryEntry(path, Remove, _store));
         Raise(nameof(HasRepositories));
     }
 }

@@ -95,6 +95,8 @@ public sealed class Pipeline
     {
         try
         {
+            _subjects = (await _git.RunAsync(ct, "log", "-8", "--format=%s", _state.BaseCommit))
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var requirements = await AnalyseAsync(ct);
             var implementer = await ImplementAsync(requirements, ct);
             var unnoticed = await MutateAsync(requirements, ct);
@@ -195,7 +197,7 @@ public sealed class Pipeline
         var session = Guid.NewGuid().ToString();
         var result = await CallAsync<ImplementationResult>(
             StageId.Implementation,
-            Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), Schemas.Implementation, session),
+            Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), "implementation", session),
             ct);
 
         _implementationSummary = result.Summary.Trim();
@@ -415,12 +417,8 @@ public sealed class Pipeline
                         mutant.Id);
                     break;
                 case MutantOutcome.Survived:
-                    // The runner leaves out a test that fails with nothing changed or is not there, and names
-                    // those that ran. One the implementer named and that did not run says nothing about its fix.
-                    const string passed = "Passed with it in place: ";
-                    var at = mutant.OutcomeNote.IndexOf(passed, StringComparison.Ordinal);
-                    var ran = at < 0 ? [] : mutant.OutcomeNote[(at + passed.Length)..].TrimEnd('.').Split(", ");
-                    var notRun = named[mutant.Id].Where(selector => !ran.Contains(selector)).ToList();
+                    // One the implementer named and that did not run says nothing about its fix.
+                    var notRun = mutant.NotRun.Select(test => test.Selector).Where(named[mutant.Id].Contains).Distinct().ToList();
                     Journal(
                         StageId.Mutation,
                         JournalKind.Open,
@@ -583,7 +581,7 @@ public sealed class Pipeline
                 Writing(
                     "fix",
                     _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again), ("after", after)),
-                    Schemas.Fix,
+                    "fix",
                     implementer,
                     resume: true),
                 ct);
@@ -669,23 +667,34 @@ public sealed class Pipeline
 
     // ---- Agents -----------------------------------------------------------------------------
 
-    /// <summary>A prompt with the language the user asked for, said last so that it holds against what the prompt says about language.</summary>
+    /// <summary>The subjects of the newest commits the run starts from: what language the repository is written in.</summary>
+    private string[] _subjects = [];
+
+    /// <summary>
+    /// A prompt with the language to write in, said last so that it holds against what the prompt says
+    /// about language. The language the user set, and without one that of the repository: what a run
+    /// writes should fit where it ends up, whatever language the task or the user's Claude Code is in.
+    /// </summary>
     private string InLanguage(string prompt)
     {
         var language = _config.Language.Trim();
-        return language.Length == 0
-            ? prompt
-            : prompt.TrimEnd() + $"""
+        if (language.Length == 0 && _subjects.Length == 0) return prompt;
+        var which = language.Length > 0
+            ? language
+            : "the language this repository is written in, which its newest commits show:\n\n"
+              + string.Join('\n', _subjects.Select(subject => $"    {subject}")) + "\n\nIn that language";
+        return prompt.TrimEnd() + $"""
 
 
-                ## Language
+            ## Language
 
-                Write everything a person reads in {language}: questions and their choices, the plan,
-                assumptions, findings, notes, and the pull request with its title and its headings.
-                This holds against anything said about language above, and against the language of
-                the task. Two things stay as they are: commit messages, which follow the commit
-                history of this repository, and code, identifiers, file names and quoted text.
-                """.ReplaceLineEndings("\n") + "\n";
+            Write everything a person reads in {which}: questions and their choices, the plan,
+            assumptions, findings, notes, and the pull request with its title and its headings.
+            This holds against anything said about language above, against the language of the
+            task, and against the language you are set to answer in. Two things stay as they are:
+            commit messages, which follow the commit history of this repository, and code,
+            identifiers, file names and quoted text.
+            """.ReplaceLineEndings("\n") + "\n";
     }
 
     private AgentRequest ReadOnly(string name, string modelKey, string prompt, string schema, string session, bool resume = false) => new()
@@ -698,6 +707,7 @@ public sealed class Pipeline
         Resume = resume,
         Tools = ReadOnlyTools,
         AllowedTools = ReadOnlyTools,
+        Permission = Asking(name),
         Model = _config.ModelFor(modelKey),
         LogPath = _store.FilePath(_state.Id, Path.Combine("logs", name + ".jsonl")),
     };
@@ -714,25 +724,74 @@ public sealed class Pipeline
             : string.Join('\n', all.Take(lines).Append($"… ({all.Length - lines - 1} more)").Append(all[^1]));
     }
 
-    private AgentRequest Writing(string name, string prompt, string schema, string session, bool resume = false) => new()
+    /// <param name="result">Which of the two results of the implementer this call returns: "implementation" or "fix".</param>
+    private AgentRequest Writing(string name, string prompt, string result, string session, bool resume = false) => new()
     {
         Name = name,
-        Prompt = InLanguage(prompt),
+        Prompt = InLanguage(
+            prompt
+            + $"\n\n## Where the result goes\n\nThe structured output has two objects, `implementation` and `fix`. "
+            + $"Return what is described above as `{result}`, and leave the other one out."),
         WorkingDirectory = _state.WorktreePath,
-        JsonSchema = schema,
+        JsonSchema = Schemas.Implementer,
+        ResultProperty = result,
         SessionId = session,
         Resume = resume,
-        PermissionMode = "acceptEdits",
+        // Where the user is asked, nothing is allowed ahead: each edit and each command is theirs to answer.
+        PermissionMode = _config.AskPermission ? "manual" : "acceptEdits",
         Tools = _config.ImplementerTools.Count > 0 ? [.. _config.ImplementerTools] : null,
-        AllowedTools = [.. _config.ImplementerAllowedTools],
+        AllowedTools = _config.AskPermission ? [] : [.. _config.ImplementerAllowedTools],
+        Permission = Asking(name),
         DeniedTools = [.. _config.ImplementerDeniedTools],
         Model = _config.ModelFor("implementation"),
         LogPath = _store.FilePath(_state.Id, Path.Combine("logs", "implementation.jsonl")),
     };
 
+    private Func<ToolCall, CancellationToken, Task<PermissionAnswer>>? Asking(string agent) =>
+        _config.AskPermission ? (call, ct) => PermitAsync(agent, call, ct) : null;
+
+    /// <summary>
+    /// Asks the user whether the agent may do what it needs leave for. The stage waits meanwhile,
+    /// as it does for every answer. What was refused is kept in the journal, with what the user said.
+    /// </summary>
+    private async Task<PermissionAnswer> PermitAsync(string agent, ToolCall call, CancellationToken ct)
+    {
+        var stage = _state.Stages.FirstOrDefault(s => s.Status == StageStatus.Running) ?? _state.Stage(StageId.Implementation);
+        var before = stage.Detail;
+        var question = new PermissionQuestion(stage.Id, agent, call.Tool, call.Subject, call.Detail);
+        var answer = await AskAsync(stage.Id, $"may it use {call.Tool}: {call.Subject}", () => _ui.AllowAsync(question, ct));
+        stage.Detail = before;
+        Publish();
+
+        if (!answer.Allowed)
+        {
+            var reason = answer.Reason.Trim();
+            Journal(
+                stage.Id,
+                JournalKind.Human,
+                $"Did not allow the {agent} agent to use {call.Tool}: {call.Subject}." + (reason.Length > 0 ? $" Said why: {reason}" : ""));
+        }
+
+        return answer;
+    }
+
+    /// <summary>
+    /// Takes the result of the call out of an output that has room for more than one. An output
+    /// that holds only the other result is none; one that is the result itself is taken as it is.
+    /// </summary>
+    private static AgentResult Picked(AgentResult result, AgentRequest request)
+    {
+        if (request.ResultProperty is not { } property || result.Structured is not { ValueKind: JsonValueKind.Object } output) return result;
+        if (output.TryGetProperty(property, out var picked) && picked.ValueKind == JsonValueKind.Object)
+            return result with { Structured = picked.Clone() };
+
+        var other = property == "fix" ? "implementation" : "fix";
+        return output.TryGetProperty(other, out _) ? result with { Structured = null } : result;
+    }
+
     private async Task<T> CallAsync<T>(StageId stage, AgentRequest request, CancellationToken ct) where T : class
     {
-        var result = await _agent.RunAsync(request, line => Activity(stage, line), ct);
+        var result = Picked(await _agent.RunAsync(request, line => Activity(stage, line), ct), request);
         _state.CostUsd += result.CostUsd;
 
         if (result is { Ok: true, Structured: null })
@@ -742,9 +801,11 @@ public sealed class Pipeline
             var again = request with
             {
                 Resume = true,
-                Prompt = "You ended without the structured result. Return it now; do no further work.",
+                Prompt = request.ResultProperty is { } property
+                    ? $"You ended without the structured result. Return it now, as `{property}`; do no further work."
+                    : "You ended without the structured result. Return it now; do no further work.",
             };
-            result = await _agent.RunAsync(again, line => Activity(stage, line), ct);
+            result = Picked(await _agent.RunAsync(again, line => Activity(stage, line), ct), request);
             _state.CostUsd += result.CostUsd;
         }
 

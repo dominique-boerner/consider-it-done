@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
 
@@ -246,6 +247,11 @@ public sealed class JournalGroup : Observable
 /// <summary>Something the agent at work did, split so that the tool stands in a column of its own.</summary>
 public sealed record ActivityRow(string Tool, string Subject, bool IsLatest)
 {
+    /// <summary>A sentence of the agent, or a step of the pipeline: what the calls below it belong to.</summary>
+    public bool IsSaid => Tool.Length == 0;
+
+    public bool IsCall => !IsSaid;
+
     private static readonly HashSet<string> Tools =
     [
         "Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell", "MultiEdit", "NotebookEdit",
@@ -285,6 +291,23 @@ public sealed partial class RunViewModel : Observable
     private bool _journalTouched;
     private int _findings;
     private int _unnoticed;
+    private int _noticedNow;
+
+    /// <summary>How many of the faults the tests missed they notice since the implementer's fix, as measured.</summary>
+    private int NoticedNow()
+    {
+        var path = _store.FilePath(Id, "mutation-retry.json");
+        if (!File.Exists(path)) return 0;
+        try
+        {
+            return JsonSerializer.Deserialize<List<Mutant>>(File.ReadAllText(path), Json.Indented)?
+                .Count(mutant => mutant.Outcome == MutantOutcome.Killed) ?? 0;
+        }
+        catch (Exception e) when (e is IOException or JsonException)
+        {
+            return 0;
+        }
+    }
     private double _weightStamp;
     private IReadOnlyList<JournalGroup> _journal = [];
     private int _journalCount;
@@ -508,7 +531,9 @@ public sealed partial class RunViewModel : Observable
         {
             JournalCount,
             _findings > 0 ? $"{_findings} review finding{(_findings == 1 ? "" : "s")}" : null,
-            _unnoticed > 0 ? $"{_unnoticed} fault{(_unnoticed == 1 ? "" : "s")} the tests missed" : null,
+            _unnoticed > 0
+                ? $"{_unnoticed} fault{(_unnoticed == 1 ? "" : "s")} the tests missed" + (_noticedNow > 0 ? $", {_noticedNow} noticed since the fix" : "")
+                : null,
         }.OfType<string>()),
     };
 
@@ -700,6 +725,7 @@ public sealed partial class RunViewModel : Observable
             // A finding of the mutation stage is no finding of the reviewer: a fault the tests would not notice.
             _findings = rows.Count(row => row.Row.Entry == JournalKind.Finding && row.Stage != StageId.Mutation);
             _unnoticed = rows.Count(row => row.Row.Entry == JournalKind.Finding && row.Stage == StageId.Mutation);
+            _noticedNow = NoticedNow();
             Changed = new NoteList(
                 "Changed from the plan", "check these in the review", true,
                 rows.Where(row => row.Row.Entry == JournalKind.Deviation).Select(row => row.Row.Text));

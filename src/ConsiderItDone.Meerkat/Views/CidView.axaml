@@ -491,10 +491,22 @@
                                     <ItemsControl x:Name="Activity" ItemsSource="{Binding Activity}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
-                                                <DockPanel Margin="0,2">
-                                                    <TextBlock DockPanel.Dock="Left" Width="84" Classes="muted mono strong" Classes.busy="{Binding IsLatest}" Text="{Binding Tool}" />
-                                                    <TextBlock Classes="muted mono" Classes.latest="{Binding IsLatest}" Text="{Binding Subject}" TextTrimming="CharacterEllipsis" />
-                                                </DockPanel>
+                                                <Panel>
+                                                    <!-- What the agent says heads the calls that follow: from the left edge, in plain type, with room for two lines. -->
+                                                    <TextBlock x:Name="Said"
+                                                               IsVisible="{Binding IsSaid}"
+                                                               FontSize="12.5"
+                                                               Opacity="0.85"
+                                                               Margin="0,5,0,2"
+                                                               Text="{Binding Subject}"
+                                                               TextWrapping="Wrap"
+                                                               MaxLines="2"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <DockPanel Margin="14,2,0,2" IsVisible="{Binding IsCall}">
+                                                        <TextBlock DockPanel.Dock="Left" Width="84" Classes="muted mono strong" Classes.busy="{Binding IsLatest}" Text="{Binding Tool}" />
+                                                        <TextBlock Classes="muted mono" Classes.latest="{Binding IsLatest}" Text="{Binding Subject}" TextTrimming="CharacterEllipsis" />
+                                                    </DockPanel>
+                                                </Panel>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
@@ -624,6 +636,36 @@
                                                         <Button Theme="{DynamicResource Overlay.PrimaryButton}" Content="Another round" Command="{Binding AnotherRound}" />
                                                         <Button Content="Go on with these open" Command="{Binding Accept}" ToolTip.Tip="The pull request will say that they are open." />
                                                         <Button Content="Abort the run" Command="{Binding Abort}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+
+                                        <DataTemplate DataType="{x:Type vm:PermissionPrompt}">
+                                            <!-- One step of the agent, asked for as Claude Code asks at a terminal: Enter allows, Escape denies. -->
+                                            <Border Classes="card ask" KeyDown="OnPermissionKeyDown">
+                                                <StackPanel Spacing="8">
+                                                    <TextBlock Classes="strong" Text="{Binding Heading}" />
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Left" Width="84" Classes="mono strong" Text="{Binding Tool}" />
+                                                        <TextBlock Classes="mono" Text="{Binding Subject}" TextWrapping="Wrap" />
+                                                    </DockPanel>
+                                                    <Border IsVisible="{Binding HasDetail}"
+                                                            Padding="10,8"
+                                                            CornerRadius="6"
+                                                            Background="{DynamicResource Overlay.Surface}">
+                                                        <ScrollViewer MaxHeight="220" HorizontalScrollBarVisibility="Disabled">
+                                                            <SelectableTextBlock FontFamily="{DynamicResource Overlay.MonoFont}"
+                                                                                 FontSize="12"
+                                                                                 Text="{Binding Detail}"
+                                                                                 TextWrapping="Wrap" />
+                                                        </ScrollViewer>
+                                                    </Border>
+                                                    <TextBox Watermark="Why not? The agent is told what you say. May stay empty." Text="{Binding Reason}" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Button Theme="{DynamicResource Overlay.PrimaryButton}" Content="Allow" Command="{Binding Allow}" AttachedToVisualTree="OnAllowAttached" />
+                                                        <Button Content="Deny" Command="{Binding Deny}" />
+                                                        <TextBlock Classes="muted" VerticalAlignment="Center" Margin="6,0,0,0" Text="Enter allows  ·  Esc denies" />
                                                     </StackPanel>
                                                 </StackPanel>
                                             </Border>

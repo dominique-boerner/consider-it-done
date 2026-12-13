@@ -161,6 +161,25 @@ public sealed class Tui : IRunInteraction
                 : PublishChoice.KeepLocal;
         });
 
+    public Task<PermissionAnswer> AllowAsync(PermissionQuestion question, CancellationToken ct) =>
+        Ask(() =>
+        {
+            AnsiConsole.Write(new Rule($"[yellow]The {Markup.Escape(question.Agent)} agent asks[/]").LeftJustified());
+            AnsiConsole.MarkupLine($"[bold]{Markup.Escape(question.Tool)}[/]  {Markup.Escape(question.Subject)}");
+            if (question.Detail.Length > 0) AnsiConsole.Write(new Panel(new Text(question.Detail)) { Border = BoxBorder.Rounded, Expand = true });
+            AnsiConsole.WriteLine();
+
+            const string allow = "Allow";
+            const string deny = "Deny";
+            const string why = "Deny and say why";
+            return AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(allow, deny, why)) switch
+            {
+                allow => new PermissionAnswer(true),
+                why => new PermissionAnswer(false, AnsiConsole.Prompt(new TextPrompt<string>("[aqua]Why not?[/]"))),
+                _ => new PermissionAnswer(false),
+            };
+        });
+
     private Task<T> Ask<T>(Func<T> prompt)
     {
         var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);

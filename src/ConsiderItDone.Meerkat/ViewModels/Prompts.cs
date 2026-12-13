@@ -154,6 +154,32 @@ public sealed class EscalationPrompt(IReadOnlyList<Finding> open, int rounds, Ac
     public Command Abort { get; } = new(() => answer(EscalationChoice.Abort));
 }
 
+/// <summary>
+/// An agent wants to change a file or run a command and asks first. Each one is the user's to
+/// answer: there is no answer for all that follow, since that would allow ahead what is to be asked.
+/// </summary>
+public sealed class PermissionPrompt(PermissionQuestion question, Action<PermissionAnswer> answer) : Observable
+{
+    private string _reason = "";
+
+    public string Heading { get; } = $"The {question.Agent} agent asks before it goes on";
+    public string Tool { get; } = question.Tool;
+    public string Subject { get; } = question.Subject;
+    public string Detail { get; } = question.Detail.Trim();
+    public bool HasDetail => Detail.Length > 0 && Detail != Subject;
+
+    /// <summary>What the user says about a refusal. The agent is told, and the journal keeps it.</summary>
+    public string Reason
+    {
+        get => _reason;
+        set => Set(ref _reason, value ?? "");
+    }
+
+    public Command Allow { get; } = new(() => answer(new PermissionAnswer(true)));
+    public Command Deny => _deny ??= new Command(() => answer(new PermissionAnswer(false, Reason.Trim())));
+    private Command? _deny;
+}
+
 public sealed class PublishPrompt(PrDraft draft, Action<PublishChoice> answer)
 {
     public string Title { get; } = draft.Title;

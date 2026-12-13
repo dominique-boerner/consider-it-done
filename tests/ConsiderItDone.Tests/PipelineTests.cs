@@ -302,14 +302,69 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_language_no_agent_is_told_one()
+    public async Task Without_a_language_every_agent_writes_in_that_of_the_repository()
     {
         var agent = new FakeAgent();
-        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Füge eine Begrüßung hinzu", _ct);
 
         await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
 
-        Assert.All(agent.Calls, call => Assert.DoesNotContain("## Language", call.Prompt));
+        // Neither the language of the task nor that of the user's Claude Code decides: the commits do.
+        Assert.All(agent.Calls, call =>
+        {
+            var said = call.Prompt[call.Prompt.LastIndexOf("\n## Language", StringComparison.Ordinal)..];
+            Assert.Contains("the language this repository is written in, which its newest commits show:", said);
+            Assert.Contains("    Initial commit", said);
+            Assert.Contains("and against the language you are set to answer in", said);
+        });
+    }
+
+    [Fact]
+    public async Task Where_the_user_is_to_be_asked_nothing_is_allowed_ahead_and_a_refusal_is_kept()
+    {
+        var config = new CidConfig { AskPermission = true };
+        var agent = new FakeAgent();
+        var user = new ScriptedUser { Permit = _ => new PermissionAnswer(false, "Not on this machine.") };
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
+
+        // Every agent has someone to ask, and the implementer may neither edit nor run a command unasked.
+        Assert.All(agent.Calls, call => Assert.NotNull(call.Permission));
+        var implementer = agent.Calls.First(call => call.Name == "implementation");
+        Assert.Equal("manual", implementer.PermissionMode);
+        Assert.Empty(implementer.AllowedTools);
+        Assert.NotEmpty(implementer.DeniedTools);
+
+        var asked = Assert.Single(user.Permissions);
+        Assert.Equal(
+            (StageId.Implementation, "implementation", "Bash", "Run the tests", "dotnet test"),
+            (asked.Stage, asked.Agent, asked.Tool, asked.Subject, asked.Detail));
+        Assert.Equal(new PermissionAnswer(false, "Not on this machine."), Assert.Single(agent.Answers));
+        Assert.Contains(
+            _store.ReadJournal(state.Id),
+            entry => entry is { Stage: StageId.Implementation, Kind: JournalKind.Human }
+                     && entry.Text == "Did not allow the implementation agent to use Bash: Run the tests. Said why: Not on this machine.");
+
+        // The stage went on after the answer and is none that still waits.
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal(StageStatus.Done, state.Stage(StageId.Implementation).Status);
+    }
+
+    [Fact]
+    public async Task Without_that_setting_nobody_is_asked_and_the_implementer_works_with_what_it_is_allowed()
+    {
+        var agent = new FakeAgent();
+        var user = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, user, state).RunAsync(_ct);
+
+        Assert.All(agent.Calls, call => Assert.Null(call.Permission));
+        var implementer = agent.Calls.First(call => call.Name == "implementation");
+        Assert.Equal("acceptEdits", implementer.PermissionMode);
+        Assert.Equal(["Bash", "PowerShell"], implementer.AllowedTools);
+        Assert.Empty(user.Permissions);
     }
 
     // ---- Mutation testing -------------------------------------------------------------------
@@ -497,7 +552,7 @@ public sealed class PipelineTests : IDisposable
         Assert.DoesNotContain("puts the fault in place again", agent.Calls.Last(call => call.Name == "fix").Prompt);
 
         // Its answer may name tests and need not: an answer to a finding of the reviewer has none.
-        var response = JsonDocument.Parse(fix.JsonSchema!).RootElement.GetProperty("properties").GetProperty("responses").GetProperty("items");
+        var response = JsonDocument.Parse(fix.JsonSchema!).RootElement.GetProperty("properties").GetProperty("fix").GetProperty("properties").GetProperty("responses").GetProperty("items");
         Assert.Equal("array", response.GetProperty("properties").GetProperty("tests").GetProperty("type").GetString());
         Assert.Equal(["finding_id", "action", "note"], response.GetProperty("required").EnumerateArray().Select(name => name.GetString()));
 
@@ -816,6 +871,29 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal("a + b;\r\nx > 0;\r\na + b;\r\n", File.ReadAllText(code));
     }
 
+    // The schema is part of what an agent is told first: another one in the same session makes it
+    // read everything anew at full price. Both calls of the implementer therefore have the same one.
+    [Fact]
+    public async Task The_implementer_has_one_schema_for_all_its_calls_and_returns_the_result_it_is_asked_for()
+    {
+        var agent = new FakeAgent { Wraps = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        var implementer = agent.Calls.Where(call => call.Name is "implementation" or "fix").ToList();
+        Assert.True(implementer.Count >= 2);
+        Assert.Single(implementer.Select(call => call.JsonSchema).Distinct());
+        Assert.Single(implementer.Select(call => call.SessionId).Distinct());
+        Assert.Contains("Return what is described above as `implementation`", implementer[0].Prompt);
+        Assert.Contains("Return what is described above as `fix`", implementer[1].Prompt);
+
+        // What came back in the object asked for was read: the fix is in the journal and in the code.
+        Assert.Contains(_store.ReadJournal(state.Id), e => e.Kind == JournalKind.Fixed && e.Ref == "R1-1");
+        Assert.Equal("hello\n", await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:greeting.txt"));
+    }
+
     // Claude Code reports the cost of the whole session when a session is taken up again.
     [Fact]
     public void A_session_that_is_taken_up_again_is_not_paid_for_twice()
@@ -873,6 +951,15 @@ public sealed class PipelineTests : IDisposable
 
         public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct) =>
             Task.FromResult(PublishChoice.KeepLocal);
+
+        public List<PermissionQuestion> Permissions { get; } = [];
+        public Func<PermissionQuestion, PermissionAnswer> Permit { get; init; } = _ => new PermissionAnswer(true);
+
+        public Task<PermissionAnswer> AllowAsync(PermissionQuestion question, CancellationToken ct)
+        {
+            Permissions.Add(question);
+            return Task.FromResult(Permit(question));
+        }
     }
 
     /// <summary>Plays all four agents: asks one question, writes a typo, finds it, fixes it.</summary>
@@ -882,9 +969,13 @@ public sealed class PipelineTests : IDisposable
         private int _reviews;
 
         public List<AgentRequest> Calls { get; } = [];
+        public List<PermissionAnswer> Answers { get; } = [];
         public bool AlwaysBlocking { get; init; }
         public string? FailOn { get; init; }
         public bool ImplementsNothing { get; init; }
+
+        /// <summary>The implementer returns its result inside the object it was asked for, as a real one does.</summary>
+        public bool Wraps { get; init; }
 
         /// <summary>The implementer also writes a file of code, with a test project beside it.</summary>
         public bool WritesCode { get; init; }
@@ -907,6 +998,10 @@ public sealed class PipelineTests : IDisposable
         {
             Calls.Add(request);
             onActivity($"working on {request.Name}");
+
+            // Where it has someone to ask, the implementer asks before it runs the tests.
+            if (request is { Name: "implementation", Permission: { } ask })
+                Answers.Add(ask(new ToolCall("Bash", "Run the tests", "dotnet test"), ct).GetAwaiter().GetResult());
             if (request.Name == FailOn) return Task.FromResult(new AgentResult(false, null, "", 0, "boom"));
 
             var greeting = Path.Combine(request.WorkingDirectory, "greeting.txt");
@@ -1006,6 +1101,8 @@ public sealed class PipelineTests : IDisposable
             }
 
             var json = JsonSerializer.SerializeToElement(result, result.GetType(), Json.Indented);
+            if (Wraps && request.ResultProperty is { } property)
+                json = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { [property] = json });
             return Task.FromResult(new AgentResult(true, json, "", 0.01, null));
         }
     }

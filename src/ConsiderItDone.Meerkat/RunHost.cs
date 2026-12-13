@@ -90,6 +90,9 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct) =>
             Ask<PublishChoice>(answer => new PublishPrompt(draft, answer), ct);
 
+        public Task<PermissionAnswer> AllowAsync(PermissionQuestion question, CancellationToken ct) =>
+            Ask<PermissionAnswer>(answer => new PermissionPrompt(question, answer), ct);
+
         private async Task<T> Ask<T>(Func<Action<T>, object> prompt, CancellationToken ct)
         {
             var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);

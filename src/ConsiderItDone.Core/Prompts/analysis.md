@@ -18,7 +18,7 @@ You do not change any files. You read.
    for. A plan that ignores these is wrong even if it would work.
 3. Decide whether you need the user. Ask a question only if its answer changes what gets
    built and the code cannot answer it. Do not ask what you can look up, and do not ask for
-   confirmation of the obvious. Ask in the language the task is written in.
+   confirmation of the obvious.
 4. Say what you would do, in concrete steps that name files and types.
 
 ## What to return

@@ -1,4 +1,7 @@
+using ConsiderItDone.Meerkat.ViewModels;
 using Avalonia.Controls;
+using Avalonia;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 
@@ -22,5 +25,20 @@ public partial class CidView : UserControl
         button.Content = "Copied";
         await Task.Delay(1500);
         button.Content = "Copy as Markdown";
+    }
+
+    // A question of the agent is one keystroke away, as at a terminal: the button to allow has the focus.
+    private void OnAllowAttached(object? sender, VisualTreeAttachmentEventArgs e) => (sender as Button)?.Focus();
+
+    private void OnPermissionKeyDown(object? sender, KeyEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is not PermissionPrompt prompt) return;
+
+        // Enter on the button allows by itself. In the field for the reason it sends the reason, which is a refusal.
+        if (e.Key == Key.Escape || (e.Key == Key.Enter && e.Source is TextBox))
+        {
+            prompt.Deny.Execute(null);
+            e.Handled = true;
+        }
     }
 }

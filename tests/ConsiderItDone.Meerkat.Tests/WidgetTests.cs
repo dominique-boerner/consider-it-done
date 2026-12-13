@@ -219,6 +219,12 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Mutation", window.Texts());
         Assert.Contains("Mutation", run.Journal.Select(stage => stage.Stage));
         Assert.Equal("3 entries  ·  1 fault the tests missed", run.JournalSummary);
+
+        // Once the fault was tried again and the tests noticed it, the count says so.
+        _store.Write(state.Id, "mutation-retry.json", """[{ "id": "M4", "outcome": "killed" }, { "id": "M5", "outcome": "survived" }]""");
+        Entry(StageId.Mutation, JournalKind.Note, "Tried again after the implementer's fix: the tests notice it now.", "M4");
+        await Headless.Until(() => run.JournalSummary.Contains("since the fix"), "the result of the second try");
+        Assert.Equal("4 entries  ·  1 fault the tests missed, 1 noticed since the fix", run.JournalSummary);
         Headless.Picture(window, "finished-mutation");
         await widget.StopAsync(default);
     });
@@ -336,7 +342,13 @@ public sealed class WidgetTests : IDisposable
         analysis.Status = StageStatus.Running;
         analysis.Round = 1;
         analysis.Seconds = 3;
-        analysis.Activity = ["Grep PluginAbilities|PluginAbility", "Glob docs/plugins/**", "Looking for the contract"];
+        analysis.Activity =
+        [
+            "I look for where a plugin says what it can do, and for the page that shows it, before I say what would have to change and in which order that is best done.",
+            "Grep PluginAbilities|PluginAbility",
+            "Glob docs/plugins/**",
+            "Looking for the contract",
+        ];
         _store.Save(state);
 
         var widget = Widget();
@@ -359,8 +371,11 @@ public sealed class WidgetTests : IDisposable
         Assert.True(run.Stages[0].IsCurrent);
         Assert.True(run.Stages[1].IsAhead);
         Assert.Equal([("Grep", "PluginAbilities|PluginAbility", false), ("Glob", "docs/plugins/**", false), ("", "Looking for the contract", true)],
-            run.Activity.Select(row => (row.Tool, row.Subject, row.IsLatest)));
+            run.Activity.Skip(1).Select(row => (row.Tool, row.Subject, row.IsLatest)));
         Assert.Contains("PluginAbilities|PluginAbility", window.Texts());
+
+        // A sentence of the agent is no call: it heads those that follow.
+        Assert.Equal([true, false, false, true], run.Activity.Select(row => row.IsSaid));
 
         // Not worked here, so there is nothing to abort from here.
         Assert.False(run.ShowsAbort);
@@ -459,6 +474,136 @@ public sealed class WidgetTests : IDisposable
 
         window.Close();
         await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task An_agent_that_asks_first_is_answered_on_the_page_one_step_at_a_time() => Headless.Run(async () =>
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
+        File.WriteAllText(_store.ConfigPath, """{ "ask_permission": true }""");
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        page.TaskText = "Add a greeting";
+        page.Start.Execute(null);
+        await Headless.Until(() => page.Selected?.Prompt is QuestionsPrompt, "the question of the analyst");
+        ((QuestionsPrompt)page.Selected!.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => page.Selected?.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
+
+        // The implementer wants to write a file. The run waits, and says for what.
+        await Headless.Until(() => page.Selected?.Prompt is PermissionPrompt, "the question before the file is written");
+        var write = (PermissionPrompt)page.Selected!.Prompt!;
+        Assert.Equal(("Write", "greeting.txt"), (write.Tool, write.Subject));
+        Assert.Contains("The implementation agent asks before it goes on", window.Texts());
+        Assert.Contains("Enter allows", window.Texts());
+        Assert.Equal(WidgetSeverity.Warning, widget.Status!.Severity);
+        Assert.Equal("Waits for you · Implementation", page.Selected.Chip);
+        Assert.Equal(StageStatus.Waiting, page.Selected.State.Stage(StageId.Implementation).Status);
+        Headless.Picture(window, "permission");
+        write.Allow.Execute(null);
+
+        // The next step is asked for by itself: one answer is no answer for what follows.
+        await Headless.Until(() => page.Selected?.Prompt is PermissionPrompt next && next != write, "the question before the command");
+        var command = (PermissionPrompt)page.Selected!.Prompt!;
+        Assert.Equal("Bash", command.Tool);
+        Assert.Contains("dotnet test tests/Greeting.Tests --no-build", window.Texts());
+        command.Reason = "No test run on this machine.";
+        command.Deny.Execute(null);
+
+        await Headless.Until(() => page.Selected?.Prompt is PublishPrompt, "the pull request", () => $"{page.Selected?.State.Status}: {page.Selected?.State.Error}");
+        Assert.Equal([new PermissionAnswer(true), new PermissionAnswer(false, "No test run on this machine.")], _agent.Answers);
+        Assert.Contains(
+            _store.ReadJournal(page.Selected!.Id),
+            entry => entry.Kind == JournalKind.Human
+                     && entry.Text == "Did not allow the implementation agent to use Bash: Run the tests. Said why: No test run on this machine.");
+        ((PublishPrompt)page.Selected.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => page.Selected?.State.Status == RunStatus.Done, "the end of the run");
+    });
+
+    [Fact]
+    public Task What_holds_for_the_runs_in_a_repository_is_set_on_its_row_and_kept_in_its_own_file() => Headless.Run(() =>
+    {
+        var stored = new CidSettings { Repositories = [Path.GetFullPath(_repo)] };
+        var file = Path.Combine(_repo, ".cid.json");
+        File.WriteAllText(file, """{ "max_review_rounds": 2 }""");
+        File.WriteAllText(Path.Combine(_repo, "app.csproj"), "<Project />");
+        var section = new CidSettingsPage(() => stored, settings => stored = settings, _store).CreateSection();
+        var window = Headless.Show(section, height: 900);
+        var repository = ((RepositoriesViewModel)section.DataContext!).Repositories[0];
+
+        // Folded, a repository without settings says nothing about them.
+        Assert.Equal("", repository.Summary);
+        Assert.DoesNotContain("Mutation testing", window.Texts());
+        repository.Toggle.Execute(null);
+        Headless.Settle();
+        Assert.Contains("Everything is written in the language of the commits of this repository", window.Texts());
+
+        // A language is written at once, beside what the file held.
+        repository.LanguageIndex = 1;
+        Assert.Equal("German", CidConfig.Load(_store, _repo).Language);
+        Assert.Equal(2, CidConfig.Load(_store, _repo).MaxReviewRounds);
+        Assert.Equal("writes German", repository.Summary);
+
+        // One that is not in the list is typed.
+        repository.LanguageIndex = 3;
+        repository.OtherLanguage = "Dutch";
+        Assert.Equal("Dutch", CidConfig.Load(_store, _repo).Language);
+
+        // Measured needs a command; what the repository is shows which.
+        repository.ModeIndex = 2;
+        Headless.Settle();
+        var config = CidConfig.Load(_store, _repo);
+        Assert.Equal(MutationMode.Measured, config.Mutation);
+        Assert.StartsWith("dotnet test {module}", config.MutationTest);
+        Assert.StartsWith("dotnet build {module}", config.MutationBuild);
+        Assert.False(repository.HasWarning);
+        Assert.Equal("writes Dutch  ·  mutation testing measured", repository.Summary);
+        Headless.Picture(window, "settings-repository");
+
+        // Without one, the row says what a run would say, before a run is started.
+        repository.MutationTest = "";
+        Headless.Settle();
+        Assert.Contains("Say how one test is run.", window.Texts());
+        repository.Presets.Single(preset => preset.Name == "Node").Apply.Execute(null);
+        Assert.Equal("node --test {file}", CidConfig.Load(_store, _repo).MutationTest);
+        Assert.Equal("", CidConfig.Load(_store, _repo).MutationBuild);
+
+        // Whether the agents ask first is a setting of the repository as well.
+        repository.AskPermission = true;
+        Assert.True(CidConfig.Load(_store, _repo).AskPermission);
+        Assert.EndsWith("asks before each edit and command", repository.Summary);
+        repository.AskPermission = false;
+
+        // Put back, a setting leaves the file: what remains is what was there before.
+        repository.ModeIndex = 0;
+        repository.LanguageIndex = 0;
+        repository.MutationTest = "";
+        Assert.Equal("", repository.Summary);
+        Assert.Equal(["max_review_rounds"], RepositoryConfig.Read(_repo).Select(entry => entry.Key));
+
+        // Where the user's own file sets a language, "follow the repository" has to be written out to win.
+        Directory.CreateDirectory(Path.GetDirectoryName(_store.ConfigPath)!);
+        File.WriteAllText(_store.ConfigPath, """{ "language": "German", "mutation": "estimated" }""");
+        repository.Reread();
+        Assert.Equal(1, repository.LanguageIndex);
+        Assert.Equal(1, repository.ModeIndex);
+        repository.LanguageIndex = 0;
+        repository.ModeIndex = 0;
+        Assert.Equal("", CidConfig.Load(_store, _repo).Language);
+        Assert.Equal(MutationMode.Off, CidConfig.Load(_store, _repo).Mutation);
+        File.Delete(_store.ConfigPath);
+
+        // A file that is no JSON is not written over.
+        File.WriteAllText(file, "{ not json");
+        repository.LanguageIndex = 2;
+        Headless.Settle();
+        Assert.Contains("is not valid JSON", window.Texts());
+        Assert.Equal("{ not json", File.ReadAllText(file));
+        return Task.CompletedTask;
     });
 
     [Fact]

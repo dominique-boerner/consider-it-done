@@ -138,6 +138,14 @@ public static class Schemas
          "required":["commit_message","responses","verification"]}
         """;
 
+    /// <summary>
+    /// What the implementer returns, in every call of its session: the result of the implementation
+    /// or that of a round of fixes. One schema for both, because the schema is part of what the agent
+    /// is told first, and another one makes it read its whole session anew at full price.
+    /// </summary>
+    public static readonly string Implementer =
+        "{\"type\":\"object\",\"properties\":{\"implementation\":" + Implementation + ",\"fix\":" + Fix + "}}";
+
     public const string Review = """
         {"type":"object","properties":{
           "summary":{"type":"string"},

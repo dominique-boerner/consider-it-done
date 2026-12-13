@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace ConsiderItDone.Core;
 
@@ -13,6 +14,12 @@ public sealed record AgentRequest
     public required string WorkingDirectory { get; init; }
     public required string JsonSchema { get; init; }
 
+    /// <summary>
+    /// The property of the structured output that holds the result of this call, where the schema
+    /// is one for every call of a session; null where the output is the result itself.
+    /// </summary>
+    public string? ResultProperty { get; init; }
+
     /// <summary>The session to start or, with <see cref="Resume"/>, to continue.</summary>
     public required string SessionId { get; init; }
     public bool Resume { get; init; }
@@ -24,6 +31,12 @@ public sealed record AgentRequest
     public string? PermissionMode { get; init; }
     public string[] ExtraDirectories { get; init; } = [];
     public string? Model { get; init; }
+
+    /// <summary>
+    /// Who is asked before the agent does what it needs leave for. Null where nobody is: what is
+    /// not allowed is refused then.
+    /// </summary>
+    public Func<ToolCall, CancellationToken, Task<PermissionAnswer>>? Permission { get; init; }
 
     /// <summary>Where the raw stream of the agent is kept.</summary>
     public required string LogPath { get; init; }
@@ -72,15 +85,32 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
         using (process)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromMinutes(config.AgentTimeoutMinutes));
+            var limit = TimeSpan.FromMinutes(config.AgentTimeoutMinutes);
+            var working = Stopwatch.StartNew();
+            timeout.CancelAfter(limit);
             await using var kill = timeout.Token.Register(() =>
             {
                 try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             });
 
             // The prompt goes in on stdin: no length limit and no quoting to get wrong.
-            await process.StandardInput.WriteAsync(request.Prompt);
-            process.StandardInput.Close();
+            var asks = request.Permission is not null;
+            if (asks)
+            {
+                // As a message, and stdin stays open: the answers to what the agent asks go in there.
+                var message = new JsonObject
+                {
+                    ["type"] = "user",
+                    ["message"] = new JsonObject { ["role"] = "user", ["content"] = request.Prompt },
+                };
+                await process.StandardInput.WriteLineAsync(message.ToJsonString());
+                await process.StandardInput.FlushAsync(CancellationToken.None);
+            }
+            else
+            {
+                await process.StandardInput.WriteAsync(request.Prompt);
+                process.StandardInput.Close();
+            }
 
             var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
             Directory.CreateDirectory(Path.GetDirectoryName(request.LogPath)!);
@@ -127,8 +157,39 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
 
                         break;
 
+                    case "control_request" when asks
+                                                && root.TryGetProperty("request", out var asked)
+                                                && Text(asked, "subtype") == "can_use_tool":
+                        // The time the user takes to answer is not the agent's.
+                        working.Stop();
+                        timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+                        var answer = await request.Permission!(Call(asked, request.WorkingDirectory), ct);
+                        var left = limit - working.Elapsed;
+                        timeout.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.FromMilliseconds(1));
+                        working.Start();
+
+                        var reply = Reply(Text(root, "request_id") ?? "", asked, answer);
+                        await log.WriteLineAsync(reply);
+                        try
+                        {
+                            await process.StandardInput.WriteLineAsync(reply);
+                            await process.StandardInput.FlushAsync(CancellationToken.None);
+                        }
+                        catch (IOException)
+                        {
+                            // The agent is gone; what it leaves on stdout says why.
+                        }
+
+                        break;
+
                     case "result":
                         sawResult = true;
+                        if (asks)
+                        {
+                            // With stdin open the agent would wait for the next message.
+                            try { process.StandardInput.Close(); } catch (IOException) { }
+                        }
+
                         text = Text(root, "result") ?? "";
                         failed = root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True;
                         if (root.TryGetProperty("total_cost_usd", out var total) && total.TryGetDouble(out var usd))
@@ -155,16 +216,32 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
         }
     }
 
-    private static IEnumerable<string> Arguments(AgentRequest request)
+    private IEnumerable<string> Arguments(AgentRequest request)
     {
+        // No stage needs a connector. One that connects after the first request changes the tools
+        // the agent is told about, and with them everything the cache held of the session so far.
+        if (!config.AgentConnectors) yield return "--strict-mcp-config";
+
         yield return "-p";
         yield return "--output-format";
         yield return "stream-json";
         yield return "--verbose";
 
-        // Nobody is there to answer a permission prompt: what is not allowed below is refused.
         yield return "--permission-prompts";
-        yield return "none";
+        if (request.Permission is null)
+        {
+            // Nobody is there to answer a permission prompt: what is not allowed below is refused.
+            yield return "none";
+        }
+        else
+        {
+            // What would be a prompt at a terminal comes out on stdout and is answered on stdin.
+            yield return "host";
+            yield return "--permission-prompt-tool";
+            yield return "stdio";
+            yield return "--input-format";
+            yield return "stream-json";
+        }
 
         if (request.PermissionMode is not null)
         {
@@ -209,6 +286,60 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
         yield return Compact(request.JsonSchema);
     }
 
+    /// <summary>What the agent asks leave for, in words for the user.</summary>
+    private static ToolCall Call(JsonElement asked, string workingDirectory)
+    {
+        var tool = Text(asked, "tool_name") ?? "tool";
+        if (!asked.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Object)
+            return new ToolCall(tool, Text(asked, "description") ?? "", "");
+
+        if (Text(input, "file_path") is { } file)
+        {
+            // A file outside the worktree is named in full: where it lies is what the question is about.
+            var relative = Path.GetRelativePath(workingDirectory, file);
+            var subject = relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative) ? file : relative.Replace('\\', '/');
+            var detail = Text(input, "new_string") is { } after
+                ? Lines("- ", Text(input, "old_string") ?? "") + "\n" + Lines("+ ", after)
+                : Text(input, "content") ?? "";
+            return new ToolCall(tool, subject, Shorten(detail, 2000));
+        }
+
+        var command = Text(input, "command");
+        var what = Text(input, "description") ?? command ?? Text(input, "pattern") ?? Text(input, "url") ?? Text(asked, "description") ?? "";
+        return new ToolCall(tool, Shorten(what.ReplaceLineEndings(" "), 160), Shorten(command ?? input.GetRawText(), 2000));
+
+        static string Lines(string prefix, string text) =>
+            string.Join('\n', text.ReplaceLineEndings("\n").Split('\n').Select(line => prefix + line));
+    }
+
+    /// <summary>The answer to a question of the agent, as Claude Code reads it on stdin.</summary>
+    private static string Reply(string id, JsonElement asked, PermissionAnswer answer)
+    {
+        JsonObject response;
+        if (answer.Allowed)
+        {
+            response = new JsonObject { ["behavior"] = "allow" };
+            if (asked.TryGetProperty("input", out var input)) response["updatedInput"] = JsonNode.Parse(input.GetRawText());
+        }
+        else
+        {
+            var reason = answer.Reason.Trim();
+            response = new JsonObject
+            {
+                ["behavior"] = "deny",
+                ["message"] = "The user was asked and did not allow this."
+                              + (reason.Length > 0 ? $" They say: {reason}" : "")
+                              + " Do not try to get the same done another way. Go on without it, and say in your result what you could not do.",
+            };
+        }
+
+        return new JsonObject
+        {
+            ["type"] = "control_response",
+            ["response"] = new JsonObject { ["subtype"] = "success", ["request_id"] = id, ["response"] = response },
+        }.ToJsonString();
+    }
+
     private static string Compact(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -224,7 +355,8 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
                 var first = (Text(block, "text") ?? "")
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .FirstOrDefault();
-                return string.IsNullOrEmpty(first) ? null : Shorten(first, 110);
+                // What the agent says is the heading of what it does next: it gets room for a sentence or two.
+                return string.IsNullOrEmpty(first) ? null : Shorten(first, 220);
 
             case "tool_use":
                 var name = Text(block, "name") ?? "tool";

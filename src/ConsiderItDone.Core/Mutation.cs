@@ -61,6 +61,12 @@ public sealed class Mutant
     /// <summary>What the outcome rests on, in a sentence.</summary>
     public string OutcomeNote { get; set; } = "";
 
+    /// <summary>
+    /// The tests named for it that were not run against it: those that do not pass with nothing
+    /// changed, or are not there. They say nothing about the fault.
+    /// </summary>
+    public List<MutantTest> NotRun { get; set; } = [];
+
     public bool Survived => Outcome == MutantOutcome.Survived;
 }
 
@@ -191,6 +197,7 @@ public sealed class MutationRunner(string root, CidConfig config, ShellRunner sh
     private async Task RunAsync(Mutant mutant, CancellationToken ct)
     {
         var tests = mutant.Tests.Where(test => _passesUnchanged.GetValueOrDefault(Key(test))).DistinctBy(Key).ToList();
+        mutant.NotRun = mutant.Tests.Where(test => !_passesUnchanged.GetValueOrDefault(Key(test))).DistinctBy(Key).ToList();
         if (tests.Count == 0)
         {
             Set(mutant, MutantOutcome.Invalid, mutant.Tests.Count == 0

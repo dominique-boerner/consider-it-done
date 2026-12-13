@@ -84,6 +84,20 @@ public sealed class CidConfig
     public int AgentTimeoutMinutes { get; set; } = 60;
 
     /// <summary>
+    /// Whether the agents get the connectors (MCP servers) of the user's Claude Code. Off, because
+    /// no stage needs one and they cost: they connect while the agent already works, which makes it
+    /// read its whole session anew at full price, with every call.
+    /// </summary>
+    public bool AgentConnectors { get; set; }
+
+    /// <summary>
+    /// Whether the user is asked before an agent changes a file or runs a command, as Claude Code
+    /// asks at a terminal. Off, the implementer edits and runs what it is allowed to and is refused
+    /// the rest. For where nothing may be allowed in advance.
+    /// </summary>
+    public bool AskPermission { get; set; }
+
+    /// <summary>
     /// The built-in tools the implementer has at all. Claude Code describes every tool it offers
     /// in every step, and its full set costs about twice the context of this one. An empty list
     /// leaves Claude Code's full set, with subagents, the web and the rest.

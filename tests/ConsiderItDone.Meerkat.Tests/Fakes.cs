@@ -71,7 +71,22 @@ internal sealed class FakeAgent : IAgentRunner
 {
     public List<string> Calls { get; } = [];
 
-    public Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
+    /// <summary>What the implementer was told when it asked before a change and before a command.</summary>
+    public List<PermissionAnswer> Answers { get; } = [];
+
+    public async Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
+    {
+        // Where it has someone to ask, the implementer asks before it writes and before it runs the tests.
+        if (request is { Name: "implementation", Permission: { } ask })
+        {
+            Answers.Add(await ask(new ToolCall("Write", "greeting.txt", "hello"), ct));
+            Answers.Add(await ask(new ToolCall("Bash", "Run the tests", "dotnet test tests/Greeting.Tests --no-build"), ct));
+        }
+
+        return await Play(request, onActivity);
+    }
+
+    private Task<AgentResult> Play(AgentRequest request, Action<string> onActivity)
     {
         Calls.Add(request.Name);
         onActivity($"working on {request.Name}");

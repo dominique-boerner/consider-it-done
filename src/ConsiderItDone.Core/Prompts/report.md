@@ -40,11 +40,12 @@ you need cannot be made without it, and do not read the change through.
 
 ## What to return
 
-`title`: short, in the style of this repository's commit subjects.
+`title`: short, in the style of this repository's commit subjects, and in the same language as
+the body.
 
 `body`: Markdown with these sections and nothing else. No introduction before the first.
-If a language is asked for at the end of this prompt, the headings are in that language too:
-translate them, as you would say them to a colleague.
+The headings are in the language named at the end of this prompt too: translate them, as you
+would say them to a colleague.
 
 - `## Changes`: the technical changes, one bullet each, eight at most. A bullet is one
   sentence, two where the reason is not obvious: what is different now. It is not a list of
@@ -80,5 +81,4 @@ Rules:
 - You did none of the work you report. Where the journal or the implementer says "I", write
   who it was.
 - Name a type or a file only where the reader needs it to find the place.
-- Write in the language of this repository's commit history.
 - No attribution footer, no mention of which tool wrote this.
