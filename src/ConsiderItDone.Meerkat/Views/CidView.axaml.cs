@@ -9,12 +9,26 @@ namespace ConsiderItDone.Meerkat.Views;
 
 public partial class CidView : UserControl
 {
-    public CidView() => InitializeComponent();
+    public CidView()
+    {
+        InitializeComponent();
+
+        // Over a card or a button the pointer belongs to them, so the dots behind follow it on the way down, whoever handles it.
+        AddHandler(PointerMovedEvent, (_, e) => Dots.Pointer = e.GetPosition(Dots), RoutingStrategies.Tunnel, handledEventsToo: true);
+        PointerExited += (_, _) => Dots.Pointer = null;
+    }
 
     /// <summary>Opens the settings of Meerkat, where the repositories are named.</summary>
     public Action? OpenSettings { get; init; }
 
     private void OnOpenSettings(object? sender, RoutedEventArgs e) => OpenSettings?.Invoke();
+
+    private void OnRepositoryChosen(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: RepositoryChoice choice } || DataContext is not PageViewModel page) return;
+        page.Repository = choice;
+        RepositoryPicker.IsChecked = false;
+    }
 
     private async void OnCopyPrClick(object? sender, RoutedEventArgs e)
     {

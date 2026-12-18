@@ -74,7 +74,7 @@ internal static class Headless
     }
 
     /// <summary>Saves what the window shows, where CID_PICTURES names a folder: to look at a page without Meerkat.</summary>
-    public static void Picture(Window window, string name)
+    public static void Picture(TopLevel window, string name)
     {
         if (Environment.GetEnvironmentVariable("CID_PICTURES") is not { Length: > 0 } folder) return;
         Settle();

@@ -1,5 +1,13 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using ConsiderItDone.Core;
 using ConsiderItDone.Meerkat.ViewModels;
+using ConsiderItDone.Meerkat.Views;
 using Meerkat.Abstractions;
 using Meerkat.Abstractions.Notes;
 
@@ -18,6 +26,7 @@ public sealed class WidgetTests : IDisposable
 
     public WidgetTests()
     {
+        PageViewModel.LookAtTheLight = null;
         _repo = Path.Combine(_root, "repo");
         _store = new RunStore(Path.Combine(_root, "home"));
         Directory.CreateDirectory(_repo);
@@ -62,8 +71,17 @@ public sealed class WidgetTests : IDisposable
         Assert.True(page.Start.CanExecute(null));
         page.Start.Execute(null);
 
+        // Setting the run up takes a moment. Meanwhile the light runs round the field, and neither the task nor a second click can change what was sent.
+        var frame = window.GetVisualDescendants().OfType<GlowFrame>().Single();
+        Assert.True(page.IsStarting);
+        Assert.True(frame.IsSpinning);
+        Assert.False(page.Start.CanExecute(null));
+
         // The analyst asks; the status bar says that the run waits.
         await Headless.Until(() => page.Selected?.Prompt is QuestionsPrompt, "the question of the analyst");
+        Assert.False(page.IsStarting);
+        Assert.False(frame.IsSpinning);
+        Assert.Equal(0, frame.Progress);
         Assert.Contains("Which greeting?", window.Texts());
         Assert.Equal(WidgetSeverity.Warning, widget.Status!.Severity);
         var alert = Assert.Single(widget.Alerts);
@@ -141,12 +159,15 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("", page.TaskText);
         Headless.Picture(window, "done");
 
-        // "New run" leads back to the field for a task; what ended waits under "Earlier runs".
+        // "New run" leads back to the field for a task; what ended waits behind the button for earlier runs.
         page.Selected.NewRun.Execute(null);
         Headless.Settle();
         Assert.True(page.IsComposing);
         Assert.Contains("What should be done?", window.Texts());
-        Assert.Contains("Earlier runs", window.Texts());
+        var history = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "HistoryButton");
+        Assert.True(history.IsEffectivelyVisible);
+        Assert.Equal("Earlier runs", ToolTip.GetTip(history));
+        Assert.DoesNotContain("Earlier runs", window.Texts());
         Assert.Equal(1, page.EarlierCount);
 
         window.Close();
@@ -207,8 +228,6 @@ public sealed class WidgetTests : IDisposable
         await widget.StartAsync(default);
         var window = Headless.Show(widget.View, height: 1000);
         await Headless.Until(() => widget.Page.EarlierCount == 1, "the run on disk");
-        widget.Page.ToggleEarlier.Execute(null);
-        Headless.Settle();
         widget.Page.Earlier[0].Select.Execute(null);
         await Headless.Until(() => widget.Page.Selected?.HasJournal == true, "the journal of the run");
         var run = widget.Page.Selected!;
@@ -266,18 +285,32 @@ public sealed class WidgetTests : IDisposable
         var widget = Widget();
         await widget.StartAsync(default);
         var window = Headless.Show(widget.View, height: 1000);
-        // What ended before is not brought up by itself: it waits, folded, below the field for a task.
+        // What ended before is not brought up by itself: it waits in a menu next to the heading of the field for a task.
         await Headless.Until(() => widget.Page.EarlierCount == 1, "the run on disk");
         Assert.True(widget.Page.IsComposing);
         Assert.DoesNotContain("Plugins: the page of a plugin", window.Texts());
-        widget.Page.ToggleEarlier.Execute(null);
+        var history = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "HistoryButton");
+        var menu = window.GetVisualDescendants().OfType<Popup>().Single(popup => popup.Name == "EarlierMenu");
+        history.IsChecked = true;
         Headless.Settle();
-        Assert.Contains("Plugins: the page of a plugin names what it can do", window.Texts());
+        Assert.True(menu.IsOpen);
+        Assert.True(widget.Page.IsEarlierOpen);
+        Assert.Contains("Plugins: the page of a plugin names what it can do", menu.Child!.Texts());
+        Assert.Contains("8m 45s", menu.Child!.Texts());
         Headless.Picture(window, "start");
+
+        // A run chosen there comes into view, and the menu goes.
         widget.Page.Earlier[0].Select.Execute(null);
+        Headless.Settle();
+        Assert.False(widget.Page.IsEarlierOpen);
+        Assert.False(menu.IsOpen);
         await Headless.Until(() => widget.Page.Selected?.HasJournal == true, "the journal of the run");
         var run = widget.Page.Selected!;
         var texts = window.Texts();
+
+        // Below a run there is no list of the others: they are a click away from the field for a task.
+        Assert.False(widget.Page.ShowsEarlier);
+        Assert.DoesNotContain("Earlier runs", texts);
 
         // The result: state, time and cost in the head, and one button, which leads to the pull request.
         Assert.Equal("Pull request open", run.StatusLabel);
@@ -733,6 +766,205 @@ public sealed class WidgetTests : IDisposable
         Assert.All(page.Options, option => Assert.IsType<WidgetToggleOption>(option));
         window.Close();
         return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void A_dot_lights_up_the_more_the_nearer_it_is_to_the_pointer()
+    {
+        var pointer = new Point(100, 100);
+        var lights = Enumerable.Range(0, 9).Select(step => DotGrid.Light(new Point(100 + (step * DotGrid.Reach / 8), 100), pointer)).ToList();
+
+        Assert.Equal(1, lights[0]);
+        Assert.Equal(0, lights[^1]);
+        Assert.Equal(lights.OrderByDescending(light => light), lights);
+        Assert.Equal(0.5, lights[4], precision: 6);
+        Assert.Equal(0, DotGrid.Light(new Point(100, 100 + (2 * DotGrid.Reach)), pointer));
+    }
+
+    [Fact]
+    public Task The_dots_behind_the_page_follow_the_pointer_also_over_a_card() => Headless.Run(async () =>
+    {
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var dots = window.GetVisualDescendants().OfType<DotGrid>().Single();
+        Assert.Null(dots.Pointer);
+
+        // The field for the task lies on a card and takes the pointer for itself.
+        var field = window.GetVisualDescendants().OfType<TextBox>().First(box => box.IsEffectivelyVisible);
+        var overTheField = field.TranslatePoint(new Point(40, 12), window)!.Value;
+        window.MouseMove(overTheField);
+        Headless.Settle();
+        Assert.Equal(window.TranslatePoint(overTheField, dots), dots.Pointer);
+
+        var belowTheCard = new Point(320, 600);
+        window.MouseMove(belowTheCard);
+        Headless.Settle();
+        Assert.Equal(window.TranslatePoint(belowTheCard, dots), dots.Pointer);
+        Headless.Picture(window, "dots");
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task The_field_for_a_task_lights_up_while_it_has_the_focus() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, height: 360);
+        var frame = window.GetVisualDescendants().OfType<GlowFrame>().Single();
+        var field = window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TaskInput");
+        Assert.False(frame.IsLit);
+        Assert.Equal(0, frame.Progress);
+        Assert.Contains("Paste an issue, or say it in a sentence.", window.Texts());
+        Headless.Picture(window, "field");
+
+        field.Focus();
+        Headless.Settle();
+        Assert.True(frame.IsLit);
+        widget.Page.TaskText = "Add a greeting";
+        Headless.Picture(window, "field-focused");
+
+        // The button to send is an arrow; what it does is its name.
+        var send = window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "StartButton");
+        Assert.Equal("Consider it done", ToolTip.GetTip(send));
+        Assert.Equal("Consider it done", AutomationProperties.GetName(send));
+        Assert.True(send.IsEffectivelyEnabled);
+
+        // Halfway round, in the opposite corner, as on its way while a run is set up.
+        frame.Progress = 0.5;
+        Headless.Picture(window, "field-turning");
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task The_repository_of_a_run_is_chosen_in_a_menu_that_pops_up_from_the_field() => Headless.Run(async () =>
+    {
+        var other = Path.Combine(_root, "other");
+        Directory.CreateDirectory(other);
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo, other] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, height: 420);
+        var page = widget.Page;
+        var picker = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "RepositoryPicker");
+        var menu = window.GetVisualDescendants().OfType<Popup>().Single(popup => popup.Name == "RepositoryMenu");
+
+        // The field names where the run would work, and nothing more until it is asked.
+        Assert.Equal("repo", page.Repository!.Name);
+        Assert.Equal([true, false], page.Repositories.Select(choice => choice.IsChosen));
+        Assert.Contains("repo", window.Texts());
+        Assert.False(menu.IsOpen);
+
+        picker.IsChecked = true;
+        Headless.Settle();
+        Assert.True(menu.IsOpen);
+        var rows = menu.Child!.GetVisualDescendants().OfType<Button>().ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(other, menu.Child!.Texts());
+        Headless.Picture(TopLevel.GetTopLevel(menu.Child)!, "repository-menu");
+
+        // A choice is taken at once, and the menu goes.
+        rows[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Headless.Settle();
+        Assert.Equal("other", page.Repository!.Name);
+        Assert.Equal([false, true], page.Repositories.Select(choice => choice.IsChosen));
+        Assert.False(picker.IsChecked);
+        Assert.False(menu.IsOpen);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    private static readonly TimeSpan Frame = TimeSpan.FromSeconds(1.0 / 60);
+    private static readonly TimeSpan Round = TimeSpan.FromSeconds(1.6);
+
+    [Fact]
+    public void The_light_of_a_glow_frame_gets_up_to_its_pace_gently()
+    {
+        var motion = GlowFrame.Motion.Still;
+        var speeds = new List<double>();
+        for (var frame = 0; frame < 60; frame++)
+        {
+            motion = GlowFrame.Step(motion, spinning: true, Frame, Round);
+            speeds.Add(motion.Speed);
+        }
+
+        // It starts slowly, speeds up in small steps and then keeps the pace of once round in a round.
+        Assert.True(speeds[0] < 0.05);
+        Assert.All(speeds.Zip(speeds.Skip(1)), pair => Assert.InRange(pair.Second - pair.First, 0, 0.03));
+        Assert.Equal(1 / Round.TotalSeconds, motion.Speed, precision: 6);
+        var before = motion.Position;
+        for (var frame = 0; frame < 96; frame++) motion = GlowFrame.Step(motion, spinning: true, Frame, Round);
+        Assert.Equal(1, motion.Position - before, precision: 4);
+    }
+
+    [Theory]
+    [InlineData(0.01)]
+    [InlineData(0.3)]
+    [InlineData(0.85)]
+    [InlineData(2.5)]
+    public void Once_the_spinning_ends_the_light_runs_on_into_its_corner_and_slows_down_there(double seconds)
+    {
+        var motion = GlowFrame.Motion.Still;
+        for (var time = TimeSpan.Zero; time < TimeSpan.FromSeconds(seconds); time += Frame) motion = GlowFrame.Step(motion, spinning: true, Frame, Round);
+
+        var positions = new List<double> { motion.Position };
+        var speeds = new List<double> { motion.Speed };
+        for (var frame = 0; frame < 600 && motion != GlowFrame.Motion.Still; frame++)
+        {
+            motion = GlowFrame.Step(motion, spinning: false, Frame, Round);
+            positions.Add(motion.Position);
+            speeds.Add(motion.Speed);
+        }
+
+        // It comes to rest in its corner within about a round, never runs back, and its speed
+        // falls off in small steps rather than at once.
+        Assert.Equal(GlowFrame.Motion.Still, motion);
+        Assert.True(positions.Count * Frame < Round + GlowFrame.SpeedUp + GlowFrame.SlowDown);
+        var moving = positions.Take(positions.Count - 1).ToList();
+        Assert.All(moving.Zip(moving.Skip(1)), pair => Assert.True(pair.Second >= pair.First));
+        var last = moving[^1];
+        Assert.InRange(Math.Ceiling(last) - last, 0, 0.01);
+        var slowing = speeds.Take(speeds.Count - 1).ToList();
+        Assert.All(slowing.Zip(slowing.Skip(1)), pair => Assert.True(pair.First - pair.Second < 0.06));
+    }
+
+    [Fact]
+    public void A_light_that_slows_down_picks_up_again_when_the_spinning_starts_again()
+    {
+        var motion = GlowFrame.Motion.Still;
+        for (var frame = 0; frame < 60; frame++) motion = GlowFrame.Step(motion, spinning: true, Frame, Round);
+        for (var frame = 0; frame < 70; frame++) motion = GlowFrame.Step(motion, spinning: false, Frame, Round);
+        var slowed = motion.Speed;
+        Assert.True(slowed < 1 / Round.TotalSeconds);
+
+        motion = GlowFrame.Step(motion, spinning: true, Frame, Round);
+        Assert.Null(motion.Rest);
+        Assert.True(motion.Speed > slowed);
+    }
+
+    [Fact]
+    public Task A_glow_frame_moves_its_light_while_it_spins_and_brings_it_back_round_when_it_stops() => Headless.Run(async () =>
+    {
+        var frame = new GlowFrame { Width = 400, Height = 120 };
+        var window = Headless.Show(frame, 440, 160);
+
+        frame.IsSpinning = true;
+        Headless.Settle();
+        await Task.Delay(300);
+        Headless.Settle();
+        Assert.NotEqual(0, frame.Progress);
+
+        // It does not jump back: it runs on round the edge into its corner.
+        frame.IsSpinning = false;
+        Assert.NotEqual(0, frame.Progress);
+        await Headless.Until(() => frame.Progress == 0, "the light back in its corner");
+        window.Close();
     });
 
     private CidWidget Widget() => new(_overlay, _settings, _commands, _app, _store, _ => _agent);

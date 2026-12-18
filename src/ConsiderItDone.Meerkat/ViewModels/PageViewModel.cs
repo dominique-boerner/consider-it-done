@@ -4,18 +4,29 @@ using ConsiderItDone.Core;
 namespace ConsiderItDone.Meerkat.ViewModels;
 
 /// <summary>A repository runs can be started in, as the user entered it in the settings.</summary>
-public sealed record RepositoryChoice(string Path)
+public sealed class RepositoryChoice(string path) : Observable
 {
-    public string Name { get; } = System.IO.Path.GetFileName(Path.TrimEnd('\\', '/'));
+    private bool _isChosen;
+
+    public string Path { get; } = path;
+
+    public string Name { get; } = System.IO.Path.GetFileName(path.TrimEnd('\\', '/'));
+
+    /// <summary>The one the next run is started in; the menu of the field marks it.</summary>
+    public bool IsChosen
+    {
+        get => _isChosen;
+        set => Set(ref _isChosen, value);
+    }
 
     public override string ToString() => Name;
 }
 
 /// <summary>
 /// The page of the widget. It shows one thing at a time, the one that counts now: the field for a
-/// task, the run at work or its question, or what came of it. Earlier runs wait folded below. It
-/// knows the runs of this Meerkat from the host and all others, such as those started at a
-/// terminal, from disk.
+/// task, the run at work or its question, or what came of it. Earlier runs wait in a menu next to
+/// the field for a task. It knows the runs of this Meerkat from the host and all others, such as
+/// those started at a terminal, from disk.
 /// </summary>
 public sealed class PageViewModel : Observable
 {
@@ -39,7 +50,6 @@ public sealed class PageViewModel : Observable
         _host = host;
         _openUrl = openUrl;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
-        ToggleEarlier = new Command(() => IsEarlierOpen = !IsEarlierOpen);
         _host.Changed += Merge;
     }
 
@@ -76,6 +86,7 @@ public sealed class PageViewModel : Observable
             if (previous is not null) previous.IsSelected = false;
             if (value is not null) value.IsSelected = true;
             Raise(nameof(HasSelected), nameof(IsComposing));
+            IsEarlierOpen = false;
             RefreshEarlier();
             if (value is null) return;
             value.LoadDetails();
@@ -100,20 +111,15 @@ public sealed class PageViewModel : Observable
 
     public int EarlierCount => Earlier.Count;
 
-    /// <summary>Earlier runs are offered where nothing is at work: next to the field for a task and below a result.</summary>
-    public bool ShowsEarlier => Earlier.Count > 0 && Selected?.IsActive != true;
+    /// <summary>Earlier runs are offered next to the field for a task, in a menu; a run in view has no use for them.</summary>
+    public bool ShowsEarlier => IsComposing && Earlier.Count > 0;
 
+    /// <summary>Whether the menu of earlier runs is open. Choosing one of them closes it.</summary>
     public bool IsEarlierOpen
     {
         get => _earlierOpen;
-        private set
-        {
-            if (Set(ref _earlierOpen, value)) Raise(nameof(EarlierArrow));
-        }
+        set => Set(ref _earlierOpen, value);
     }
-
-    public string EarlierArrow => IsEarlierOpen ? "▾" : "▸";
-    public Command ToggleEarlier { get; }
 
     /// <summary>Back to the field for a task. A run at work stays in view: it is the one thing that counts.</summary>
     public void NewRun()
@@ -148,7 +154,9 @@ public sealed class PageViewModel : Observable
         get => _repository;
         set
         {
-            if (Set(ref _repository, value)) Start.Refresh();
+            if (!Set(ref _repository, value)) return;
+            foreach (var choice in Repositories) choice.IsChosen = choice == value;
+            Start.Refresh();
         }
     }
 
@@ -172,7 +180,24 @@ public sealed class PageViewModel : Observable
 
     public bool HasStartMessage => StartMessage.Length > 0;
 
-    public bool CanStart => !_starting && Repository is not null && TaskText.Trim().Length > 0;
+    /// <summary>
+    /// While a run is set up: the repository is read and a worktree added, which takes a moment
+    /// before the run can be shown. The field says meanwhile that something happens.
+    /// </summary>
+    public bool IsStarting
+    {
+        get => _starting;
+        private set
+        {
+            if (Set(ref _starting, value)) Start.Refresh();
+        }
+    }
+
+    public bool CanStart => !IsStarting && Repository is not null && (LookAtTheLight is not null || TaskText.Trim().Length > 0);
+
+    // TEMPORARY, to look at the light round the field in Meerkat: a click turns it for this long and
+    // starts no run. Set to null by the tests; to be taken out before this is committed.
+    public static TimeSpan? LookAtTheLight { get; set; } = TimeSpan.FromSeconds(10);
 
     public Command Start { get; }
 
@@ -279,8 +304,14 @@ public sealed class PageViewModel : Observable
     private async Task StartFromPageAsync()
     {
         if (Repository is null) return;
-        _starting = true;
-        Start.Refresh();
+        IsStarting = true;
+        if (LookAtTheLight is { } look)
+        {
+            await Task.Delay(look);
+            IsStarting = false;
+            return;
+        }
+
         StartMessage = "";
         try
         {
@@ -293,8 +324,7 @@ public sealed class PageViewModel : Observable
         }
         finally
         {
-            _starting = false;
-            Start.Refresh();
+            IsStarting = false;
         }
     }
 
@@ -302,9 +332,8 @@ public sealed class PageViewModel : Observable
     private async Task RetryAsync(RunViewModel run)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
-        if (_starting) return;
-        _starting = true;
-        Start.Refresh();
+        if (IsStarting) return;
+        IsStarting = true;
         try
         {
             await StartAsync(run.State.RepoPath, run.Task);
@@ -315,8 +344,7 @@ public sealed class PageViewModel : Observable
         }
         finally
         {
-            _starting = false;
-            Start.Refresh();
+            IsStarting = false;
         }
     }
 

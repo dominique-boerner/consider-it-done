@@ -278,7 +278,7 @@ release is the same for every system and is started with `dotnet`.
   is done its result first: the pull request text, what to look at in the review, and the journal
   folded by stage. Questions of the analyst, the plan, findings that stay, the pull request and
   each step an agent needs your leave for are answered there. Other runs that work or
-  wait are named above the one in view; earlier ones are folded below.
+  wait are named above the one in view; earlier ones are in a menu next to the field for a task.
 - **The settings** name the repositories runs may work in. "Edit" opens what holds for the runs
   in one: the language, and mutation testing with the commands for it. "Save" writes it to the
   `.cid.json` of the repository, which `cid` at a terminal reads as well.
