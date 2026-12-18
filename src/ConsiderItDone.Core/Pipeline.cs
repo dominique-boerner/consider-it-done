@@ -1307,9 +1307,10 @@ public sealed class Pipeline
         if (forTheRun) _state.EditsAllowed = true;
         Publish();
 
+        // A step of the run, not a decision: those are the user's answers to the plan, the review and publishing.
         Chat(
             stage.Id,
-            ChatKind.Decided,
+            ChatKind.Permission,
             answer.Allowed
                 ? $"Allowed the {agent} agent to use {call.Tool}: {call.Subject}" + (forTheRun ? ", and to change files from now on without asking." : "")
                 : $"Did not allow the {agent} agent to use {call.Tool}: {call.Subject}" + (answer.Reason.Trim() is { Length: > 0 } why ? $"\n\n{why}" : ""));
