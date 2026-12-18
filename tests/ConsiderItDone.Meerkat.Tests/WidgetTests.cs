@@ -317,9 +317,11 @@ public sealed class WidgetTests : IDisposable
         Entry(StageId.Analysis, JournalKind.Assumption, "No new contract is needed.");
         Entry(StageId.Analysis, JournalKind.Human, "Plan approved.");
         Entry(StageId.Implementation, JournalKind.Human, "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.");
+        Entry(StageId.Implementation, JournalKind.Human, "Did not allow the implementation agent to use Bash: Run the tests. Said why: Not on this machine.");
         Entry(StageId.Implementation, JournalKind.Decision, "Three tests instead of one.");
         Entry(StageId.Implementation, JournalKind.Deviation, "`AbilityDetailsText` changed, which the plan did not foresee.");
         Entry(StageId.Implementation, JournalKind.Open, "Whether another pull request is open could not be looked up.");
+        Entry(StageId.Review, JournalKind.Human, "Allowed another review round.");
         Entry(StageId.Review, JournalKind.Note, "Round 1: nothing found.");
 
         var widget = Widget();
@@ -387,13 +389,22 @@ public sealed class WidgetTests : IDisposable
         var items = run.Conversation.Items;
         var decisions = items.OfType<DecisionMessage>().ToList();
         Assert.Equal(
-            [("DECISION", "Plan approved.", true), ("DECISION", "Three tests instead of one.", false), ("DEVIATION FROM THE PLAN", "`AbilityDetailsText` changed, which the plan did not foresee.", false)],
+            [
+                ("DECISION", "Plan approved.", true),
+                ("DECISION", "Allowed another review round.", true),
+                ("DECISION", "Three tests instead of one.", false),
+                ("DEVIATION FROM THE PLAN", "`AbilityDetailsText` changed, which the plan did not foresee.", false),
+            ],
             decisions.Select(decision => (decision.Label, decision.Text, decision.IsYours)));
-        Assert.Equal("Implementer", decisions[1].Who);
-        // A step the user allowed an agent is none of them, in a run written before it was told apart as well.
-        Assert.Contains(
-            items.OfType<NoteMessage>(),
-            note => note.Text == "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.");
+        Assert.Equal("Implementer", decisions[2].Who);
+        // A step the user allowed an agent or refused it is none of them, in a run written before it
+        // was told apart as well; another review round still is one.
+        Assert.Equal(
+            [
+                "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.",
+                "Did not allow the implementation agent to use Bash: Run the tests. Said why: Not on this machine.",
+            ],
+            items.OfType<NoteMessage>().Select(note => note.Text).Where(text => text.Contains("agent to")));
         Assert.Contains("Three tests instead of one.", texts);
         Assert.Contains("AbilityDetailsText changed, which the plan did not foresee.", texts);
         var assumptions = Assert.Single(items.OfType<GroupMessage>(), group => group.Kind == JournalKind.Assumption);
@@ -403,7 +414,7 @@ public sealed class WidgetTests : IDisposable
 
         // The filters narrow it: to the decisions alone, without the last card; to what is left open,
         // which is the last card alone; and back to all of it.
-        Assert.Equal(("Decisions · 3", "Open · 1 follow-up"), (run.DecisionsLabel, run.OpenLabel));
+        Assert.Equal(("Decisions · 4", "Open · 1 follow-up"), (run.DecisionsLabel, run.OpenLabel));
         Assert.True(run.HasFilters);
         run.ShowDecisions.Execute(null);
         Headless.Settle();
