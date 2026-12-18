@@ -320,8 +320,10 @@ release is the same for every system and is started with `dotnet`.
   looking, until you have opened it once. Below are the runs at work, each with what its agent does
   right now. A search narrows it. What ended and was looked at is in a menu behind the clock next to
   the heading, the newest first, each with its last word; a run that was aborted is shown in
-  neither. No run is brought into view by itself; a click on one opens it, and the arrow at its
-  head leads back.
+  neither. No run is brought into view by itself, not even one just started: sent from the field,
+  it joins the list, and the field is empty for the next task; started from a run in view
+  ("Retry", or a point it left open), the page goes back to the list once it is set up. A click
+  on a run opens it, and the arrow at its head leads back.
 - **The page** shows one run at a time. A run is a conversation: at the head its task, how it
   stands and its stages in a line; below, each agent in a bubble of its own with what it said and
   handed on, and what is at work right now. What they write is shown as they mean it: lists,
@@ -345,7 +347,8 @@ release is the same for every system and is started with `dotnet`.
   allow whatever the agents ask leave for, for every run (see the configuration).
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it.
-- **The menu of a note** gets an entry per repository: the note becomes the task.
+- **The menu of a note** gets an entry per repository: the note becomes the task, and the widget
+  opens on the list, where the run joins the others.
 - **Runs started at a terminal** show up too, with their pipeline and journal. They are answered
   in their terminal; Meerkat says that they wait.
 
