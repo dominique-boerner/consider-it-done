@@ -112,6 +112,7 @@ public sealed class PlanPrompt : Observable
         Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
         Assumptions = analysis.Assumptions;
         OutOfScope = analysis.OutOfScope;
+        Overlaps = analysis.Overlaps;
         Unclear = analysis.Questions.Select(q => q.Question).ToList();
         Approve = new Command(() => answer(new PlanDecision(PlanChoice.Approve)));
         Revise = new Command(() => answer(new PlanDecision(PlanChoice.Revise, Feedback.Trim())), () => Feedback.Trim().Length > 0);
@@ -130,6 +131,10 @@ public sealed class PlanPrompt : Observable
     public bool HasAssumptions => Assumptions.Count > 0;
     public IReadOnlyList<string> OutOfScope { get; }
     public bool HasOutOfScope => OutOfScope.Count > 0;
+
+    /// <summary>Where the plan meets another run at work in the repository, and what follows for the order.</summary>
+    public IReadOnlyList<string> Overlaps { get; }
+    public bool HasOverlaps => Overlaps.Count > 0;
     public IReadOnlyList<string> Unclear { get; }
     public bool HasUnclear => Unclear.Count > 0;
 

@@ -212,6 +212,9 @@ public sealed class Pipeline
     {
         while (true)
         {
+            // Other runs and other people push while this one works: the review sees the change as
+            // it would be merged now.
+            await CatchUpAsync(ct);
             await ReviewAsync(requirements, unnoticed, ct);
             unnoticed = [];
             if (Inbox.HasMail) continue;
@@ -230,7 +233,7 @@ public sealed class Pipeline
         var session = Guid.NewGuid().ToString();
         var analysis = await CallAsync<AnalysisResult>(
             StageId.Analysis,
-            ReadOnly("analysis", "analysis", _prompts.Fill("analysis", ("task", _state.Task)), Schemas.Analysis, session),
+            ReadOnly("analysis", "analysis", _prompts.Fill("analysis", ("task", _state.Task), ("others", await OthersAsync(ct))), Schemas.Analysis, session),
             ct);
 
         var clarifications = new List<(string Question, string Answer)>();
@@ -238,6 +241,8 @@ public sealed class Pipeline
         string requirements;
         while (true)
         {
+            // Kept for the analysts of runs that start beside this one.
+            _store.Write(_state.Id, "analysis.json", JsonSerializer.Serialize(analysis, Json.Indented));
             if (analysis.Questions.Count > 0 && questionRounds < MaxQuestionRounds)
             {
                 questionRounds++;
@@ -308,11 +313,46 @@ public sealed class Pipeline
         if (analysis.Blocker.Trim().Length > 0)
             Journal(StageId.Analysis, JournalKind.Open, $"The analyst saw a reason not to go on: {analysis.Blocker.Trim()}");
         JournalAll(StageId.Analysis, JournalKind.Assumption, analysis.Assumptions);
+        JournalAll(StageId.Analysis, JournalKind.Note, analysis.Overlaps.Select(overlap => $"Meets another run at work: {overlap.Trim()}"));
         foreach (var question in analysis.Questions)
             Journal(StageId.Analysis, JournalKind.Open, $"Not clarified, left to the implementer: {question.Question}");
         Journal(StageId.Analysis, JournalKind.Human, "Approved the plan.");
         End(StageId.Analysis, StageStatus.Done, Count(analysis.Plan.Count, "step"));
         return requirements;
+    }
+
+    /// <summary>
+    /// The other runs at work in this repository, for the analyst to compare with: what each plans,
+    /// as far as its analyst got, and what it changed so far.
+    /// </summary>
+    private async Task<string> OthersAsync(CancellationToken ct)
+    {
+        var others = new List<(RunState, AnalysisResult?, IReadOnlyList<string>)>();
+        var repository = new Git(_state.RepoPath);
+        foreach (var run in _store.List())
+        {
+            if (run.Id == _state.Id || !run.IsActive || run.IsInterrupted()
+                || !string.Equals(Path.GetFullPath(run.RepoPath), Path.GetFullPath(_state.RepoPath), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            AnalysisResult? analysis = null;
+            var path = _store.FilePath(run.Id, "analysis.json");
+            try
+            {
+                if (File.Exists(path)) analysis = JsonSerializer.Deserialize<AnalysisResult>(RunStore.ReadShared(path), Json.Indented);
+            }
+            catch (Exception e) when (e is JsonException or IOException)
+            {
+            }
+
+            var changed = run.BaseCommit.Length > 0
+                ? Lines(await repository.TryLineAsync(ct, "diff", "--name-only", run.BaseCommit, run.Branch) ?? "")
+                : [];
+            others.Add((run, analysis, changed));
+            if (others.Count == 8) break;
+        }
+
+        return Texts.Others(others);
     }
 
     // ---- Implementation ---------------------------------------------------------------------
@@ -815,6 +855,9 @@ public sealed class Pipeline
         var letters = Inbox.TakeAll();
         if (letters.Count == 0) return false;
 
+        // What the user asks for now was not there when they said to publish: they see it before it goes out.
+        _publishAllowed = false;
+
         var requests = letters
             .Select(text => new Finding { Id = $"U{++_requests}", Severity = "blocking", Title = "Asked for by the user", Detail = text.Trim() })
             .ToList();
@@ -888,6 +931,157 @@ public sealed class Pipeline
     /// <summary>What the user asked for after the analysis, counted for the ids U1, U2 and so on.</summary>
     private int _requests;
 
+    // ---- Catching up ------------------------------------------------------------------------
+
+    /// <summary>What bringing the branch up to date came to.</summary>
+    private enum CatchUp
+    {
+        /// <summary>Nothing came in, or there is nothing to compare with.</summary>
+        None,
+
+        /// <summary>What came in fits, and the implementer changed nothing for it: the change is the one reviewed.</summary>
+        Clean,
+
+        /// <summary>The implementer resolved conflicts or fixed what the two broke together: the change is not the one reviewed.</summary>
+        Changed,
+    }
+
+    /// <summary>
+    /// Brings the branch up to date with the branch its pull request goes to, as the remote has it
+    /// now: other runs and other people push there while this one works, and a pull request that
+    /// cannot be merged is work left to the user. A branch nobody has seen yet is rebased where
+    /// that goes without a conflict, so its history stays a line; otherwise what came in is merged,
+    /// which a pushed branch needs, and the implementer resolves the conflicts, as it knows its own
+    /// change best. Either way it builds and runs the tests on what came of it, as two changes
+    /// that each pass can fail together.
+    /// </summary>
+    private async Task<CatchUp> CatchUpAsync(CancellationToken ct)
+    {
+        if (_state.BaseBranch.Length == 0 || await _git.TryLineAsync(ct, "remote", "get-url", _config.Remote) is null)
+            return CatchUp.None;
+
+        var target = $"{_config.Remote}/{_state.BaseBranch}";
+        if (await FetchAsync(ct) is { } problem)
+        {
+            if (problem.Length > 0 && !_fetchFailedSaid)
+            {
+                _fetchFailedSaid = true;
+                Journal(StageId.Implementation, JournalKind.Note, $"Could not ask {_config.Remote} for the newest state of {_state.BaseBranch}, so the branch was not brought up to date with it: {problem}");
+            }
+
+            return CatchUp.None;
+        }
+
+        var tip = await _git.TryLineAsync(ct, "rev-parse", "--verify", "--quiet", target + "^{commit}");
+        if (tip is null || (await _git.TryRunAsync(ct, "merge-base", "--is-ancestor", tip, "HEAD")).Code == 0)
+            return CatchUp.None;
+
+        var count = int.TryParse(await _git.LineAsync(ct, "rev-list", "--count", $"HEAD..{tip}"), out var n) ? n : 0;
+        var commits = Head((await _git.RunAsync(ct, "log", "--format=- %h %s", $"HEAD..{tip}")).Trim(), 30);
+        Begin(StageId.Implementation, $"bringing the branch up to date with {target}");
+
+        // A history of its own is rewritten only while nobody else has it, and only where that goes through.
+        var rebased = false;
+        if (_state.PrUrl is null && await _git.LineAsync(ct, "rev-list", "--merges", "--count", $"{_state.BaseCommit}..HEAD") == "0")
+        {
+            Activity(StageId.Implementation, $"git rebase {target}");
+            rebased = (await _git.TryRunAsync(ct, "rebase", "--quiet", tip)).Code == 0;
+            if (!rebased) await _git.TryRunAsync(ct, "rebase", "--abort");
+        }
+
+        List<string> conflicts = [];
+        if (!rebased)
+        {
+            Activity(StageId.Implementation, $"git merge {target}");
+            var merge = await _git.TryRunAsync(ct, "merge", "--no-edit", target);
+            if (merge.Code != 0)
+            {
+                conflicts = Lines(await _git.RunAsync(ct, "diff", "--name-only", "--diff-filter=U"));
+                if (conflicts.Count == 0)
+                {
+                    await _git.TryRunAsync(ct, "merge", "--abort");
+                    var said = merge.Err.Trim().Length > 0 ? merge.Err.Trim() : merge.Out.Trim();
+                    throw new PipelineException($"git merge {target} failed: {said}");
+                }
+            }
+        }
+
+        _state.BaseCommit = tip;
+        var caughtUp = await _git.LineAsync(ct, "rev-parse", "HEAD");
+        var fix = await ImplementerCallAsync(
+            context => _prompts.Fill(
+                "catch-up",
+                ("context", context),
+                ("target", target),
+                ("commits", commits),
+                ("conflicts", Texts.Conflicts(target, conflicts))),
+            ct);
+
+        // Its resolution ends the merge. What else it changed is a commit of its own.
+        var left = conflicts.Where(file => Texts.HasConflictMarkers(Path.Combine(_state.WorktreePath, file))).ToList();
+        if (left.Count > 0)
+            throw new PipelineException($"The implementer left conflict markers in {string.Join(", ", left)} after merging {target}.");
+        if (await _git.TryLineAsync(ct, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") is not null)
+        {
+            await _git.RunAsync(ct, "add", "-A");
+            await _git.RunAsync(ct, "commit", "--no-edit");
+        }
+
+        await _git.CommitAllAsync(Message(fix.CommitMessage, $"Fit the change to what came in on {target}"), ct);
+        if ((await _git.TryRunAsync(ct, "merge-base", "--is-ancestor", tip, "HEAD")).Code != 0)
+            throw new PipelineException($"The branch could not be brought up to date with {target}: the implementer undid the merge.");
+
+        var came = count == 1 ? $"1 commit came in on {target}" : $"{count} commits came in on {target}";
+        var note = conflicts.Count == 0
+            ? $"Brought the branch up to date: {came}, and {(rebased ? "the branch was rebased onto it" : "it was merged")} without a conflict."
+            : $"Brought the branch up to date: {came}. Merging it left conflicts in {string.Join(", ", conflicts)}, which the implementer resolved.";
+        Journal(StageId.Implementation, JournalKind.Note, note);
+        Chat(StageId.Implementation, ChatKind.Note, note);
+        if (fix.Verification.Trim().Length > 0)
+        {
+            Journal(StageId.Implementation, JournalKind.Note, $"Verification after bringing the branch up to date: {fix.Verification.Trim()}");
+            Chat(StageId.Implementation, ChatKind.Result, fix.Verification.Trim(), "fix");
+        }
+
+        JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+
+        // A later reviewer reads why the change grew; the first one sees it in the change itself.
+        if (_state.Stage(StageId.Review).Round > 0) _history.AppendLine(note).AppendLine();
+
+        await MeasureAsync(ct);
+        End(StageId.Implementation, StageStatus.Done);
+        var changed = conflicts.Count > 0 || await _git.LineAsync(ct, "rev-parse", "HEAD") != caughtUp;
+        return changed ? CatchUp.Changed : CatchUp.Clean;
+    }
+
+    /// <summary>
+    /// Asks the remote for the newest state of the branch the pull request goes to. Runs of one
+    /// repository share its references, and two that ask at once can find them locked: that is
+    /// tried again.
+    /// </summary>
+    /// <returns>Null when it worked; empty where the remote has no such branch; otherwise what went wrong.</returns>
+    private async Task<string?> FetchAsync(CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var result = await _git.TryRunAsync(ct, "fetch", "--quiet", _config.Remote, _state.BaseBranch);
+            if (result.Code == 0) return null;
+            var said = (result.Err.Trim().Length > 0 ? result.Err : result.Out).Trim();
+            if (said.Contains("couldn't find remote ref", StringComparison.OrdinalIgnoreCase)) return "";
+            if (attempt == 3) return said;
+            await Task.Delay(TimeSpan.FromMilliseconds(400 * attempt), ct);
+        }
+    }
+
+    private static List<string> Lines(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    /// <summary>Whether the journal already says that the remote could not be asked: once a run is enough.</summary>
+    private bool _fetchFailedSaid;
+
+    /// <summary>Whether the user said to push and open the pull request: where the change has to be reviewed again before, it is not asked again.</summary>
+    private bool _publishAllowed;
+
     /// <summary>The requirements the run works by, for a session of the implementer that does not know them yet.</summary>
     private string _requirements = "";
 
@@ -926,13 +1120,17 @@ public sealed class Pipeline
 
     // ---- Publish ----------------------------------------------------------------------------
 
-    /// <returns>False where the user wrote instead of deciding: what they wrote comes first.</returns>
+    /// <returns>
+    /// False where the user wrote instead of deciding: what they wrote comes first. False as well
+    /// where what came in on the remote meanwhile changed the change: it is reviewed again first.
+    /// </returns>
     private async Task<bool> PublishAsync(PrDraft draft, CancellationToken ct)
     {
         Begin(StageId.Publish);
         if (_state.PrUrl is not null)
         {
             // The pull request was opened on the user's word before; what they asked for since belongs in it.
+            if (await CatchUpAsync(ct) == CatchUp.Changed) return ReviewAgain();
             await Publisher.UpdateAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct);
             Journal(StageId.Publish, JournalKind.Note, $"Pushed the new commits to {_state.PrUrl} and updated its text.");
             Chat(StageId.Publish, ChatKind.Note, "Pushed the new commits to the pull request and updated its text.");
@@ -940,8 +1138,10 @@ public sealed class Pipeline
             return true;
         }
 
-        var choice = await AskOrHearAsync(
-            StageId.Publish, "push and open the pull request?", heard => _ui.ConfirmPublishAsync(draft, heard), ct);
+        var choice = _publishAllowed
+            ? PublishChoice.Publish
+            : await AskOrHearAsync(
+                StageId.Publish, "push and open the pull request?", heard => _ui.ConfirmPublishAsync(draft, heard), ct);
         if (choice is null)
         {
             End(StageId.Publish, StageStatus.Pending);
@@ -956,12 +1156,32 @@ public sealed class Pipeline
             return true;
         }
 
-        Chat(StageId.Publish, ChatKind.Decided, "Push and open the pull request.");
+        if (!_publishAllowed) Chat(StageId.Publish, ChatKind.Decided, "Push and open the pull request.");
+        _publishAllowed = true;
+
+        // The user may have taken a while to decide, and the remote moved on meanwhile.
+        if (await CatchUpAsync(ct) == CatchUp.Changed) return ReviewAgain();
         _state.PrUrl = await Publisher.PublishAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct);
         Journal(StageId.Publish, JournalKind.Human, $"Pushed and opened {_state.PrUrl}.");
         Chat(StageId.Publish, ChatKind.Note, $"Pushed and opened {_state.PrUrl}.");
         End(StageId.Publish, StageStatus.Done, _state.PrUrl);
         return true;
+    }
+
+    /// <summary>
+    /// What came in changed the change: it is reviewed and written up again, and then published
+    /// as the user said, without asking again.
+    /// </summary>
+    private bool ReviewAgain()
+    {
+        foreach (var stage in _state.Stages.Where(s => s.Id is StageId.Review or StageId.Report or StageId.Publish))
+        {
+            stage.Status = StageStatus.Pending;
+            stage.Detail = null;
+        }
+
+        Publish();
+        return false;
     }
 
     // ---- Agents -----------------------------------------------------------------------------

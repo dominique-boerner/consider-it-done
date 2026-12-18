@@ -21,6 +21,12 @@ public sealed class AnalysisResult
     /// <summary>The files the analyst read that the work turns on, each with what is found there, so that the implementer does not search again.</summary>
     public List<string> Files { get; set; } = [];
 
+    /// <summary>
+    /// Where this task meets another run at work in the same repository: the run, what both change,
+    /// and what follows for the order. Empty as a rule.
+    /// </summary>
+    public List<string> Overlaps { get; set; } = [];
+
     /// <summary>Why the task should not be worked in this run at all, such as a checkout that lacks what the task builds on. Empty as a rule.</summary>
     public string Blocker { get; set; } = "";
 
@@ -118,6 +124,7 @@ public static class Schemas
           "plan":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
+          "overlaps":{{{Strings}}} ,
           "files":{{{Strings}}} },
          "required":["understanding","questions","plan","assumptions"]}
         """;

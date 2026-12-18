@@ -73,6 +73,10 @@ public sealed class Git(string directory)
         return result.Code == 0 ? result.Out.Trim() : null;
     }
 
+    /// <summary>What git said and how it ended, without throwing: for steps that may stop, such as a merge with conflicts.</summary>
+    public Task<ProcResult> TryRunAsync(CancellationToken ct, params string[] args) =>
+        Proc.RunAsync("git", ["-c", "core.quotepath=off", .. args], directory, ct);
+
     public async Task<string> LineAsync(CancellationToken ct, params string[] args) => (await RunAsync(ct, args)).Trim();
 
     public async Task<bool> IsDirtyAsync(CancellationToken ct) => (await LineAsync(ct, "status", "--porcelain")).Length > 0;

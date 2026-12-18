@@ -17,7 +17,7 @@ public sealed class Prompts(RunStore store, string repoRoot)
     }
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
-    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "requests", "report"];
+    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "requests", "catch-up", "report"];
 
     /// <summary>Where the user's own text for an instruction lies, if there is one; it holds for every repository.</summary>
     public static string HomePath(RunStore store, string name) => Path.Combine(store.Home, "prompts", name + ".md");
@@ -83,6 +83,7 @@ public static partial class Texts
         }
 
         Section(text, "Where to look (read by the analyst)", analysis.Files);
+        Section(text, "Other runs at work that change the same code", analysis.Overlaps);
         Section(text, "Assumptions", analysis.Assumptions);
         Section(text, "Out of scope", analysis.OutOfScope);
         Section(
@@ -109,6 +110,8 @@ public static partial class Texts
         var text = new StringBuilder(analysis.Understanding.Trim());
         if (analysis.Plan.Count > 0) text.Append("\n\n");
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
+        if (analysis.Overlaps.Count > 0)
+            text.Append("\nMeets other runs at work:\n").Append(string.Join("", analysis.Overlaps.Select(overlap => $"- {overlap.Trim()}\n")));
         return text.ToString().Trim();
     }
 
@@ -137,6 +140,55 @@ public static partial class Texts
         + "Go on from where you stopped, and return the result when you are done. Ask again only if the answer opened a question of the same weight.";
 
     /// <summary>What the user asked for after the implementation, as the implementer reads it.</summary>
+    public static string Conflicts(string target, IReadOnlyList<string> files) =>
+        files.Count == 0
+            ? $"It went in without a conflict. That each change passes on its own does not mean they work together."
+            : $"## Conflicts\n\nMerging {target} into your branch left conflicts in these files; they hold conflict markers now:\n\n"
+              + string.Join('\n', files.Select(file => $"- {file}"));
+
+    /// <summary>Whether a file still holds the markers git leaves where a merge could not decide.</summary>
+    public static bool HasConflictMarkers(string path) =>
+        File.Exists(path) && ConflictMarker().IsMatch(File.ReadAllText(path));
+
+    [GeneratedRegex(@"^(<{7}|>{7})( |\r?$)", RegexOptions.Multiline)]
+    private static partial Regex ConflictMarker();
+
+    /// <summary>
+    /// The other runs at work in the same repository, as the analyst reads them: each with its task,
+    /// what its analyst planned and the files it changed so far. Empty where there are none.
+    /// </summary>
+    public static string Others(IReadOnlyList<(RunState Run, AnalysisResult? Analysis, IReadOnlyList<string> Changed)> others)
+    {
+        if (others.Count == 0) return "";
+        var text = new StringBuilder("## Other runs at work in this repository\n\n");
+        text.AppendLine("Each works on a branch of its own beside this run, from much the same state of the code. Where two change the same code, the second pull request has to be fitted to the first.").AppendLine();
+        foreach (var (run, analysis, changed) in others)
+        {
+            var task = run.Task.ReplaceLineEndings(" ").Trim();
+            text.AppendLine($"### {(task.Length > 160 ? task[..159] + "…" : task)}").AppendLine();
+            text.AppendLine($"Branch `{run.Branch}`.");
+            if (analysis is not null)
+            {
+                foreach (var (heading, lines) in new[] { ("Its plan", analysis.Plan), ("The files its analyst named", analysis.Files) })
+                {
+                    if (lines.Count == 0) continue;
+                    text.AppendLine().AppendLine($"{heading}:");
+                    foreach (var line in lines.Take(12))
+                    {
+                        var one = line.ReplaceLineEndings(" ").Trim();
+                        text.AppendLine($"- {(one.Length > 200 ? one[..199] + "…" : one)}");
+                    }
+                }
+            }
+
+            if (changed.Count > 0)
+                text.AppendLine().AppendLine("The files it changed so far:").AppendLine(string.Join('\n', changed.Take(30).Select(file => $"- {file}")));
+            text.AppendLine();
+        }
+
+        return text.ToString().ReplaceLineEndings("\n").TrimEnd() + "\n";
+    }
+
     public static string Requests(IEnumerable<Finding> requests) =>
         string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));
 

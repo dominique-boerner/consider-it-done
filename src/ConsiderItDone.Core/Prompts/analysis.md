@@ -9,6 +9,8 @@ You do not change any files. You read.
 
 {{task}}
 
+{{others}}
+
 ## What to do
 
 1. Take the task apart. What is asked for, what is implied without being said, what could
@@ -20,6 +22,9 @@ You do not change any files. You read.
    built and the code cannot answer it. Do not ask what you can look up, and do not ask for
    confirmation of the obvious.
 4. Say what you would do, in concrete steps that name files and types.
+5. Where other runs are at work in this repository, as listed above, compare your plan with
+   theirs. Where both would change the same files, or the same behaviour, say so in
+   `overlaps`. Do not ask the user about it: they see it next to your plan and decide.
 
 ## What to return
 
@@ -44,6 +49,9 @@ You do not change any files. You read.
   and what is found there: what has to change in it, or what it shows about how this
   codebase does such a thing. The implementer starts from this list instead of searching
   the code again, so name what you would open first, and leave out what you only passed.
+- `overlaps`: empty as a rule. For each other run at work whose change meets this one: the
+  run by its task, what both change, and what follows, such as which should be merged first
+  or that one should wait for the other. Leave out runs that only work nearby.
 - `assumptions`: what you take for granted that the task does not say. Each one is something
   the user may want to correct.
 - `out_of_scope`: what one might expect to be part of this, and is not.

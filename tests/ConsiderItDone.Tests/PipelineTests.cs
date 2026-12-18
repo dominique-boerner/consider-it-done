@@ -209,6 +209,180 @@ public sealed class PipelineTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_repo, "newer.txt")));
     }
 
+    /// <summary>Gives the repository a remote with its main branch, as GitHub would be.</summary>
+    private async Task<Git> WithRemoteAsync()
+    {
+        var git = new Git(_repo);
+        await git.RunAsync(_ct, "clone", "-q", "--bare", _repo, Path.Combine(_root, "remote.git"));
+        await git.RunAsync(_ct, "remote", "add", "origin", Path.Combine(_root, "remote.git"));
+        await git.RunAsync(_ct, "fetch", "-q", "origin");
+        return git;
+    }
+
+    /// <summary>What another run or a colleague pushes to the main branch meanwhile.</summary>
+    private async Task<string> PushToMainAsync(Git git, string file, string content, string subject)
+    {
+        File.WriteAllText(Path.Combine(_repo, file), content);
+        await git.CommitAllAsync(subject, _ct);
+        await git.RunAsync(_ct, "push", "-q", "origin", "main");
+        return await git.LineAsync(_ct, "rev-parse", "HEAD");
+    }
+
+    [Fact]
+    public async Task What_came_in_on_the_main_branch_meanwhile_is_taken_in_before_the_review()
+    {
+        var git = await WithRemoteAsync();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var tip = await PushToMainAsync(git, "other.txt", "other\n", "Add another file");
+        var agent = new FakeAgent();
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Null(state.Error);
+        Assert.Equal(RunStatus.Done, state.Status);
+
+        // The implementer is told what came in, builds and tests it with its change, and the review comes after.
+        var names = agent.Calls.Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        Assert.Equal(["analysis", "analysis", "implementation", "catch-up", "review", "fix", "review", "fix", "report"], names);
+        var catchUp = agent.Calls.Single(c => c.Prompt.Contains("## What came in on"));
+        Assert.Contains("Add another file", catchUp.Prompt);
+        Assert.Contains("It went in without a conflict.", catchUp.Prompt);
+        Assert.True(catchUp.Resume);
+        Assert.Equal(agent.Calls.Single(c => c.Name == "implementation").SessionId, catchUp.SessionId);
+
+        // Nobody had the branch yet, so it was rebased: a line on top of what came in.
+        Assert.Equal(tip, state.BaseCommit);
+        Assert.Equal("0", await git.LineAsync(_ct, "rev-list", "--merges", "--count", $"{tip}..{state.Branch}"));
+        Assert.Equal(0, (await git.TryRunAsync(_ct, "merge-base", "--is-ancestor", tip, state.Branch)).Code);
+
+        // The reviewer sees the change of the run alone, against what is on the main branch now.
+        Assert.DoesNotContain("other.txt", File.ReadAllText(_store.FilePath(state.Id, "review-1.diff")));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note }
+            && entry.Text == "Brought the branch up to date: 1 commit came in on origin/main, and the branch was rebased onto it without a conflict.");
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text == "Verification after bringing the branch up to date: Built it and ran the tests: they pass.");
+    }
+
+    [Fact]
+    public async Task A_conflict_with_what_came_in_is_merged_and_resolved_by_the_implementer()
+    {
+        var git = await WithRemoteAsync();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var tip = await PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German");
+        var resolved = false;
+        var agent = new FakeAgent
+        {
+            CatchesUp = worktree =>
+            {
+                resolved = Texts.HasConflictMarkers(Path.Combine(worktree, "greeting.txt"));
+                File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\n");
+            },
+        };
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Null(state.Error);
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.True(resolved);
+        var catchUp = agent.Calls.Single(c => c.Prompt.Contains("## What came in on"));
+        Assert.Contains("## Conflicts", catchUp.Prompt);
+        Assert.Contains("- greeting.txt", catchUp.Prompt);
+
+        // A rebase would have stopped at the conflict: what came in was merged, and its resolution ends the merge.
+        Assert.Equal(tip, state.BaseCommit);
+        Assert.Equal("1", await git.LineAsync(_ct, "rev-list", "--merges", "--count", $"{tip}..{state.Branch}"));
+        Assert.Equal("hello", (await git.LineAsync(_ct, "show", $"{state.Branch}:greeting.txt")).Trim());
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text
+            == "Brought the branch up to date: 1 commit came in on origin/main. Merging it left conflicts in greeting.txt, which the implementer resolved.");
+    }
+
+    [Fact]
+    public async Task A_conflict_left_unresolved_ends_the_run()
+    {
+        var git = await WithRemoteAsync();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German");
+
+        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Failed, state.Status);
+        Assert.Equal("The implementer left conflict markers in greeting.txt after merging origin/main.", state.Error);
+    }
+
+    [Fact]
+    public async Task What_came_in_while_the_user_decided_is_taken_in_and_reviewed_before_the_push()
+    {
+        var git = await WithRemoteAsync();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var reports = 0;
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+            CatchesUp = worktree => File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\n"),
+            During = request =>
+            {
+                if (request.Name != "report") return;
+
+                // While the user reads the pull request, a colleague pushes; the second report is as far as this test goes.
+                if (++reports == 1) PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German").GetAwaiter().GetResult();
+                else throw new OperationCanceledException();
+            },
+        };
+        var ui = new ScriptedUser { Publishing = PublishChoice.Publish };
+
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+
+        // Asked once: the change came back to the review and the report, and would then be pushed as the user said.
+        Assert.Equal(RunStatus.Aborted, state.Status);
+        Assert.Equal(1, ui.Publishes);
+        var names = agent.Calls.Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        Assert.Equal(["report", "catch-up", "review"], names.Skip(names.IndexOf("report")).Take(3));
+        Assert.Equal(2, names.Count(name => name == "report"));
+        Assert.Single(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Decided, Text: "Push and open the pull request." });
+        Assert.Equal("", await git.LineAsync(_ct, "ls-remote", "--heads", "origin", state.Branch));
+    }
+
+    [Fact]
+    public async Task The_analyst_compares_with_the_other_runs_at_work_in_the_repository()
+    {
+        // A run at work beside this one, its analysis written and a file changed on its branch.
+        var other = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Say farewell", _ct);
+        _store.Write(other.Id, "analysis.json", JsonSerializer.Serialize(
+            new AnalysisResult { Understanding = "A farewell.", Plan = ["Write farewell.txt"], Files = ["greeting.txt: where the words are"] }, Json.Indented));
+        File.WriteAllText(Path.Combine(other.WorktreePath, "farewell.txt"), "bye\n");
+        await new Git(other.WorktreePath).CommitAllAsync("Say farewell", _ct);
+
+        // One that ended is no longer at work.
+        var ended = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Say thanks", _ct);
+        ended.Status = RunStatus.Done;
+        _store.Save(ended);
+
+        var agent = new FakeAgent { Overlaps = ["Say farewell: both change greeting.txt; merge that one first."] };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var analysis = agent.Calls.First(c => c.Name == "analysis").Prompt;
+        Assert.Contains("## Other runs at work in this repository", analysis);
+        Assert.Contains("### Say farewell", analysis);
+        Assert.Contains("- Write farewell.txt", analysis);
+        Assert.Contains("- greeting.txt: where the words are", analysis);
+        Assert.Contains("The files it changed so far:\n- farewell.txt", analysis);
+        Assert.DoesNotContain("Say thanks", analysis);
+
+        // What the analyst saw goes into the requirements, the plan in the conversation and the journal.
+        Assert.Contains("### Other runs at work that change the same code", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Text.Contains("Meets other runs at work:\n- Say farewell"));
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text == "Meets another run at work: Say farewell: both change greeting.txt; merge that one first.");
+
+        // Without others at work, the analyst is told nothing about them.
+        var alone = new FakeAgent();
+        other.Status = RunStatus.Done;
+        _store.Save(other);
+        var second = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), alone, new ScriptedUser(), second).RunAsync(_ct);
+        Assert.DoesNotContain("Other runs at work", alone.Calls.First(c => c.Name == "analysis").Prompt);
+    }
+
     [Fact]
     public async Task Without_a_remote_a_run_starts_where_the_checkout_stands()
     {
@@ -1315,10 +1489,13 @@ public sealed class PipelineTests : IDisposable
         public Action? AtPublish { get; set; }
         public int Publishes { get; private set; }
 
+        /// <summary>What is decided when the pull request is asked about.</summary>
+        public PublishChoice Publishing { get; init; } = PublishChoice.KeepLocal;
+
         public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct)
         {
             Publishes++;
-            if (AtPublish is not { } act) return Task.FromResult(PublishChoice.KeepLocal);
+            if (AtPublish is not { } act) return Task.FromResult(Publishing);
             AtPublish = null;
             var waiting = new TaskCompletionSource<PublishChoice>(TaskCreationOptions.RunContinuationsAsynchronously);
             ct.Register(() => waiting.TrySetCanceled(ct));
@@ -1353,6 +1530,12 @@ public sealed class PipelineTests : IDisposable
 
         /// <summary>The implementer stops once to ask how to go on.</summary>
         public bool StopsToAsk { get; init; }
+
+        /// <summary>What the implementer does when it is told what came in on the main branch, given its worktree.</summary>
+        public Action<string>? CatchesUp { get; init; }
+
+        /// <summary>Where the analyst says the task meets another run at work.</summary>
+        public List<string> Overlaps { get; init; } = [];
 
         /// <summary>Whether the implementer changes something for what the user asks, or only answers.</summary>
         public bool DoesWhatIsAsked { get; init; } = true;
@@ -1426,6 +1609,7 @@ public sealed class PipelineTests : IDisposable
                         Plan = ["Write greeting.txt with the word hello"],
                         Assumptions = ["Lower case"],
                         Files = ["README.md: says where such files go"],
+                        Overlaps = Overlaps,
                     };
                     break;
                 case "implementation" when StopsToAsk && !request.Resume:
@@ -1469,6 +1653,10 @@ public sealed class PipelineTests : IDisposable
                             ? [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Typo", Detail = "It says helo." }]
                             : [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }],
                     };
+                    break;
+                case "fix" when request.Prompt.Contains("## What came in on"):
+                    CatchesUp?.Invoke(request.WorkingDirectory);
+                    result = new FixResult { CommitMessage = "", Verification = "Built it and ran the tests: they pass." };
                     break;
                 case "fix" when request.Prompt.Contains("## What the user asks"):
                     if (DoesWhatIsAsked) File.AppendAllText(greeting, "asked for\n");

@@ -35,6 +35,9 @@ the next is a document, never a memory.
    you can also send it back with what should change. A task that asks for an answer rather
    than a change (explain, analyse, find out) ends here, with the answer: nothing is built,
    and what you then ask for is built as in a run that was done. This agent cannot change files.
+   Where other runs are at work in the same repository, it is shown what they plan and what
+   they changed so far, and says next to its plan where this task changes the same code, and
+   which of the two should go first.
 2. **Implementation.** Builds what was agreed, in a git worktree on its own branch, so your
    checkout stays as it is. Where the requirements are silent it decides and writes the
    decision down instead of stopping. Only where the code and the task contradict each other
@@ -49,6 +52,19 @@ the next is a document, never a memory.
 
 Then you are shown the pull request and asked. Only on your word is the branch pushed and the
 pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`.
+
+### Catching up
+
+Runs work side by side, and others push to the main branch while one works. So before the
+review, and once more when you say to push, cid asks the remote for the newest state of the
+branch the pull request goes to. Where something came in, the branch is brought up to date:
+rebased onto it while nobody has the branch yet and that goes without a conflict, merged
+otherwise, as a pushed branch needs. The implementer then resolves the conflicts, keeping both
+changes, and builds and runs the tests on what came of it, since two changes that each pass can
+fail together. The review sees the change as it would be merged now. Where catching up after
+your word changed the change, it is reviewed and written up again and then pushed without
+asking again. The pull request that arrives can be merged as it stands. A remote that cannot be
+reached is noted in the journal, and the run goes on as it was.
 
 ## The journal
 
@@ -262,7 +278,11 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
   it all of Claude Code's, at about twice the context per step), the analyst hands it the
   files to start from, and the reporter writes from the journal instead of reading the
   change. For the same reason the analyst and the reporter run on smaller models unless you say otherwise.
-- A run starts from a commit. Uncommitted changes in your checkout are not part of it.
+- A run starts from a commit. Uncommitted changes in your checkout are not part of it, and in
+  Meerkat neither are commits you have not pushed: the agents work on what the remote has.
+- Runs side by side are worth most where their tasks lie in different parts of the code.
+  Several tasks in the same files are best worked one after the other: catching up resolves
+  each conflict, but every one of them is a decision the implementer makes alone.
 - When the analyst finds that a task should not be worked at all, such as one that builds on
   code the checkout lacks, it says so next to its plan. Abort then; approving has the
   implementer do what little the plan still holds.
