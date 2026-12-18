@@ -230,7 +230,8 @@ public sealed class WidgetTests : IDisposable
 
         // A run that ended earlier is in view when the note is sent.
         await Headless.Until(() => widget.Page.Earlier.Count == 1, "the run on disk");
-        widget.Page.Earlier[0].Select.Execute(null);
+        var before = widget.Page.Earlier[0];
+        before.Select.Execute(null);
         Assert.Equal(earlier.Id, widget.Page.Selected!.Id);
 
         var note = Path.Combine(_root, "note.md");
@@ -248,9 +249,21 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Write a file that greets.", run.Task);
         Assert.Contains(run, widget.Page.Attention.Concat(widget.Page.Working));
 
-        // Ending Meerkat ends the run: it is worked here.
+        // The same where Meerkat runs the menu off the UI thread.
+        before.Select.Execute(null);
+        Assert.Same(before, widget.Page.Selected);
+        var farewell = Path.Combine(_root, "farewell.md");
+        File.WriteAllText(farewell, "Write a file that says goodbye.");
+        result = await Task.Run(() => entry.Run(new NoteContext("Farewell", "", farewell), default));
+        Assert.True(result.Succeeded, result.Detail);
+        Assert.Equal([CidWidget.WidgetId, CidWidget.WidgetId], _commands.Shown);
+        Assert.Null(widget.Page.Selected);
+        var next = Assert.Single(widget.Page.Runs, other => other.Task.StartsWith("# Farewell", StringComparison.Ordinal));
+        Assert.Contains(next, widget.Page.Attention.Concat(widget.Page.Working));
+
+        // Ending Meerkat ends the runs: they are worked here.
         await widget.StopAsync(default);
-        await Headless.Until(() => _store.Load(run.Id)?.Status == RunStatus.Aborted, "the run to be aborted");
+        await Headless.Until(() => _store.Load(run.Id)?.Status == RunStatus.Aborted && _store.Load(next.Id)?.Status == RunStatus.Aborted, "the runs to be aborted");
         Assert.Empty(_app.Menu);
     });
 
@@ -683,6 +696,23 @@ public sealed class WidgetTests : IDisposable
         await Headless.Until(() => widget.Page.Others.Count == 1, "the first run to wait");
         Assert.Same(second, widget.Page.Selected);
         Assert.Same(first, Assert.Single(widget.Page.Others));
+
+        // Whoever turns to another run while a run is set up stays with it once that is done.
+        await Open(widget.Page, run => run == failed, "the failed run");
+        failed.Retry.Execute(null);
+        second.Select.Execute(null);
+        await Headless.Until(() => widget.Page.Runs.Count == 4 && !widget.Page.IsStarting, "the run started once more", () => failed.PublishError);
+        Assert.Same(second, widget.Page.Selected);
+
+        // A start that fails leaves the run in view, which says why.
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), "{ not json");
+        await Open(widget.Page, run => run == failed, "the failed run");
+        failed.Retry.Execute(null);
+        await Headless.Until(() => failed.PublishError.Length > 0 && !widget.Page.IsStarting, "the start to fail");
+        Assert.Same(failed, widget.Page.Selected);
+        Assert.Equal(4, widget.Page.Runs.Count);
+        Assert.Contains("is not valid JSON", failed.PublishError);
+        Assert.Contains("is not valid JSON", window.Texts());
 
         window.Close();
         await widget.StopAsync(default);
