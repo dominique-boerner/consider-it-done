@@ -372,7 +372,10 @@ public sealed class QuestionMessage : ChatItem
     public bool HasOptions => Options.Count > 0;
 }
 
-/// <summary>What the pipeline did by itself, such as pushing; or a remark on the conversation.</summary>
+/// <summary>
+/// What the pipeline did by itself, such as pushing; a step the user allowed or refused an agent;
+/// or a remark on the conversation.
+/// </summary>
 public sealed class NoteMessage(DateTimeOffset time, string text) : ChatItem(time)
 {
     public string Text { get; } = text;
@@ -530,6 +533,10 @@ public sealed class Conversation
             case ChatKind.You:
                 Put(new YourMessage(entry.Time, entry.Text));
                 break;
+            case ChatKind.Permission or ChatKind.Decided when IsPermission(entry):
+                // A step allowed or refused is part of the history of the run, as a line, and no decision.
+                Put(new NoteMessage(entry.Time, entry.Text));
+                break;
             case ChatKind.Decided:
                 Put(new DecisionMessage(entry.Time, "DECISION", entry.Text, agent: null));
                 break;
@@ -538,6 +545,18 @@ public sealed class Conversation
                 break;
         }
     }
+
+    /// <summary>
+    /// Whether an entry is the user's answer to a step an agent asked leave for, which is no decision.
+    /// Runs written before <see cref="ChatKind.Permission"/> kept such an answer as decided, in their
+    /// chat and, as the journal turns into a conversation, from <see cref="JournalKind.Human"/>; only
+    /// the text the pipeline wrote tells it apart there. No other answer begins like this: "Allowed
+    /// another review round." does not.
+    /// </summary>
+    private static bool IsPermission(ChatEntry entry) =>
+        entry.Kind == ChatKind.Permission
+        || entry.Kind == ChatKind.Decided
+           && (entry.Text.StartsWith("Allowed the ", StringComparison.Ordinal) || entry.Text.StartsWith("Did not allow the ", StringComparison.Ordinal));
 
     private void Add(JournalEntry entry)
     {

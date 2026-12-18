@@ -316,6 +316,7 @@ public sealed class WidgetTests : IDisposable
         Entry(StageId.Analysis, JournalKind.Assumption, "The row stays as it is.");
         Entry(StageId.Analysis, JournalKind.Assumption, "No new contract is needed.");
         Entry(StageId.Analysis, JournalKind.Human, "Plan approved.");
+        Entry(StageId.Implementation, JournalKind.Human, "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.");
         Entry(StageId.Implementation, JournalKind.Decision, "Three tests instead of one.");
         Entry(StageId.Implementation, JournalKind.Deviation, "`AbilityDetailsText` changed, which the plan did not foresee.");
         Entry(StageId.Implementation, JournalKind.Open, "Whether another pull request is open could not be looked up.");
@@ -389,6 +390,10 @@ public sealed class WidgetTests : IDisposable
             [("DECISION", "Plan approved.", true), ("DECISION", "Three tests instead of one.", false), ("DEVIATION FROM THE PLAN", "`AbilityDetailsText` changed, which the plan did not foresee.", false)],
             decisions.Select(decision => (decision.Label, decision.Text, decision.IsYours)));
         Assert.Equal("Implementer", decisions[1].Who);
+        // A step the user allowed an agent is none of them, in a run written before it was told apart as well.
+        Assert.Contains(
+            items.OfType<NoteMessage>(),
+            note => note.Text == "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.");
         Assert.Contains("Three tests instead of one.", texts);
         Assert.Contains("AbilityDetailsText changed, which the plan did not foresee.", texts);
         var assumptions = Assert.Single(items.OfType<GroupMessage>(), group => group.Kind == JournalKind.Assumption);
@@ -919,6 +924,19 @@ public sealed class WidgetTests : IDisposable
             _store.ReadJournal(page.Selected!.Id),
             entry => entry.Kind == JournalKind.Human
                      && entry.Text == "Did not allow the implementation agent to use Bash: Run the tests. Said why: No test run on this machine.");
+
+        // Both answers stay in the conversation as lines between the bubbles: steps of the run, not
+        // decisions. Approving the plan still is one.
+        var items = page.Selected.Conversation.Items;
+        Assert.Contains(
+            items.OfType<NoteMessage>(),
+            note => note.Text == "Allowed the implementation agent to use Write: greeting.txt, and to change files from now on without asking.");
+        Assert.Contains(
+            items.OfType<NoteMessage>(),
+            note => note.Text.StartsWith("Did not allow the implementation agent to use Bash: Run the tests", StringComparison.Ordinal)
+                    && note.Text.EndsWith("No test run on this machine.", StringComparison.Ordinal));
+        Assert.DoesNotContain(items.OfType<DecisionMessage>(), decision => decision.Text.Contains("agent to use"));
+        Assert.Contains(items.OfType<DecisionMessage>(), decision => decision is { Text: "Approved the plan.", IsYours: true });
         ((PublishPrompt)page.Selected.Prompt!).KeepLocal.Execute(null);
         await Headless.Until(() => page.Selected?.State.Status == RunStatus.Done, "the end of the run");
     });

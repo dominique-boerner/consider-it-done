@@ -333,6 +333,7 @@ release is the same for every system and is started with `dotnet`.
   and the report follow again and an open pull request gets the new commits. The conversation is
   the history of the run: what the agents wrote down stands where it happened. Decisions stand out,
   yours and theirs, such as where the implementer left the plan or why it did not fix a finding;
+  a step you allowed an agent or refused it is none: it stands as a line between the bubbles;
   assumptions and what the review found are folded to a line each; the text of the pull request
   is below the words of the reporter, to be copied as Markdown. Filters narrow it to the decisions
   or to what is left open. The last card says how the run ended, with the way to the pull request

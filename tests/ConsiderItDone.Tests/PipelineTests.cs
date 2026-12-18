@@ -571,6 +571,12 @@ public sealed class PipelineTests : IDisposable
             entry => entry is { Stage: StageId.Implementation, Kind: JournalKind.Human }
                      && entry.Text == "Did not allow the implementation agent to use Bash: Run the tests. Said why: Not on this machine.");
 
+        // In the conversation the refusal is a step of the run, with what the user said, and no decision.
+        var refused = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Permission);
+        Assert.StartsWith("Did not allow the implementation agent to use Bash: Run the tests", refused.Text);
+        Assert.Contains("Not on this machine.", refused.Text);
+        Assert.Equal(StageId.Implementation, refused.Stage);
+
         // The stage went on after the answer and is none that still waits.
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.Equal(StageStatus.Done, state.Stage(StageId.Implementation).Status);
@@ -607,7 +613,13 @@ public sealed class PipelineTests : IDisposable
         Assert.Single(
             _store.ReadJournal(state.Id),
             entry => entry.Text == "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.");
-        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Decided && entry.Text.EndsWith("and to change files from now on without asking.", StringComparison.Ordinal));
+
+        // Each answer is a step of the run in the conversation, and none of them a decision.
+        var chat = _store.ReadChat(state.Id);
+        Assert.Contains(chat, entry => entry.Kind == ChatKind.Permission && entry.Text.EndsWith("and to change files from now on without asking.", StringComparison.Ordinal));
+        Assert.Equal(3, chat.Count(entry => entry.Kind == ChatKind.Permission));
+        Assert.DoesNotContain(chat, entry => entry.Kind == ChatKind.Decided && entry.Text.Contains("agent to use"));
+        Assert.Contains(chat, entry => entry is { Kind: ChatKind.Decided, Text: "Approved the plan." });
     }
 
     [Fact]
