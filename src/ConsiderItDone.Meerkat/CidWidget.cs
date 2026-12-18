@@ -255,8 +255,8 @@ public sealed class CidWidget : IOverlayWidget
         var task = text.Contains(note.Title, StringComparison.OrdinalIgnoreCase) ? text : $"# {note.Title}\n\n{text}";
         try
         {
-            if (Dispatcher.UIThread.CheckAccess()) await _page.StartAsync(repository.Path, task);
-            else await Dispatcher.UIThread.InvokeAsync(() => _page.StartAsync(repository.Path, task));
+            if (Dispatcher.UIThread.CheckAccess()) await StartInTheList();
+            else await Dispatcher.UIThread.InvokeAsync(() => StartInTheList());
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
@@ -265,6 +265,14 @@ public sealed class CidWidget : IOverlayWidget
 
         _commands.ShowWidget(WidgetId);
         return WidgetActionResult.Success($"Started in {repository.Name}. The analyst reads the code and may ask you something.");
+
+        // The widget opens on the list, where the run is at work among the others, and not on a run
+        // that happened to be in view.
+        async Task StartInTheList()
+        {
+            await _page.StartAsync(repository.Path, task);
+            _page.NewRun();
+        }
     }
 
     private static string Short(string text) => text.Length <= 60 ? text : text[..59] + "…";

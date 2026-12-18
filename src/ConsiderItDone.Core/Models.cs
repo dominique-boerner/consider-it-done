@@ -196,8 +196,10 @@ public enum ChatKind
     Question,
     /// <summary>What the user wrote or answered.</summary>
     You,
-    /// <summary>What the user decided at a card: approved the plan, allowed a step, kept the result local.</summary>
+    /// <summary>What the user decided at a card: approved the plan, gave another review round, kept the result local.</summary>
     Decided,
+    /// <summary>What the user answered when an agent asked leave for a step: allowed or refused. A step of the run, not a decision.</summary>
+    Permission,
     /// <summary>What the pipeline did by itself, such as pushing.</summary>
     Note,
 }

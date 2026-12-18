@@ -27,9 +27,10 @@ public sealed class RepositoryChoice(string path) : Observable
 /// below as a list of chats: at the top those that need the user, because they wait for an answer,
 /// were interrupted, or ended while nobody looked; then those at work. What ended and was looked at waits in a menu
 /// behind the clock next to the heading; what was aborted is not shown at all. Runs work side by
-/// side; one of them is in view at a time, as a conversation, and back leads to the list. It knows
-/// the runs of this Meerkat from the host and all others, such as those started at a terminal, from
-/// disk.
+/// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
+/// that is started joins the list as well: no start opens it, so that the next task can be written
+/// meanwhile. It knows the runs of this Meerkat from the host and all others, such as those started
+/// at a terminal, from disk.
 /// </summary>
 public sealed class PageViewModel : Observable
 {
@@ -250,7 +251,7 @@ public sealed class PageViewModel : Observable
 
     /// <summary>
     /// While a run is set up: the repository is read and a worktree added, which takes a moment
-    /// before the run can be shown. The field says meanwhile that something happens.
+    /// before the run is in the list. The field says meanwhile that something happens.
     /// </summary>
     public bool IsStarting
     {
@@ -290,14 +291,15 @@ public sealed class PageViewModel : Observable
             Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
-    /// <summary>Starts a run in this Meerkat and brings it into view. Throws with a reason for the user when it cannot.</summary>
+    /// <summary>
+    /// Starts a run in this Meerkat. It joins the list like every other run and is not brought into
+    /// view: the user opens it from its row. Throws with a reason for the user when it cannot.
+    /// </summary>
     public async Task<RunViewModel> StartAsync(string repository, string task)
     {
         var state = await _host.StartAsync(repository, task);
         Merge();
-        var run = Runs.First(r => r.Id == state.Id);
-        Selected = run;
-        return run;
+        return Runs.First(r => r.Id == state.Id);
     }
 
     /// <summary>Takes what is on disk right now. Called with what a background read found.</summary>
@@ -398,7 +400,11 @@ public sealed class PageViewModel : Observable
         }
     }
 
-    /// <summary>Starts a new run in the repository of the one given: its own task again, or what it left open.</summary>
+    /// <summary>
+    /// Starts a new run in the repository of the one given: its own task again, or what it left open.
+    /// Once it is set up, the page goes back to the list, where the new run is at work; it is not
+    /// brought into view. A start that fails leaves the run in view, which says why.
+    /// </summary>
     private async Task StartFromAsync(RunViewModel run, string task)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
@@ -407,6 +413,9 @@ public sealed class PageViewModel : Observable
         try
         {
             await StartAsync(run.State.RepoPath, task);
+
+            // Whoever turned to another run meanwhile stays with it.
+            if (Selected == run) NewRun();
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
