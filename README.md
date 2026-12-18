@@ -100,10 +100,14 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid run -f task.md` | the same, with the task read from a file |
 | `cid runs` | list the runs |
 | `cid show [run]` | journal and pull request text of a run |
+| `cid resume [run]` | take a run that was interrupted or failed up again where it stopped |
 | `cid publish [run]` | push the branch of a run and open its pull request later |
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
 
 Without `[run]`, the newest run of the current repository is meant.
+
+While a run works at a terminal, Ctrl+C interrupts it: `cid resume` takes it up there later. `x`
+aborts it, and an aborted run stays ended.
 
 A task of several lines, or one with quotes in it, does not survive a command line: the shell
 cuts it at the first line or quote and runs the rest as commands. Copy it and use `cid paste`,
@@ -131,12 +135,14 @@ Nothing is written into your repository except the branch.
     chat.jsonl                what the agents and you said, for the conversation in Meerkat
     task.md, requirements.md  what was asked, what was agreed
     review-1.diff, review-1.json, …
+    history.md                what later reviewers are told of the earlier rounds
     pr.md                     the pull request text
     logs/                     the raw event stream of every agent
 ```
 
 `run.json` and `journal.jsonl` are the interface for other surfaces: anything that can read
-them can show a run. `CID_HOME` moves the folder.
+them can show a run. Its status is `running`, `waiting`, `done`, `failed`, `aborted`, or
+`interrupted`, for a run whose program ended while it worked. `CID_HOME` moves the folder.
 
 ## Configuration
 
@@ -286,7 +292,11 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 - When the analyst finds that a task should not be worked at all, such as one that builds on
   code the checkout lacks, it says so next to its plan. Abort then; approving has the
   implementer do what little the plan still holds.
-- A run that failed or was aborted cannot be continued yet; start a new one.
+- A run that was interrupted, because the program that worked it ended, and a run that failed are
+  taken up again where they stopped, as the same run: with Resume in Meerkat, or with
+  `cid resume`. What was agreed and committed stays, and the step that was cut off or failed is
+  done again; the analyst and the implementer go on in their sessions, and a question that waited
+  for you is asked again. A run that was aborted stays ended; Retry starts its task anew.
 
 ## In Meerkat
 
@@ -316,14 +326,15 @@ release is the same for every system and is started with `dotnet`.
   (Cmd+Enter on a Mac) sends it.
 - **The list** is below the field, as a list of chats. Runs work side by side, so a task can be
   sent while others work. At the top, tinted, is what needs you: a run that waits for an answer,
-  with the question and how many there are, and one that ended, done or failed, while you were not
-  looking, until you have opened it once. Below are the runs at work, each with what its agent does
-  right now. A search narrows it. What ended and was looked at is in a menu behind the clock next to
-  the heading, the newest first, each with its last word; a run that was aborted is shown in
-  neither. No run is brought into view by itself, not even one just started: sent from the field,
-  it joins the list, and the field is empty for the next task; started from a run in view
-  ("Retry", or a point it left open), the page goes back to the list once it is set up. A click
-  on a run opens it, and the arrow at its head leads back.
+  with the question and how many there are; one that was interrupted, with Resume and Abort, until
+  it is resumed or aborted; and one that ended, done or failed, while you were not looking, until
+  you have opened it once, with Resume beside Retry where it failed. Below are the runs at work,
+  each with what its agent does right now. A search narrows it. What ended and was looked at is in
+  a menu behind the clock next to the heading, the newest first, each with its last word; a run
+  that was aborted is shown in neither. No run is brought into view by itself, not even one just
+  started: sent from the field, it joins the list, and the field is empty for the next task;
+  started from a run in view ("Retry", or a point it left open), the page goes back to the list
+  once it is set up. A click on a run opens it, and the arrow at its head leads back.
 - **The page** shows one run at a time. A run is a conversation: at the head its task, how it
   stands and its stages in a line; below, each agent in a bubble of its own with what it said and
   handed on, and what is at work right now. What they write is shown as they mean it: lists,
@@ -353,7 +364,8 @@ release is the same for every system and is started with `dotnet`.
 - **Runs started at a terminal** show up too, with their pipeline and journal. They are answered
   in their terminal; Meerkat says that they wait.
 
-A run started in Meerkat is worked inside Meerkat and ends with it: exiting Meerkat aborts it.
+A run started in Meerkat is worked inside Meerkat: exiting Meerkat interrupts it, and Resume takes
+it up again where it stopped.
 
 ## Layout
 

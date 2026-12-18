@@ -24,8 +24,8 @@ public sealed class RepositoryChoice(string path) : Observable
 
 /// <summary>
 /// The page of the widget. Without a run in view it asks what should be done, and lists the runs
-/// below as a list of chats: at the top those that need the user, because they wait for an answer
-/// or ended while nobody looked; then those at work. What ended and was looked at waits in a menu
+/// below as a list of chats: at the top those that need the user, because they wait for an answer,
+/// were interrupted, or ended while nobody looked; then those at work. What ended and was looked at waits in a menu
 /// behind the clock next to the heading; what was aborted is not shown at all. Runs work side by
 /// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
 /// that is started joins the list as well: no start opens it, so that the next task can be written
@@ -342,7 +342,8 @@ public sealed class PageViewModel : Observable
             if (run is null)
             {
                 run = new RunViewModel(
-                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, (r, task) => _ = StartFromAsync(r, task), NewRun, (r, text) => _ = SayAsync(r, text));
+                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, (r, task) => _ = StartFromAsync(r, task), NewRun,
+                    (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
             }
@@ -424,6 +425,32 @@ public sealed class PageViewModel : Observable
         {
             IsStarting = false;
         }
+    }
+
+    /// <summary>
+    /// Takes a run that was interrupted or failed up again where it stopped, in this Meerkat. It
+    /// stays where it is in the page; what it asks comes there as it would have.
+    /// </summary>
+    internal async Task ResumeAsync(RunViewModel run)
+    {
+        // Setting it up reads the disk, in which the button is still there: a second click is no second resume.
+        if (run.IsResuming) return;
+        run.IsResuming = true;
+        run.PublishError = "";
+        try
+        {
+            await _host.ResumeAsync(run.State);
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            run.PublishError = e.Message;
+        }
+        finally
+        {
+            run.IsResuming = false;
+        }
+
+        Merge();
     }
 
     /// <summary>

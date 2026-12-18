@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\ConsiderItDone.Core\ConsiderItDone.Core.csproj" />
+    <ProjectReference Include="..\..\src\ConsiderItDone.Cli\ConsiderItDone.Cli.csproj" />
   </ItemGroup>
 
 </Project>

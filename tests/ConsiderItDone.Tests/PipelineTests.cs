@@ -1397,6 +1397,12 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains("- U1: Trim the empty lines.", request.Prompt);
         Assert.Equal(2, ui.Publishes);
 
+        // The reviewer after the request is told what the rounds before the end found, and that stays on disk.
+        var review = agent.Calls[before + 1].Prompt;
+        Assert.Contains("Round 1:", review);
+        Assert.Contains("Asked for by the user:", review);
+        Assert.Contains("Round 1:", File.ReadAllText(_store.FilePath(state.Id, "history.md")));
+
         // The ids of what the user asks go on where they left off, and the report knows what was built.
         var third = new Pipeline(_store, new CidConfig(), agent, ui, _store.Load(state.Id)!);
         third.Say("And a final newline.");
@@ -1476,25 +1482,691 @@ public sealed class PipelineTests : IDisposable
         await Task.CompletedTask;
     }
 
+    // ---- Taking a run up again where it stopped -------------------------------------------------
+
+    /// <summary>What the end of the process that works a run does to it, as when Meerkat exits: it is interrupted, not aborted.</summary>
+    private static void Interrupt(Pipeline pipeline, CancellationTokenSource cancel)
+    {
+        pipeline.Interrupt();
+        cancel.Cancel();
+    }
+
+    /// <summary>The same, while an agent is at work: its process is killed, and the call ends with the cancellation.</summary>
+    private static Exception Killed(Pipeline pipeline, CancellationTokenSource cancel)
+    {
+        Interrupt(pipeline, cancel);
+        return new OperationCanceledException(cancel.Token);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_analyst_waits_for_answers_asks_them_again_and_goes_on_in_its_session()
+    {
+        var agent = new FakeAgent();
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        ui.Instead[AskKind.Questions] = () => Interrupt(pipeline, cancel);
+
+        await pipeline.RunAsync(cancel.Token);
+
+        // Interrupted, not aborted: on disk the question still waits, as after a crash.
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Null(saved.Error);
+        Assert.True(saved.IsInterrupted());
+        Assert.True(saved.CanResume);
+        Assert.Equal((StageStatus.Waiting, AskKind.Questions), (saved.Stage(StageId.Analysis).Status, saved.Stage(StageId.Analysis).Asking));
+        var first = Assert.Single(agent.Calls);
+        Assert.Equal(first.SessionId, saved.AnalystSession);
+
+        // Taken up from disk, as by another process: the same question again, and only then the
+        // analyst, in the session it began, with the answer.
+        var again = new ScriptedUser();
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(["Which greeting?"], again.Asked);
+        var next = agent.Calls[1];
+        Assert.Equal(("analysis", true, first.SessionId), (next.Name, next.Resume, next.SessionId));
+        Assert.Contains("Q: Which greeting?", next.Prompt);
+        Assert.Contains("A: hello", next.Prompt);
+        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(2).Select(c => c.Name));
+
+        // It is the same run, said once in its history, and its analysis did not count twice.
+        Assert.Equal(1, saved.Stage(StageId.Analysis).Round);
+        Assert.Single(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Stage: StageId.Analysis, Text: "Resumed after an interruption at the analysis." });
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Note, Text: "Resumed after an interruption at the analysis." });
+        Assert.Single(Regex.Matches(File.ReadAllText(_store.FilePath(state.Id, "requirements.md")), "A: hello"));
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_plan_waits_shows_it_again_with_what_was_answered_before()
+    {
+        var agent = new FakeAgent();
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        ui.Instead[AskKind.Plan] = () => Interrupt(pipeline, cancel);
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Interrupted, AskKind.Plan), (saved.Status, saved.Stage(StageId.Analysis).Asking));
+        var before = agent.Calls.Count;
+
+        // The plan again, and no question and no analyst before it; the answer given before is agreed still.
+        var again = new ScriptedUser();
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(1, again.Plans);
+        Assert.Empty(again.Asked);
+        Assert.Equal("implementation", agent.Calls[before].Name);
+        Assert.Contains("A: hello", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.Contains("hello", agent.Calls[before].Prompt);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_in_its_first_implementation_goes_on_in_the_implementers_session_with_what_it_left()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            if (request.Name != "implementation") return;
+            File.WriteAllText(Path.Combine(request.WorkingDirectory, "half.txt"), "begun\n");
+            throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        // The stage it was in is still at work on disk, with its clock stopped; nothing was committed.
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Null(saved.Error);
+        Assert.Equal(StageStatus.Running, saved.Stage(StageId.Implementation).Status);
+        Assert.Null(saved.Stage(StageId.Implementation).ActiveSince);
+        Assert.Equal(StageStatus.Done, saved.Stage(StageId.Analysis).Status);
+        Assert.Equal(state.BaseCommit, await new Git(state.WorktreePath).LineAsync(_ct, "rev-parse", "HEAD"));
+        var first = agent.Calls.Single(c => c.Name == "implementation");
+        var before = agent.Calls.Count;
+
+        // The implementer goes on in its session and finds what it began.
+        var found = false;
+        agent.During = request => found |= request.Name == "implementation" && File.Exists(Path.Combine(request.WorkingDirectory, "half.txt"));
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var resumed = agent.Calls[before];
+        Assert.Equal(("implementation", true, first.SessionId), (resumed.Name, resumed.Resume, resumed.SessionId));
+        Assert.Contains("the program that ran you ended", resumed.Prompt);
+        Assert.Contains("Return what is described above as `implementation`", resumed.Prompt);
+        Assert.True(found);
+        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal("begun\n", await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:half.txt"));
+        Assert.Equal(StageStatus.Skipped, saved.Stage(StageId.Publish).Status);
+    }
+
+    [Fact]
+    public async Task A_run_whose_process_died_without_a_word_is_taken_up_the_same_way()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            if (request.Name == "implementation") throw Killed(pipeline, cancel);
+        };
+        await pipeline.RunAsync(cancel.Token);
+
+        // As a crash leaves it: at work by what it says, with its clock running, and its process gone.
+        var crashed = _store.Load(state.Id)!;
+        crashed.Status = RunStatus.Running;
+        crashed.OwnerPid = int.MaxValue;
+        crashed.Stage(StageId.Implementation).ActiveSince = DateTimeOffset.UtcNow.AddHours(-2);
+        _store.Save(crashed);
+        var loaded = _store.Load(state.Id)!;
+        Assert.True(loaded.IsInterrupted());
+        Assert.True(loaded.CanResume);
+        var session = agent.Calls.Single(c => c.Name == "implementation").SessionId;
+        var before = agent.Calls.Count;
+
+        agent.During = null;
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), loaded).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.Equal(("implementation", true, session), (agent.Calls[before].Name, agent.Calls[before].Resume, agent.Calls[before].SessionId));
+
+        // The two hours nobody worked it are not counted as work.
+        Assert.True(loaded.Stage(StageId.Implementation).Seconds < 3600);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_pull_request_waits_asks_again_and_calls_no_agent()
+    {
+        var agent = new FakeAgent();
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        ui.AtPublish = () => Interrupt(pipeline, cancel);
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Equal((StageStatus.Waiting, AskKind.Publish), (saved.Stage(StageId.Publish).Status, saved.Stage(StageId.Publish).Asking));
+        var before = agent.Calls.Count;
+
+        var again = new ScriptedUser();
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(1, again.Publishes);
+        Assert.Equal(before, agent.Calls.Count);
+        Assert.Equal((StageStatus.Skipped, "kept local"), (saved.Stage(StageId.Publish).Status, saved.Stage(StageId.Publish).Detail));
+        Assert.Equal((ChatKind.Decided, "Keep it local."), (_store.ReadChat(state.Id)[^1].Kind, _store.ReadChat(state.Id)[^1].Text));
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_during_a_fix_tells_the_next_reviewer_what_the_rounds_before_it_found()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        var fixes = 0;
+        agent.During = request =>
+        {
+            // The second round of fixes, after the first was reviewed.
+            if (request.Name == "fix" && ++fixes == 2) throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Equal(StageStatus.Running, saved.Stage(StageId.Implementation).Status);
+        Assert.Contains("Round 1:", File.ReadAllText(_store.FilePath(state.Id, "history.md")));
+        var session = agent.Calls.Single(c => c.Name == "implementation").SessionId;
+        var before = agent.Calls.Count;
+
+        agent.During = null;
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        // The implementer goes on in its session; what it answers is kept, and the review follows.
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var resumed = agent.Calls[before];
+        Assert.Equal(("fix", true, session), (resumed.Name, resumed.Resume, resumed.SessionId));
+        Assert.Contains("Return what is described above as `fix`", resumed.Prompt);
+        Assert.Equal("review", agent.Calls[before + 1].Name);
+
+        // That reviewer is told what the first round found and what became of it, from before the interruption.
+        var review = agent.Calls[before + 1].Prompt;
+        Assert.Contains("This is review round 3.", review);
+        Assert.Contains("Round 1:", review);
+        Assert.Contains("R1-1", review);
+        Assert.Contains("Taken up again after an interruption:", review);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "Resumed after an interruption at the implementation." });
+    }
+
+    [Fact]
+    public async Task A_fault_left_in_place_by_a_killed_mutation_run_is_taken_out_before_it_runs_again()
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants() };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns([]));
+        agent.During = request =>
+        {
+            if (request.Name == "mutation") throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Interrupted, StageStatus.Running), (saved.Status, saved.Stage(StageId.Mutation).Status));
+
+        // A hard kill skips the step that takes a fault out again: one stays in the committed code.
+        File.WriteAllText(Path.Combine(state.WorktreePath, "greeting.cs"), "return \"bye\";\nreturn word.Trim();\n");
+        var seen = new List<string>();
+        var commands = new List<string>();
+        var runs = TestRuns(commands);
+        agent.During = null;
+        await new Pipeline(_store, config, agent, new ScriptedUser(), saved, (line, directory, ct) =>
+        {
+            seen.Add(File.ReadAllText(Path.Combine(directory, "greeting.cs")));
+            return runs(line, directory, ct);
+        }).ResumeAsync(_ct);
+
+        // The tests ran first on the code as it was committed, so each fault told what it would have.
+        // Git writes the file out again as its settings say, which may change the line endings alone.
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(CodeAsWritten, seen[0].ReplaceLineEndings("\n"));
+        var mutants = JsonSerializer.Deserialize<List<Mutant>>(File.ReadAllText(_store.FilePath(state.Id, "mutation.json")), Json.Indented)!;
+        Assert.Equal([("M1", "killed"), ("M2", "survived")], mutants.Select(mutant => (mutant.Id, mutant.Outcome)));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "Resumed after an interruption at mutation testing." });
+
+        // No fault stayed, in what was committed or in the worktree.
+        Assert.Equal(CodeAsWritten, await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:greeting.cs"));
+        Assert.Equal(CodeAsWritten, File.ReadAllText(Path.Combine(state.WorktreePath, "greeting.cs")).ReplaceLineEndings("\n"));
+        Assert.Equal("", (await new Git(state.WorktreePath).RunAsync(_ct, "status", "--porcelain")).Trim());
+    }
+
+    [Fact]
+    public async Task A_merge_cut_off_while_the_branch_was_brought_up_to_date_is_undone_and_done_again()
+    {
+        var git = await WithRemoteAsync();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var start = state.BaseCommit;
+        var tip = await PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German");
+        using var cancel = new CancellationTokenSource();
+        Pipeline? pipeline = null;
+        var catchUps = 0;
+        var agent = new FakeAgent
+        {
+            CatchesUp = worktree =>
+            {
+                if (++catchUps == 1) throw Killed(pipeline!, cancel);
+                File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\n");
+            },
+        };
+        pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+
+        await pipeline.RunAsync(cancel.Token);
+
+        // Cut off in the middle of the merge: the conflict is in the worktree, and the commit the run
+        // starts from was moved on to what came in.
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Equal(tip, saved.BaseCommit);
+        Assert.NotNull(await new Git(state.WorktreePath).TryLineAsync(_ct, "rev-parse", "--quiet", "--verify", "MERGE_HEAD"));
+
+        var resumed = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved);
+        var starts = new List<string>();
+        resumed.Changed += changed => starts.Add(changed.BaseCommit);
+        await resumed.ResumeAsync(_ct);
+
+        // The merge was undone and the commit put back to where the branch began, then it was brought up to date again.
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(2, catchUps);
+        Assert.Contains(start, starts);
+        Assert.Equal(tip, saved.BaseCommit);
+        Assert.Equal("1", await git.LineAsync(_ct, "rev-list", "--merges", "--count", $"{tip}..{state.Branch}"));
+        Assert.Equal("hello", (await git.LineAsync(_ct, "show", $"{state.Branch}:greeting.txt")).Trim());
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith("Bringing the branch up to date was cut off halfway", StringComparison.Ordinal));
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text
+            == "Brought the branch up to date: 1 commit came in on origin/main. Merging it left conflicts in greeting.txt, which the implementer resolved.");
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_findings_that_stay_wait_puts_them_again_without_another_review()
+    {
+        // All the review rounds there are, three, end with a finding that blocks.
+        var agent = new FakeAgent { AlwaysBlocking = true };
+        var config = new CidConfig();
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, config, agent, ui, state);
+        ui.Instead[AskKind.Escalation] = () => Interrupt(pipeline, cancel);
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Interrupted, AskKind.Escalation), (saved.Status, saved.Stage(StageId.Review).Asking));
+        Assert.Equal(3, saved.Stage(StageId.Review).Round);
+        var before = agent.Calls.Count;
+
+        // Taken up, the rounds are used up still: the user is asked at once, as after the third round.
+        var again = new ScriptedUser { Escalation = EscalationChoice.Accept };
+        await new Pipeline(_store, config, agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(1, again.Escalations);
+        Assert.Equal(["report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(3, saved.Stage(StageId.Review).Round);
+        Assert.Contains(_store.ReadJournal(state.Id), e => e is { Kind: JournalKind.Human, Text: "Accepted the change with blocking findings open: R3-1." });
+    }
+
+    [Fact]
+    public async Task An_agent_that_failed_is_taken_up_in_its_session_and_told_why_it_stopped()
+    {
+        var agent = new FakeAgent { FailOn = "implementation", FailsOnce = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Failed, saved.Status);
+        Assert.Equal("The implementation agent failed: boom", saved.Error);
+        Assert.Equal(StageStatus.Failed, saved.Stage(StageId.Implementation).Status);
+        Assert.True(saved.CanResume);
+        var first = agent.Calls.Single(c => c.Name == "implementation");
+        var before = agent.Calls.Count;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var resumed = agent.Calls[before];
+        Assert.Equal(("implementation", true, first.SessionId), (resumed.Name, resumed.Resume, resumed.SessionId));
+        Assert.Contains("the run failed here. The reason: The implementation agent failed: boom", resumed.Prompt);
+        Assert.Equal(StageStatus.Done, saved.Stage(StageId.Implementation).Status);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note }
+            && entry.Text == "Resumed after it failed at the implementation: The implementation agent failed: boom");
+    }
+
+    [Fact]
+    public async Task An_analyst_cut_off_after_the_answers_goes_on_in_its_session_with_them()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            // The analyst at work on the answers, after the question was answered.
+            if (request is { Name: "analysis", Resume: true }) throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Interrupted, StageStatus.Running, (AskKind?)null), (saved.Status, saved.Stage(StageId.Analysis).Status, saved.Stage(StageId.Analysis).Asking));
+        var session = agent.Calls[0].SessionId;
+        var before = agent.Calls.Count;
+
+        // It goes on in its session, and is asked nothing again: what was answered stays agreed.
+        agent.During = null;
+        var again = new ScriptedUser();
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Empty(again.Asked);
+        Assert.Equal(1, again.Plans);
+        var resumed = agent.Calls[before];
+        Assert.Equal(("analysis", true, session), (resumed.Name, resumed.Resume, resumed.SessionId));
+        Assert.Contains("the program that ran you ended", resumed.Prompt);
+        Assert.Equal(["analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md"));
+        Assert.Contains("Q: Which greeting?", requirements);
+        Assert.Contains("A: hello", requirements);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_implementers_question_waits_asks_it_again_and_goes_on_with_the_answer()
+    {
+        var agent = new FakeAgent { StopsToAsk = true };
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        agent.During = request =>
+        {
+            // The analyst's question is answered; the one the implementer asks is where the run stops.
+            if (request.Name == "implementation") ui.Instead[AskKind.Questions] = () => Interrupt(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Equal((StageStatus.Waiting, AskKind.Questions), (saved.Stage(StageId.Implementation).Status, saved.Stage(StageId.Implementation).Asking));
+        var session = agent.Calls.Single(c => c.Name == "implementation").SessionId;
+        var before = agent.Calls.Count;
+
+        // The same question again, without calling the implementer first; then it goes on with the answer.
+        agent.During = null;
+        var again = new ScriptedUser();
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(["Bytes or lines?"], again.Asked);
+        var answered = agent.Calls[before];
+        Assert.Equal(("implementation", true, session), (answered.Name, answered.Resume, answered.SessionId));
+        Assert.Contains("Q: Bytes or lines?", answered.Prompt);
+        Assert.Contains("A: hello", answered.Prompt);
+        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+    }
+
+    [Fact]
+    public async Task An_implementer_whose_session_is_gone_starts_a_new_one_that_is_told_of_the_earlier_attempt()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            if (request.Name != "implementation") return;
+            File.WriteAllText(Path.Combine(request.WorkingDirectory, "half.txt"), "begun\n");
+            throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        var lost = agent.Calls.Single(c => c.Name == "implementation").SessionId;
+        agent.Forgotten.Add(lost);
+        agent.During = null;
+        var before = agent.Calls.Count;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        // Taking the session up fails; a new one gets the task again, and is told what may be in the worktree.
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var calls = agent.Calls.Skip(before).ToList();
+        Assert.Equal(("implementation", true, lost), (calls[0].Name, calls[0].Resume, calls[0].SessionId));
+        Assert.Equal(("implementation", false), (calls[1].Name, calls[1].Resume));
+        Assert.NotEqual(lost, calls[1].SessionId);
+        Assert.Contains("## An earlier attempt", calls[1].Prompt);
+        Assert.Contains("Write greeting.txt", calls[1].Prompt);
+        Assert.Equal(calls[1].SessionId, saved.ImplementerSession);
+
+        // The rounds after it go on in the new session, and what the earlier one began is committed with the rest.
+        Assert.All(calls.Where(c => c.Name == "fix"), fix => Assert.Equal((calls[1].SessionId, true), (fix.SessionId, fix.Resume)));
+        Assert.Equal("begun\n", await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:half.txt"));
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_report_was_written_has_it_written_again_without_another_review()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            if (request.Name == "report") throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Interrupted, StageStatus.Running), (saved.Status, saved.Stage(StageId.Report).Status));
+        Assert.Equal((StageStatus.Done, 2), (saved.Stage(StageId.Review).Status, saved.Stage(StageId.Review).Round));
+        var before = agent.Calls.Count;
+
+        agent.During = null;
+        var again = new ScriptedUser();
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(["report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(2, saved.Stage(StageId.Review).Round);
+        Assert.Equal(1, again.Publishes);
+        Assert.Equal("Add greeting", saved.PrTitle);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "Resumed after an interruption at the report." });
+    }
+
+    [Fact]
+    public async Task A_review_cut_off_is_done_again_under_its_number_with_the_faults_the_tests_missed()
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants() };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns([]));
+        agent.During = request =>
+        {
+            if (request.Name == "review") throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Equal((StageStatus.Running, 1), (saved.Stage(StageId.Review).Status, saved.Stage(StageId.Review).Round));
+        var before = agent.Calls.Count;
+
+        agent.During = null;
+        await new Pipeline(_store, config, agent, new ScriptedUser(), saved, TestRuns([])).ResumeAsync(_ct);
+
+        // The first round, again: its reviewer reads what mutation testing found, and the implementer gets it with the findings.
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var review = agent.Calls[before];
+        Assert.Equal("review", review.Name);
+        Assert.Contains("## Faults the tests do not notice", review.Prompt);
+        Assert.Contains("- M2 [minor]", review.Prompt);
+        var fix = agent.Calls[before + 1];
+        Assert.Equal("fix", fix.Name);
+        Assert.Contains("R1-1", fix.Prompt);
+        Assert.Contains("- M2 [minor]", fix.Prompt);
+
+        // Counted once: two rounds in all.
+        Assert.Equal(2, saved.Stage(StageId.Review).Round);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_the_answers_to_the_faults_were_tried_again_goes_on_with_the_review()
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants() };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        using var cancel = new CancellationTokenSource();
+        Pipeline? pipeline = null;
+        var commands = new List<string>();
+        var runs = TestRuns(commands);
+        pipeline = new Pipeline(_store, config, agent, new ScriptedUser(), state, (line, directory, ct) =>
+        {
+            // The first measurement runs six commands; the seventh begins to try the implementer's answer again.
+            if (commands.Count == 6) throw Killed(pipeline!, cancel);
+            return runs(line, directory, ct);
+        });
+
+        await pipeline.RunAsync(cancel.Token);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Interrupted, StageStatus.Running), (saved.Status, saved.Stage(StageId.Mutation).Status));
+        Assert.Equal(1, saved.Stage(StageId.Review).Round);
+        var before = agent.Calls.Count;
+
+        var after = new List<string>();
+        await new Pipeline(_store, config, agent, new ScriptedUser(), saved, TestRuns(after)).ResumeAsync(_ct);
+
+        // Not tried again: the journal says so for the report, and the next review follows.
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Empty(after);
+        Assert.Equal("review", agent.Calls[before].Name);
+        Assert.DoesNotContain(agent.Calls.Skip(before), call => call.Name == "mutation");
+        Assert.Equal((StageStatus.Done, "1 of 2 not noticed"), (saved.Stage(StageId.Mutation).Status, saved.Stage(StageId.Mutation).Detail));
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Open, Stage: StageId.Mutation }
+            && entry.Text == "The implementer's answers to the faults the tests did not notice were being tried again when the run stopped. That was not done again.");
+        Assert.Equal(CodeAsWritten, await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:greeting.cs"));
+        Assert.Equal("", (await new Git(state.WorktreePath).RunAsync(_ct, "status", "--porcelain")).Trim());
+    }
+
+    [Fact]
+    public async Task A_run_that_is_done_or_was_aborted_is_not_taken_up_again()
+    {
+        var done = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), done).RunAsync(_ct);
+        var refused = await Assert.ThrowsAsync<PipelineException>(() =>
+            new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), _store.Load(done.Id)!).ResumeAsync(_ct));
+        Assert.Contains("done", refused.Message);
+        Assert.Equal(RunStatus.Done, _store.Load(done.Id)!.Status);
+
+        var aborted = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a farewell", _ct);
+        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser { Plan = new PlanDecision(PlanChoice.Abort) }, aborted).RunAsync(_ct);
+        Assert.False(_store.Load(aborted.Id)!.CanResume);
+        await Assert.ThrowsAsync<PipelineException>(() =>
+            new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), _store.Load(aborted.Id)!).ResumeAsync(_ct));
+        Assert.Equal(RunStatus.Aborted, _store.Load(aborted.Id)!.Status);
+
+        // One that was interrupted and is then aborted, with nothing at work on it, stays ended as well.
+        var agent = new FakeAgent();
+        var interrupted = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add thanks", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), interrupted);
+        agent.During = request =>
+        {
+            if (request.Name == "implementation") throw Killed(pipeline, cancel);
+        };
+        await pipeline.RunAsync(cancel.Token);
+        Pipeline.Abandon(_store, _store.Load(interrupted.Id)!);
+
+        var ended = _store.Load(interrupted.Id)!;
+        Assert.Equal(RunStatus.Aborted, ended.Status);
+        Assert.Equal((StageStatus.Failed, "aborted"), (ended.Stage(StageId.Implementation).Status, ended.Stage(StageId.Implementation).Detail));
+        Assert.Equal((ChatKind.Decided, "Abort the run."), (_store.ReadChat(ended.Id)[^1].Kind, _store.ReadChat(ended.Id)[^1].Text));
+        Assert.False(ended.CanResume);
+        await Assert.ThrowsAsync<PipelineException>(() =>
+            new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), ended).ResumeAsync(_ct));
+    }
+
     private sealed class ScriptedUser : IRunInteraction
     {
         public List<string> Asked { get; } = [];
         public PlanDecision Plan { get; init; } = new(PlanChoice.Approve);
         public EscalationChoice Escalation { get; init; } = EscalationChoice.Abort;
         public int Escalations { get; private set; }
+        public int Plans { get; private set; }
+
+        /// <summary>Done instead of answering, once, when the run asks this: the question waits until it is taken back.</summary>
+        public Dictionary<AskKind, Action> Instead { get; } = [];
+
+        private bool Waits<T>(AskKind kind, CancellationToken ct, out Task<T> waiting)
+        {
+            waiting = Task.FromResult(default(T)!);
+            if (!Instead.Remove(kind, out var act)) return false;
+            var source = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ct.Register(() => source.TrySetCanceled(ct));
+            act();
+            waiting = source.Task;
+            return true;
+        }
 
         public Task<IReadOnlyList<string>> AnswerQuestionsAsync(IReadOnlyList<AnalysisQuestion> questions, CancellationToken ct)
         {
             Asked.AddRange(questions.Select(q => q.Question));
+            if (Waits<IReadOnlyList<string>>(AskKind.Questions, ct, out var waiting)) return waiting;
             return Task.FromResult<IReadOnlyList<string>>(questions.Select(_ => "hello").ToList());
         }
 
-        public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct) => Task.FromResult(Plan);
+        public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct)
+        {
+            Plans++;
+            return Waits<PlanDecision>(AskKind.Plan, ct, out var waiting) ? waiting : Task.FromResult(Plan);
+        }
 
         public Task<EscalationChoice> ResolveEscalationAsync(IReadOnlyList<Finding> open, int rounds, CancellationToken ct)
         {
             Escalations++;
-            return Task.FromResult(Escalation);
+            return Waits<EscalationChoice>(AskKind.Escalation, ct, out var waiting) ? waiting : Task.FromResult(Escalation);
         }
 
         /// <summary>Done instead of deciding, once, when the pull request is asked about: the question waits until it is taken back.</summary>
@@ -1553,6 +2225,14 @@ public sealed class PipelineTests : IDisposable
         public bool DoesWhatIsAsked { get; init; } = true;
         public bool AlwaysBlocking { get; init; }
         public string? FailOn { get; init; }
+
+        /// <summary>The agent named in <see cref="FailOn"/> fails its first call only, as one does that ran into its time or the usage limit.</summary>
+        public bool FailsOnce { get; init; }
+
+        private bool _failed;
+
+        /// <summary>Sessions Claude Code no longer has: a call that takes one up again fails, as it does there.</summary>
+        public HashSet<string> Forgotten { get; } = [];
         public bool ImplementsNothing { get; init; }
 
         /// <summary>The implementer returns its result inside the object it was asked for, as a real one does.</summary>
@@ -1597,7 +2277,13 @@ public sealed class PipelineTests : IDisposable
                 Answers.Add(ask(new ToolCall("Bash", "Run the tests", "dotnet test"), ct).GetAwaiter().GetResult());
             if (request is { Name: "implementation", Permission: { } leave })
                 foreach (var call in AsksFor) Answers.Add(leave(call, ct).GetAwaiter().GetResult());
-            if (request.Name == FailOn) return Task.FromResult(new AgentResult(false, null, "", 0, "boom"));
+            if (request.Resume && Forgotten.Contains(request.SessionId))
+                return Task.FromResult(new AgentResult(false, null, "", 0, $"No conversation found with session ID: {request.SessionId}"));
+            if (request.Name == FailOn && !(FailsOnce && _failed))
+            {
+                _failed = true;
+                return Task.FromResult(new AgentResult(false, null, "", 0, "boom"));
+            }
 
             var greeting = Path.Combine(request.WorkingDirectory, "greeting.txt");
             object result;

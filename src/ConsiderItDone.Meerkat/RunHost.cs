@@ -75,6 +75,27 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         return state;
     }
 
+    /// <summary>
+    /// Takes a run up again where it stopped: one that was interrupted, as by the end of Meerkat,
+    /// or one that failed. It goes on here, whichever surface worked it before.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The run is done, aborted, or at work.</exception>
+    public async Task<RunState> ResumeAsync(RunState run)
+    {
+        var (config, state) = await Task.Run(() =>
+        {
+            var loaded = CidConfig.Load(store, run.RepoPath);
+            return (loaded, store.Load(run.Id) ?? run);
+        });
+        if (!state.CanResume || (_runs.TryGetValue(state.Id, out var hosted) && !hosted.Work.IsCompleted))
+            throw new InvalidOperationException("Only a run that was interrupted or failed can be resumed.");
+
+        var (pipeline, resumed) = Host(config, state);
+        resumed.Work = Task.Run(() => pipeline.ResumeAsync(resumed.Cancel.Token));
+        Changed?.Invoke();
+        return state;
+    }
+
     private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
     {
         var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state);
@@ -84,15 +105,49 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         return (pipeline, hosted);
     }
 
+    /// <summary>
+    /// Aborts a run: one at work here is cancelled, and one that was interrupted, which nothing
+    /// works on, is ended for good.
+    /// </summary>
     public void Abort(string id)
     {
-        if (_runs.TryGetValue(id, out var run)) run.Cancel.Cancel();
+        if (_runs.TryGetValue(id, out var run) && !run.Work.IsCompleted)
+        {
+            run.Cancel.Cancel();
+            return;
+        }
+
+        _ = AbandonAsync(id, run?.State);
     }
 
-    /// <summary>Ends every run that is still at work. A run cannot outlive the process that works it.</summary>
+    private async Task AbandonAsync(string id, RunState? known)
+    {
+        var state = await Task.Run(() =>
+        {
+            var loaded = store.Load(id) ?? known;
+            if (loaded is null || !loaded.IsInterrupted()) return null;
+            Pipeline.Abandon(store, loaded);
+            return loaded;
+        });
+        if (state is null) return;
+
+        // Known first hand from here on: the list does not wait for the next look at the disk.
+        _runs[id] = new Hosted(state, new CancellationTokenSource());
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Interrupts every run that is still at work: a run cannot outlive the process that works it,
+    /// but it can be resumed where it stopped once Meerkat runs again.
+    /// </summary>
     public async Task StopAsync()
     {
-        foreach (var run in _runs.Values) run.Cancel.Cancel();
+        foreach (var run in _runs.Values)
+        {
+            run.Pipeline?.Interrupt();
+            run.Cancel.Cancel();
+        }
+
         await Task.WhenAny(Task.WhenAll(_runs.Values.Select(run => run.Work)), Task.Delay(TimeSpan.FromSeconds(3)));
     }
 
