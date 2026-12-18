@@ -16,20 +16,24 @@ public sealed class Tui : IRunInteraction
     // shown by the loop that owns the terminal, between two stretches of live drawing.
     private volatile Action? _pending;
 
-    public async Task<int> RunAsync(Pipeline pipeline, RunState state)
+    /// <param name="work">What to do with the run: <see cref="Pipeline.RunAsync"/> or <see cref="Pipeline.ResumeAsync"/>.</param>
+    public async Task<int> RunAsync(Pipeline pipeline, RunState state, Func<CancellationToken, Task> work)
     {
         using var cancel = new CancellationTokenSource();
         ConsoleCancelEventHandler onCtrlC = (_, e) =>
         {
             if (cancel.IsCancellationRequested) return; // a second Ctrl+C ends the process
             e.Cancel = true;
+
+            // Ctrl+C stops for now: the run is interrupted and goes on with 'cid resume'. Only x aborts it.
+            pipeline.Interrupt();
             cancel.Cancel();
         };
         Console.CancelKeyPress += onCtrlC;
 
         try
         {
-            var run = Task.Run(() => pipeline.RunAsync(cancel.Token));
+            var run = Task.Run(() => work(cancel.Token));
             while (!run.IsCompleted)
             {
                 Action? prompt = null;
@@ -265,7 +269,7 @@ public static class Views
             .AddColumn(new GridColumn().NoWrap())
             .AddColumn(new GridColumn().RightAligned().NoWrap());
         footer.AddRow(
-            new Markup(" [bold]x[/] [grey]abort[/]"),
+            new Markup(" [bold]x[/] [grey]abort[/]   [bold]ctrl+c[/] [grey]interrupt[/]"),
             new Markup($"[grey]{(state.CostUsd > 0 ? $"${state.CostUsd:0.00}  " : "")}{Markup.Escape(state.Id)}[/] "));
 
         return new Rows(Box("Pipeline", stages), Box(Label(current.Id), new Rows(detail)), footer);
@@ -327,8 +331,14 @@ public static class Views
                 AnsiConsole.MarkupLine("[yellow]Aborted.[/]");
                 AnsiConsole.MarkupLine($"  [grey]clean up[/]  cid clean {Markup.Escape(state.Id)}");
                 break;
+            case RunStatus.Interrupted:
+                AnsiConsole.MarkupLine($"[yellow]Interrupted[/] at {Markup.Escape(Texts.StageName(state.Current.Id))}. It goes on there when it is resumed.");
+                AnsiConsole.MarkupLine($"  [grey]resume[/]    cid resume {Markup.Escape(state.Id)}");
+                AnsiConsole.MarkupLine($"  [grey]worktree[/]  {Markup.Escape(state.WorktreePath)}");
+                break;
             default:
                 AnsiConsole.MarkupLine($"[red]Failed.[/] {Markup.Escape(state.Error ?? "")}");
+                AnsiConsole.MarkupLine($"  [grey]resume[/]    cid resume {Markup.Escape(state.Id)} [grey](tries it again where it failed)[/]");
                 AnsiConsole.MarkupLine($"  [grey]worktree[/]  {Markup.Escape(state.WorktreePath)}");
                 break;
         }
@@ -376,6 +386,7 @@ public static class Views
         RunStatus.Waiting => "[bold yellow]waiting for you[/]",
         RunStatus.Done => "[bold green]done[/]",
         RunStatus.Aborted => "[bold yellow]aborted[/]",
+        RunStatus.Interrupted => "[bold yellow]interrupted[/]",
         _ => "[bold red]failed[/]",
     };
 

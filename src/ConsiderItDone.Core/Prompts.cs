@@ -139,6 +139,29 @@ public static partial class Texts
         $"The user answered your question.\n\nQ: {question.Question}\nA: {answer}\n\n"
         + "Go on from where you stopped, and return the result when you are done. Ask again only if the answer opened a question of the same weight.";
 
+    /// <summary>A stage in words, as a sentence names it: "the analysis", "mutation testing", "the pull request".</summary>
+    public static string StageName(StageId stage) => stage switch
+    {
+        StageId.Analysis => "the analysis",
+        StageId.Implementation => "the implementation",
+        StageId.Mutation => "mutation testing",
+        StageId.Review => "the review",
+        StageId.Report => "the report",
+        _ => "the pull request",
+    };
+
+    /// <summary>
+    /// What an agent is told when its session is taken up again: its work stopped before it handed
+    /// back its result, because the program that ran it ended or, for a run that failed, for the
+    /// reason given.
+    /// </summary>
+    public static string Interrupted(string? reason) =>
+        (reason is { Length: > 0 } why && why.Trim().Length > 0
+            ? $"Your work stopped before it was done: the run failed here. The reason: {why.Trim()}"
+            : "Your work stopped before you returned your result: the program that ran you ended.")
+        + "\n\nThe run has been taken up again where it stopped. What you changed so far is still in the worktree, "
+        + "uncommitted; `git status` and `git diff` show it. Go on from where you stopped, and return your result when you are done.";
+
     /// <summary>What the user asked for after the implementation, as the implementer reads it.</summary>
     public static string Conflicts(string target, IReadOnlyList<string> files) =>
         files.Count == 0

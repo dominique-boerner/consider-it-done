@@ -269,17 +269,27 @@ public sealed partial class RunViewModel : Observable
     private Row _row = Row.Empty;
     private (long Length, ChatEntry? Entry) _tail = (-1, null);
     private (DateTime Stamp, int Count) _open;
+    private readonly Action<RunViewModel>? _resume;
+    private bool _resuming;
 
     /// <param name="startFrom">Starts a new run in the repository of this one, with the task given: to retry it, or for what it left open.</param>
     /// <param name="say">Takes what the user writes to the run; null where nobody can.</param>
+    /// <param name="resume">Takes the run up again where it stopped, where it was interrupted or failed; null where nobody can.</param>
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
-        Action<RunViewModel, string>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null)
+        Action<RunViewModel, string>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null, Action<RunViewModel>? resume = null)
     {
         _say = say;
         _startFrom = startFrom;
+        _resume = resume;
         Send = new Command(SendDraft, () => CanSend);
         Retry = new Command(() => startFrom?.Invoke(this, state.Task), () => CanRetry);
+        Resume = new Command(
+            () =>
+            {
+                if (CanResume) _resume!(this);
+            },
+            () => CanResume);
         NewRun = new Command(() => newRun?.Invoke());
         ShowAll = new Command(() => Filter = ChatFilter.All);
         ShowDecisions = new Command(() => Filter = ChatFilter.Decisions);
@@ -470,7 +480,8 @@ public sealed partial class RunViewModel : Observable
             if (Set(ref _kind, value))
                 Raise(
                     nameof(IsRunning), nameof(IsWaiting), nameof(IsDone), nameof(IsBad), nameof(IsIdle), nameof(Icon), nameof(IsEnded), nameof(IsStopped), nameof(CanRetry),
-                    nameof(IsPrOpen), nameof(CanSay), nameof(ShowsInput), nameof(Placeholder), nameof(HasOutcome), nameof(OutcomeTitle), nameof(ShowsNote), nameof(ShowsError));
+                    nameof(CanResume), nameof(IsPrOpen), nameof(CanSay), nameof(ShowsInput), nameof(Placeholder), nameof(HasOutcome), nameof(OutcomeTitle), nameof(ShowsNote),
+                    nameof(ShowsError));
         }
     }
 
@@ -486,6 +497,22 @@ public sealed partial class RunViewModel : Observable
 
     /// <summary>A run that did not get to its end can be started again with the same task.</summary>
     public bool CanRetry => Kind is RunKind.Failed or RunKind.Aborted or RunKind.Interrupted;
+
+    /// <summary>
+    /// A run that was interrupted or failed can be taken up again where it stopped, as the same run;
+    /// not while that is being set up.
+    /// </summary>
+    public bool CanResume => _resume is not null && Kind is (RunKind.Failed or RunKind.Interrupted) && !IsResuming;
+
+    /// <summary>While the run is being taken up again: a second click is no second resume.</summary>
+    public bool IsResuming
+    {
+        get => _resuming;
+        set
+        {
+            if (Set(ref _resuming, value)) RefreshCommands();
+        }
+    }
 
     /// <summary>What the page calls the run: the task, until the pull request has a better name for it.</summary>
     public string Heading => PrTitle.Length > 0 ? PrTitle : Title;
@@ -663,7 +690,8 @@ public sealed partial class RunViewModel : Observable
         }
     }
 
-    public bool CanAbort => _hosted && IsActive;
+    /// <summary>A run this Meerkat works, and one that was interrupted, which nothing works on: aborting ends it for good.</summary>
+    public bool CanAbort => (_hosted && IsActive) || (Kind == RunKind.Interrupted && !IsResuming);
 
     public bool IsAbortAsked
     {
@@ -694,6 +722,9 @@ public sealed partial class RunViewModel : Observable
     public Command Publish { get; }
     public Command OpenPr { get; }
     public Command Retry { get; }
+
+    /// <summary>Takes the run up again where it stopped, as the same run.</summary>
+    public Command Resume { get; }
 
     /// <summary>Back from the run to the list of all runs and the field for a task.</summary>
     public Command NewRun { get; }
@@ -803,7 +834,9 @@ public sealed partial class RunViewModel : Observable
 
         var when = new[] { _state.CreatedAt, last?.Time ?? default, current.ActiveSince ?? default }.Max();
         var elapsed = IsRunning ? Durations.Short(_state.Stages.Sum(stage => stage.Elapsed)) : "";
-        var needsYou = IsWaiting || (IsUnseen && (IsDone || IsBad));
+
+        // One that was interrupted waits for the user to resume or abort it, seen or not.
+        var needsYou = IsWaiting || Kind == RunKind.Interrupted || (IsUnseen && (IsDone || IsBad));
         return new Row(Kind, said.Speaker, FirstLine(said.Text), said.Mark, said.Agent, said.Badge, when, Durations.When(when, now), elapsed, needsYou);
     }
 
@@ -831,13 +864,28 @@ public sealed partial class RunViewModel : Observable
         return _hosted ? text : $"{text} · in its terminal";
     }
 
-    /// <summary>Why a run stopped, with what it left open; that is what the user is to look at, if they have not.</summary>
+    /// <summary>Why a run stopped, how it goes on, and what it left open; that is what the user is to look at, if they have not.</summary>
     private (string, string, StageMark, string?, int) Failed()
     {
         var open = LeftOpenCount();
-        var reason = FirstLine(Kind == RunKind.Interrupted ? "The program that worked it has ended" : _state.Error ?? "The run failed");
+        var reason = Kind == RunKind.Interrupted
+            ? $"The program that worked it ended at {Texts.StageName(_state.Current.Id)} · Resume takes it up there"
+            : $"{FirstLine(_state.Error ?? "The run failed")} · Resume tries it again";
         var text = open > 0 ? $"{reason} · {Plural(open, "follow-up")} open" : reason;
         return (Kind == RunKind.Interrupted ? "Interrupted" : "Failed", text, StageMark.Alert, null, IsUnseen ? open : 0);
+    }
+
+    /// <summary>The stage a run that failed stopped in, in words: what Resume does again.</summary>
+    private string FailedAt() =>
+        _state.Stages.FirstOrDefault(stage => stage.Status is StageStatus.Failed or StageStatus.Running or StageStatus.Waiting) is { } stage
+            ? Texts.StageName(stage.Id)
+            : "where it stopped";
+
+    /// <summary>A text as a sentence, with the stop it may lack.</summary>
+    private static string Sentence(string text)
+    {
+        var trimmed = text.Trim();
+        return trimmed.Length == 0 || trimmed[^1] is '.' or '!' or '?' or '…' ? trimmed : trimmed + ".";
     }
 
     /// <summary>What came of a run that is done: its last word, where that was said, and where the result is.</summary>
@@ -1070,7 +1118,8 @@ public sealed partial class RunViewModel : Observable
 
     private void Refresh()
     {
-        var interrupted = !_hosted && _state.IsInterrupted();
+        // Interrupted as it said when its process ended, or at work by what it says while its process is gone.
+        var interrupted = _state.Status == RunStatus.Interrupted || (!_hosted && _state.IsInterrupted());
         Kind = interrupted
             ? RunKind.Interrupted
             : _state.Status switch
@@ -1123,8 +1172,8 @@ public sealed partial class RunViewModel : Observable
         (Message, MessageIsBad) = Kind switch
         {
             _ when PublishError.Length > 0 => (PublishError, true),
-            RunKind.Failed => (_state.Error ?? "The run failed.", true),
-            RunKind.Interrupted => ("The program that worked this run has ended. Start the task again to go on.", true),
+            RunKind.Failed => ($"{Sentence(_state.Error ?? "The run failed")} Resume tries {FailedAt()} again.", true),
+            RunKind.Interrupted => ($"The program that worked this run ended at {Texts.StageName(current.Id)}. Resume takes it up there.", true),
             RunKind.Waiting when !_hosted => ($"Waits for you in the terminal it was started in: {current.Detail}", false),
             RunKind.Done when !HasPrUrl && !_state.IsAnswer => ($"Nothing was pushed. The work is on the branch {_state.Branch}.", false),
             _ => ("", false),
@@ -1160,8 +1209,9 @@ public sealed partial class RunViewModel : Observable
 
     private void RefreshCommands()
     {
-        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry), nameof(CanSay), nameof(ShowsInput), nameof(OpenActLabel), nameof(HasOpen), nameof(HasFilters), nameof(HasOutcome), nameof(ShowsOutcome));
+        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry), nameof(CanResume), nameof(CanSay), nameof(ShowsInput), nameof(OpenActLabel), nameof(HasOpen), nameof(HasFilters), nameof(HasOutcome), nameof(ShowsOutcome));
         Retry.Refresh();
+        Resume.Refresh();
         Send.Refresh();
         AskAbort.Refresh();
         Abort.Refresh();

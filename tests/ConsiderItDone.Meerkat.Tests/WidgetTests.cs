@@ -219,9 +219,9 @@ public sealed class WidgetTests : IDisposable
         Assert.StartsWith("# Greeting", widget.Page.Selected!.Task);
         Assert.Contains("Write a file that greets.", widget.Page.Selected.Task);
 
-        // Ending Meerkat ends the run: it is worked here.
+        // Ending Meerkat interrupts the run: it is worked here, and taken up again from the page.
         await widget.StopAsync(default);
-        await Headless.Until(() => _store.Load(widget.Page.Selected.Id)?.Status == RunStatus.Aborted, "the run to be aborted");
+        await Headless.Until(() => _store.Load(widget.Page.Selected.Id)?.Status == RunStatus.Interrupted, "the run to be interrupted");
         Assert.Empty(_app.Menu);
     });
 
@@ -586,19 +586,25 @@ public sealed class WidgetTests : IDisposable
         await Headless.Until(() => widget.Page.Earlier.Count == 1, "the run on disk");
         Assert.False(widget.Page.ShowsList);
         var row = widget.Page.Earlier[0];
-        Assert.Equal(("Failed", "The implementer changed nothing. · 1 follow-up open", StageMark.Alert), (row.Speaker, row.Preview, row.RowMark));
+        Assert.Equal(("Failed", "The implementer changed nothing. · Resume tries it again · 1 follow-up open", StageMark.Alert), (row.Speaker, row.Preview, row.RowMark));
         Assert.False(row.NeedsYou);
         Assert.False(row.HasBadge);
         row.Select.Execute(null);
         await Headless.Until(() => widget.Page.Selected?.Conversation.Items.Count > 1, "the conversation of the run");
         var failed = widget.Page.Selected!;
 
-        // Why it stopped stands out, and nothing more can be asked of it: it is to be started again.
+        // Why it stopped stands out, and nothing more can be asked of it: it is taken up again where it
+        // failed, or started again.
         Assert.Equal("failed", failed.Chip);
         Assert.True(failed.HasError);
-        Assert.Contains("The implementer changed nothing.", window.Texts());
+        Assert.Contains("The implementer changed nothing. Resume tries the implementation again.", window.Texts());
         Assert.Equal("Failed", failed.OutcomeTitle);
         Assert.False(failed.ShowsInput);
+        Assert.True(failed.CanResume);
+        Assert.False(failed.CanAbort);
+        Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "ResumeButton").IsEffectivelyVisible);
+        Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "RetryButton").IsEffectivelyVisible);
+        Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible && button.Content as string == "Resume"));
         Headless.Picture(window, "failed");
 
         // How it got there is in the conversation: the plan approved as a decision, and what the
@@ -644,6 +650,92 @@ public sealed class WidgetTests : IDisposable
         await Headless.Until(() => widget.Page.Others.Count == 1, "the second run to wait");
         Assert.Same(first, widget.Page.Selected);
         Assert.Same(second, Assert.Single(widget.Page.Others));
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_at_work_when_Meerkat_ended_waits_at_the_top_and_is_resumed_where_it_stopped() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        widget.Page.TaskText = "Add a greeting";
+        widget.Page.Start.Execute(null);
+        await Headless.Until(() => widget.Page.Selected?.Prompt is QuestionsPrompt, "the question of the analyst");
+        var id = widget.Page.Selected!.Id;
+
+        // Meerkat ends while the analyst waits for an answer: the run is interrupted, not aborted.
+        await widget.StopAsync(default);
+        await Headless.Until(() => _store.Load(id)?.Status == RunStatus.Interrupted, "the run to be interrupted");
+        Assert.Equal(["analysis"], _agent.Calls);
+
+        // Started again, Meerkat has it at the top, saying where it stopped, until it is resumed or aborted.
+        widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 1, "the run on disk");
+        var run = Assert.Single(page.Attention);
+        Assert.Empty(page.Earlier);
+        Assert.Equal(RunKind.Interrupted, run.Kind);
+        Assert.True(run.NeedsYou);
+        Assert.Equal(("Interrupted", "The program that worked it ended at the analysis · Resume takes it up there"), (run.Speaker, run.Preview));
+        run.Select.Execute(null);
+        Headless.Settle();
+        Assert.Equal("Interrupted", run.OutcomeTitle);
+        Assert.Contains("The program that worked this run ended at the analysis. Resume takes it up there.", window.Texts());
+        Assert.True(run.CanResume);
+        Assert.True(run.CanAbort);
+        Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "ResumeButton").IsEffectivelyVisible);
+        Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "AbortButton").IsEffectivelyVisible);
+        Headless.Picture(window, "interrupted");
+
+        // Resume asks the question again, without calling the analyst first. A second click takes it up once.
+        run.Resume.Execute(null);
+        run.Resume.Execute(null);
+        await Headless.Until(() => run.Prompt is QuestionsPrompt, "the question again");
+        Assert.Same(run, page.Selected);
+        Assert.Equal(["analysis"], _agent.Calls);
+        Assert.Contains("Which greeting?", window.Texts());
+        Assert.Contains(run.Conversation.Items.OfType<NoteMessage>(), note => note.Text == "Resumed after an interruption at the analysis.");
+
+        // From there it goes on to its end, in the same run.
+        ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
+        Assert.Equal(id, run.Id);
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "report"], _agent.Calls);
+        Assert.Single(page.Runs);
+
+        // One whose process died without a word is at the top as well. Aborted, it ends for good and
+        // goes from the list, and is not behind the clock either.
+        var crashed = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a farewell", default);
+        crashed.Status = RunStatus.Running;
+        crashed.OwnerPid = int.MaxValue;
+        crashed.Stage(StageId.Analysis).Status = StageStatus.Running;
+        crashed.Stage(StageId.Analysis).Round = 1;
+        _store.Save(crashed);
+        await Headless.Until(() => page.Attention.Any(row => row.Id == crashed.Id), "the run whose process died");
+        var dead = page.Attention.Single(row => row.Id == crashed.Id);
+        Assert.Equal(RunKind.Interrupted, dead.Kind);
+        dead.Select.Execute(null);
+        Headless.Settle();
+        dead.AskAbort.Execute(null);
+        Headless.Settle();
+        Assert.Contains("Abort this run?", window.Texts());
+        dead.Abort.Execute(null);
+        await Headless.Until(() => _store.Load(crashed.Id)?.Status == RunStatus.Aborted, "the run to be aborted");
+        await Headless.Until(() => !page.Attention.Contains(dead), "the run to go from the list");
+        Assert.DoesNotContain(dead, page.Working);
+        Assert.DoesNotContain(dead, page.Earlier);
+        var ended = _store.Load(crashed.Id)!;
+        Assert.Equal((StageStatus.Failed, "aborted"), (ended.Stage(StageId.Analysis).Status, ended.Stage(StageId.Analysis).Detail));
+        Assert.False(ended.CanResume);
 
         window.Close();
         await widget.StopAsync(default);
@@ -785,7 +877,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Same(working, page.Attention[2]);
         Assert.True(working.RowFailed);
         Assert.False(working.RowDone);
-        Assert.Equal(("Failed", "The updater could not be found."), (working.Speaker, working.Preview));
+        Assert.Equal(("Failed", "The updater could not be found. · Resume tries it again"), (working.Speaker, working.Preview));
         Assert.Empty(page.Working);
         Assert.False(page.ShowsWorkingHeading);
         Assert.DoesNotContain(working, page.Earlier);

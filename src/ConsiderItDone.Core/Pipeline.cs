@@ -98,27 +98,37 @@ public sealed class Pipeline
         return state;
     }
 
-    public async Task RunAsync(CancellationToken ct)
+    public Task RunAsync(CancellationToken ct) => WorkAsync(
+        async () =>
+        {
+            _subjects = await SubjectsAsync(ct);
+            await FromAnalysisAsync(null, ct);
+            _state.Status = RunStatus.Done;
+        },
+        ct);
+
+    /// <summary>
+    /// Says that the cancellation that comes next ends the process that works the run, and not the
+    /// user's wish: the run is interrupted rather than aborted, and can be taken up again where it
+    /// stopped with <see cref="ResumeAsync"/>.
+    /// </summary>
+    public void Interrupt() => _interrupting = true;
+
+    private volatile bool _interrupting;
+
+    /// <summary>
+    /// Works a run and says how it ended: done, failed with its reason, aborted by the user, or
+    /// interrupted with the process that worked it.
+    /// </summary>
+    private async Task WorkAsync(Func<Task> work, CancellationToken ct)
     {
         try
         {
-            _subjects = (await _git.RunAsync(ct, "log", "-8", "--format=%s", _state.BaseCommit))
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var requirements = await AnalyseAsync(ct);
-            _requirements = requirements;
-            if (_state.Answer is not null)
-            {
-                // A task that asked for an answer has it: there is nothing to build, check or publish.
-                foreach (var stage in _state.Stages.Where(stage => stage.Id != StageId.Analysis))
-                    End(stage.Id, StageStatus.Skipped, "nothing to change");
-                _state.Status = RunStatus.Done;
-                return;
-            }
-
-            await ImplementAsync(requirements, ct);
-            var unnoticed = await MutateAsync(requirements, ct);
-            await FinishAsync(requirements, unnoticed, ct);
-            _state.Status = RunStatus.Done;
+            await work();
+        }
+        catch (Exception e) when (_interrupting && e is not RunAbortedException && (e is OperationCanceledException || ct.IsCancellationRequested))
+        {
+            MarkInterrupted();
         }
         catch (Exception e) when (e is OperationCanceledException or RunAbortedException)
         {
@@ -132,6 +142,30 @@ public sealed class Pipeline
         {
             Publish();
         }
+    }
+
+    /// <summary>The run from its analysis to its end. Taken up again, the analysis goes on where it stopped.</summary>
+    private async Task FromAnalysisAsync(Stopped? stopped, CancellationToken ct)
+    {
+        var requirements = await AnalyseAsync(ct, stopped);
+        _requirements = requirements;
+        if (_state.Answer is not null)
+        {
+            // A task that asked for an answer has it: there is nothing to build, check or publish.
+            foreach (var stage in _state.Stages.Where(stage => stage.Id != StageId.Analysis))
+                End(stage.Id, StageStatus.Skipped, "nothing to change");
+            return;
+        }
+
+        await FromImplementationAsync(requirements, null, ct);
+    }
+
+    /// <summary>The run from its implementation to its end. Taken up again, the implementer goes on where it stopped.</summary>
+    private async Task FromImplementationAsync(string requirements, Stopped? stopped, CancellationToken ct)
+    {
+        await ImplementAsync(requirements, ct, stopped);
+        var unnoticed = await MutateAsync(requirements, ct);
+        await FinishAsync(requirements, unnoticed, ct);
     }
 
     /// <summary>What the user writes to the run while it works.</summary>
@@ -157,9 +191,8 @@ public sealed class Pipeline
     /// where that is still there, and where it changed something the review and the report follow
     /// again, and the pull request gets the new commits. What it only answered ends there.
     /// </summary>
-    public async Task ContinueAsync(CancellationToken ct)
-    {
-        try
+    public Task ContinueAsync(CancellationToken ct) => WorkAsync(
+        async () =>
         {
             _state.Status = RunStatus.Running;
             _state.Error = null;
@@ -167,59 +200,376 @@ public sealed class Pipeline
             Publish();
 
             await Worktrees.RestoreAsync(_state, ct);
-            _subjects = (await _git.RunAsync(ct, "log", "-8", "--format=%s", _state.BaseCommit))
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var requirementsPath = _store.FilePath(_state.Id, "requirements.md");
-            var requirements = File.Exists(requirementsPath) ? RunStore.ReadShared(requirementsPath) : _state.Task;
+            _subjects = await SubjectsAsync(ct);
+            var requirements = _requirements = ReadRequirements();
             LoadImplementation();
 
-            _requirements = requirements;
             if (await RequestsAsync(ct))
             {
-                foreach (var stage in _state.Stages.Where(s => s.Id is StageId.Review or StageId.Report or StageId.Publish))
-                {
-                    stage.Status = StageStatus.Pending;
-                    stage.Detail = null;
-                }
-
-                Publish();
+                ReopenTheEnd();
                 await FinishAsync(requirements, [], ct);
             }
 
             // What was published before stays published; a worktree is only there while a run works.
             if (_state.PrUrl is not null) await Worktrees.RemoveAsync(_state, CancellationToken.None);
             _state.Status = RunStatus.Done;
-        }
-        catch (Exception e) when (e is OperationCanceledException or RunAbortedException)
+        },
+        ct);
+
+    /// <summary>Review, report and publish are to come again: what the implementer changed after them is not in them.</summary>
+    private void ReopenTheEnd()
+    {
+        foreach (var stage in _state.Stages.Where(s => s.Id is StageId.Review or StageId.Report or StageId.Publish))
         {
-            Stop(RunStatus.Aborted, null);
+            stage.Status = StageStatus.Pending;
+            stage.Detail = null;
+            stage.Asking = null;
         }
-        catch (Exception e)
-        {
-            Stop(RunStatus.Failed, e is PipelineException ? e.Message : $"{e.GetType().Name}: {e.Message}");
-        }
-        finally
-        {
-            Publish();
-        }
+
+        Publish();
     }
+
+    // ---- Resuming ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// Where a run that is taken up again stopped: the stage, what it waited for if it waited, and
+    /// why the run failed if it did.
+    /// </summary>
+    private sealed record Stopped(StageState Stage, AskKind? Asking, string? Reason)
+    {
+        public bool Waits(AskKind kind) => Asking == kind;
+    }
+
+    /// <summary>
+    /// Takes a run up again where it stopped: one that was interrupted, because the process that
+    /// worked it ended, and one that failed. It stays the same run, on its branch and in its
+    /// worktree, and what was agreed and committed stays. The step that was cut off or failed is
+    /// done again: the analyst and the implementer go on in their sessions, and a question that
+    /// waited for the user is asked again.
+    /// </summary>
+    /// <exception cref="PipelineException">The run is done, aborted, or at work in another process.</exception>
+    public async Task ResumeAsync(CancellationToken ct)
+    {
+        if (!_state.CanResume)
+        {
+            throw new PipelineException(_state.Status switch
+            {
+                RunStatus.Done => "This run is done: there is nothing to take up again.",
+                RunStatus.Aborted => "This run was aborted, and an aborted run stays ended.",
+                _ => "This run is at work in another process.",
+            });
+        }
+
+        var reason = _state.Status == RunStatus.Failed ? _state.Error ?? "" : null;
+        await WorkAsync(() => ResumeWorkAsync(reason, ct), ct);
+    }
+
+    /// <param name="reason">Why the run failed; null for one that was interrupted.</param>
+    private async Task ResumeWorkAsync(string? reason, CancellationToken ct)
+    {
+        // Where it stopped, read before anything changes: the first stage at work, waiting or failed,
+        // and where there is none, the first one still ahead.
+        var at = _state.Stages.FirstOrDefault(s => s.Status is StageStatus.Running or StageStatus.Waiting or StageStatus.Failed)
+                 ?? _state.Stages.FirstOrDefault(s => s.Status == StageStatus.Pending);
+        var stopped = at is null ? null : new Stopped(at, at.Status == StageStatus.Waiting ? at.Asking : null, reason);
+        foreach (var other in _state.Stages)
+        {
+            // A process that died left its clock running; the time since is no work. A later stage
+            // that was at work as well, as the pull request is while the branch is brought up to
+            // date, comes again from the start.
+            other.ActiveSince = null;
+            if (other != at && other.Status is StageStatus.Running or StageStatus.Waiting or StageStatus.Failed)
+            {
+                other.Status = StageStatus.Pending;
+                other.Detail = null;
+                other.Asking = null;
+            }
+        }
+
+        _state.Status = RunStatus.Running;
+        _state.Error = null;
+        _state.OwnerPid = Environment.ProcessId;
+        var where = at is null ? "" : $" at {Texts.StageName(at.Id)}";
+        var note = reason is null
+            ? $"Resumed after an interruption{where}."
+            : reason.Trim().Length > 0 ? $"Resumed after it failed{where}: {reason.Trim()}" : $"Resumed after it failed{where}.";
+        var noted = at?.Id ?? _state.Current.Id;
+        Journal(noted, JournalKind.Note, note);
+        Chat(noted, ChatKind.Note, note);
+
+        await Worktrees.RestoreAsync(_state, ct);
+        var (undone, repaired) = await TidyAsync(ct);
+        _subjects = await SubjectsAsync(ct);
+        var requirements = _requirements = ReadRequirements();
+        LoadImplementation();
+        LoadMutants();
+        LoadHistory();
+
+        if (stopped is null)
+        {
+            // Every stage is behind it: there is nothing left to do again.
+            await EndAsync();
+            return;
+        }
+
+        var stage = stopped.Stage;
+        switch (stage.Id)
+        {
+            case StageId.Analysis:
+                await FromAnalysisAsync(stopped, ct);
+                break;
+
+            case StageId.Implementation when stage.Round <= 1 && _state.Answer is null:
+                // Its first implementation; one that never began begins as it would have.
+                await FromImplementationAsync(requirements, stage.Round == 0 ? null : stopped, ct);
+                break;
+
+            case StageId.Implementation when undone:
+                // It was bringing the branch up to date, and the merge is undone: that comes again.
+                End(StageId.Implementation, StageStatus.Done);
+                await FinishAsync(requirements, [], ct);
+                break;
+
+            case StageId.Implementation:
+            {
+                var changed = await GoOnAsync(reason, ct);
+                var end = _state.Stages.Where(s => s.Id is StageId.Review or StageId.Report or StageId.Publish).ToList();
+                if (end.All(s => s.Status is StageStatus.Done or StageStatus.Skipped))
+                {
+                    // It worked on what the user asked after the end. What it only answered ends there.
+                    if (!changed) break;
+                    ReopenTheEnd();
+                }
+
+                await FinishAsync(requirements, [], ct, repaired ? FinishFrom.CatchingUp : FinishFrom.Review);
+                break;
+            }
+
+            case StageId.Mutation when _state.Stage(StageId.Review).Round == 0:
+            {
+                // A fault may still be in place, where the process was killed while the tests ran
+                // with it. Everything of the implementer is committed by now.
+                await _git.RunAsync(ct, "reset", "--quiet", "--hard", "HEAD");
+                var unnoticed = await MutateAsync(requirements, ct, resumed: true);
+                await FinishAsync(requirements, unnoticed, ct);
+                break;
+            }
+
+            case StageId.Mutation:
+                // It was trying the implementer's answers to the faults again; the faults went to
+                // the implementer once, and do not again.
+                await _git.RunAsync(ct, "reset", "--quiet", "--hard", "HEAD");
+                End(StageId.Mutation, StageStatus.Done, _mutants.Count > 0 ? MutationDetail(_mutants, _measured) : null);
+                Journal(
+                    StageId.Mutation,
+                    JournalKind.Open,
+                    "The implementer's answers to the faults the tests did not notice were being tried again when the run stopped. That was not done again.");
+                await FinishAsync(requirements, [], ct, FinishFrom.Review);
+                break;
+
+            case StageId.Review when stopped.Waits(AskKind.Escalation)
+                                     && ReadJson<ReviewResult>($"review-{stage.Round}.json") is { } open
+                                     && open.Findings.Any(finding => finding.IsBlocking):
+                // The findings that stay are put to the user again, without another review.
+                await FinishAsync(requirements, stage.Round <= 1 ? Unnoticed() : [], ct, FinishFrom.Review, escalated: open);
+                break;
+
+            case StageId.Review:
+                // The round that was cut off is done again under its number; before the first round
+                // ends, what mutation testing found goes along, as it would have.
+                if (stage.Status != StageStatus.Pending) stage.Round = Math.Max(0, stage.Round - 1);
+                stage.Status = StageStatus.Pending;
+                stage.Detail = null;
+                stage.Asking = null;
+                Publish();
+                await FinishAsync(requirements, stage.Round == 0 ? Unnoticed() : [], ct);
+                break;
+
+            case StageId.Report:
+                await FinishAsync(requirements, [], ct, FinishFrom.Report);
+                break;
+
+            default:
+                // The pull request as it was written, asked about again; without its text, written again.
+                if (Drafted() is { } draft) await FinishAsync(requirements, [], ct, FinishFrom.Publish, drafted: draft);
+                else await FinishAsync(requirements, [], ct, FinishFrom.Report);
+                break;
+        }
+
+        await EndAsync();
+    }
+
+    /// <summary>The run is done. What was published before stays published; a worktree is only there while a run works.</summary>
+    private async Task EndAsync()
+    {
+        if (_state.PrUrl is not null) await Worktrees.RemoveAsync(_state, CancellationToken.None);
+        _state.Status = RunStatus.Done;
+    }
+
+    /// <summary>
+    /// Leaves the worktree so that a step can begin in it: a merge or a rebase that was cut off is
+    /// undone, and where the commit the run starts from is not on its branch any more, as when
+    /// bringing it up to date stopped halfway, it is put back to where the two meet.
+    /// </summary>
+    /// <returns>Whether a merge or rebase was undone, and whether the commit the run starts from was put back.</returns>
+    private async Task<(bool Undone, bool Repaired)> TidyAsync(CancellationToken ct)
+    {
+        var undone = false;
+        foreach (var folder in new[] { "rebase-merge", "rebase-apply" })
+        {
+            if (await _git.TryLineAsync(ct, "rev-parse", "--git-path", folder) is not { Length: > 0 } path
+                || !Directory.Exists(Path.GetFullPath(Path.Combine(_state.WorktreePath, path))))
+                continue;
+
+            await _git.RunAsync(ct, "rebase", "--abort");
+            undone = true;
+            break;
+        }
+
+        if (await _git.TryLineAsync(ct, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") is not null)
+        {
+            await _git.RunAsync(ct, "merge", "--abort");
+            undone = true;
+        }
+
+        var repaired = false;
+        if (_state.BaseCommit.Length > 0
+            && (await _git.TryRunAsync(ct, "merge-base", "--is-ancestor", _state.BaseCommit, "HEAD")).Code != 0
+            && await _git.TryLineAsync(ct, "merge-base", "HEAD", _state.BaseCommit) is { Length: > 0 } fork)
+        {
+            _state.BaseCommit = fork;
+            repaired = true;
+        }
+
+        if (undone)
+        {
+            Journal(
+                StageId.Implementation,
+                JournalKind.Note,
+                "Bringing the branch up to date was cut off halfway; what it had begun was undone, and it is done again.");
+        }
+
+        return (undone, repaired);
+    }
+
+    /// <summary>
+    /// The implementer, taken up again after its first implementation: in a round of fixes, with
+    /// what the user asked for, or bringing the branch up to date. It goes on in its session, and
+    /// what it answers is kept as an answer to a round of fixes is.
+    /// </summary>
+    /// <returns>Whether it changed anything.</returns>
+    private async Task<bool> GoOnAsync(string? reason, CancellationToken ct)
+    {
+        Begin(StageId.Implementation, "going on where it stopped", resumed: true);
+        var before = await _git.LineAsync(ct, "rev-parse", "HEAD");
+        var fix = await ImplementerCallAsync(Texts.Interrupted(reason), ct);
+
+        var responses = fix.Responses.Where(response => response.FindingId.Trim().Length > 0).ToList();
+        if (responses.Count > 0)
+        {
+            _history.AppendLine("Taken up again after an interruption:");
+            foreach (var response in responses)
+            {
+                var rejected = Rejected(response);
+                Journal(StageId.Implementation, rejected ? JournalKind.Rejected : JournalKind.Fixed, response.Note, response.FindingId.Trim());
+                _history.AppendLine($"- {response.FindingId.Trim()}: Implementer ({(rejected ? "rejected" : "fixed")}): {response.Note.ReplaceLineEndings(" ")}");
+            }
+
+            _history.AppendLine();
+            KeepHistory();
+        }
+
+        var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
+        Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I went on from where I stopped.", "fix");
+        JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+        if (fix.Verification.Trim().Length > 0)
+            Journal(StageId.Implementation, JournalKind.Note, $"Verification after going on where it stopped: {fix.Verification.Trim()}");
+        await _git.CommitAllAsync(Message(fix.CommitMessage, "Go on after an interruption"), ct);
+        await MeasureAsync(ct);
+        End(StageId.Implementation, StageStatus.Done);
+        return await _git.LineAsync(ct, "rev-parse", "HEAD") != before;
+    }
+
+    /// <summary>The faults the tests did not notice, as findings, from what mutation testing kept.</summary>
+    private List<Finding> Unnoticed() =>
+        _mutants.Where(mutant => mutant.Survived).Select(mutant => Texts.Unnoticed(mutant, _measured)).ToList();
+
+    /// <summary>The pull request as the reporter wrote it, from what is kept of it; null where it is not.</summary>
+    private PrDraft? Drafted()
+    {
+        var path = _store.FilePath(_state.Id, "pr.md");
+        return _state.PrTitle is { Length: > 0 } title && File.Exists(path)
+            ? new PrDraft { Title = title, Body = RunStore.ReadShared(path) }
+            : null;
+    }
+
+    /// <summary>
+    /// The process that works the run ends: the clocks of the stages at work stop, and what each
+    /// did or waited for stays as it was, as after a crash, so that the run is taken up there.
+    /// </summary>
+    private void MarkInterrupted()
+    {
+        foreach (var stage in _state.Stages.Where(s => s.Status is StageStatus.Running or StageStatus.Waiting)) StopClock(stage);
+        _state.Status = RunStatus.Interrupted;
+        _state.Error = null;
+    }
+
+    /// <summary>
+    /// Ends a run that was interrupted, and that nothing works on, for good: as aborting it while it
+    /// worked would have. A run that failed needs no such thing; it has ended already.
+    /// </summary>
+    /// <exception cref="PipelineException">The run was not interrupted.</exception>
+    public static void Abandon(RunStore store, RunState state)
+    {
+        if (!state.IsInterrupted()) throw new PipelineException("Only a run that was interrupted can be ended this way.");
+        var at = state.Current.Id;
+        foreach (var stage in state.Stages.Where(s => s.Status is StageStatus.Running or StageStatus.Waiting))
+        {
+            // A clock left running by a process that died counts no work.
+            stage.ActiveSince = null;
+            stage.Status = StageStatus.Failed;
+            stage.Detail = "aborted";
+            stage.Asking = null;
+        }
+
+        state.Status = RunStatus.Aborted;
+        state.Error = null;
+        store.AppendChat(state.Id, new ChatEntry { Time = DateTimeOffset.Now, Stage = at, Kind = ChatKind.Decided, Text = "Abort the run." });
+        store.Save(state);
+    }
+
+    /// <summary>Where <see cref="FinishAsync"/> begins: a run taken up again goes on where it stopped.</summary>
+    private enum FinishFrom { CatchingUp, Review, Report, Publish }
 
     /// <summary>
     /// Review, report and publish, and back to the implementer whenever the user writes meanwhile:
     /// what they ask for is done and reviewed before anything is published.
     /// </summary>
-    private async Task FinishAsync(string requirements, List<Finding> unnoticed, CancellationToken ct)
+    /// <param name="escalated">With <see cref="FinishFrom.Review"/>: the last review, whose findings that stay wait for the user.</param>
+    /// <param name="drafted">With <see cref="FinishFrom.Publish"/>: the pull request as it was written.</param>
+    private async Task FinishAsync(
+        string requirements, List<Finding> unnoticed, CancellationToken ct,
+        FinishFrom from = FinishFrom.CatchingUp, ReviewResult? escalated = null, PrDraft? drafted = null)
     {
         while (true)
         {
             // Other runs and other people push while this one works: the review sees the change as
             // it would be merged now.
-            await CatchUpAsync(ct);
-            await ReviewAsync(requirements, unnoticed, ct);
-            unnoticed = [];
-            if (Inbox.HasMail) continue;
+            if (from == FinishFrom.CatchingUp) await CatchUpAsync(ct);
+            if (from <= FinishFrom.Review)
+            {
+                await ReviewAsync(requirements, unnoticed, ct, escalated);
+                unnoticed = [];
+                escalated = null;
+                if (Inbox.HasMail)
+                {
+                    from = FinishFrom.CatchingUp;
+                    continue;
+                }
+            }
 
-            var draft = await ReportAsync(requirements, ct);
+            var draft = from == FinishFrom.Publish && drafted is not null ? drafted : await ReportAsync(requirements, ct);
+            from = FinishFrom.CatchingUp;
             if (Inbox.HasMail) continue;
             if (await PublishAsync(draft, ct)) return;
         }
@@ -227,17 +577,49 @@ public sealed class Pipeline
 
     // ---- Analysis ---------------------------------------------------------------------------
 
-    private async Task<string> AnalyseAsync(CancellationToken ct)
+    /// <param name="stopped">
+    /// Where a run taken up again stopped in its analysis. Questions or a plan that waited for the
+    /// user are put to the user again as the analyst left them; an analyst that was at work goes on
+    /// in its session. Without its session or its last analysis, the analysis begins again.
+    /// </param>
+    private async Task<string> AnalyseAsync(CancellationToken ct, Stopped? stopped = null)
     {
-        Begin(StageId.Analysis);
-        var session = Guid.NewGuid().ToString();
-        var analysis = await CallAsync<AnalysisResult>(
-            StageId.Analysis,
-            ReadOnly("analysis", "analysis", _prompts.Fill("analysis", ("task", _state.Task), ("others", await OthersAsync(ct))), Schemas.Analysis, session),
-            ct);
-
+        Begin(StageId.Analysis, resumed: stopped is not null);
         var clarifications = new List<(string Question, string Answer)>();
         var questionRounds = 0;
+        string session;
+        AnalysisResult analysis;
+        if (stopped is not null
+            && _state.AnalystSession is { Length: > 0 } known
+            && ReadJson<AnalysisResult>("analysis.json") is { } left)
+        {
+            // What the user answered before stays agreed; the limit of question rounds counts anew.
+            session = known;
+            clarifications.AddRange(Clarifications());
+            analysis = left;
+            if (stopped.Waits(AskKind.Plan))
+            {
+                // The plan was shown with questions left only once the rounds for them were used up.
+                if (analysis.Questions.Count > 0) questionRounds = MaxQuestionRounds;
+            }
+            else if (!stopped.Waits(AskKind.Questions))
+            {
+                analysis = await CallAsync<AnalysisResult>(
+                    StageId.Analysis,
+                    ReadOnly("analysis", "analysis", Texts.Interrupted(stopped.Reason), Schemas.Analysis, session, resume: true),
+                    ct);
+            }
+        }
+        else
+        {
+            session = _state.AnalystSession = Guid.NewGuid().ToString();
+            Publish();
+            analysis = await CallAsync<AnalysisResult>(
+                StageId.Analysis,
+                ReadOnly("analysis", "analysis", _prompts.Fill("analysis", ("task", _state.Task), ("others", await OthersAsync(ct))), Schemas.Analysis, session),
+                ct);
+        }
+
         string requirements;
         while (true)
         {
@@ -250,6 +632,7 @@ public sealed class Pipeline
                 var asked = DateTimeOffset.Now;
                 var answers = await AskAsync(
                     StageId.Analysis,
+                    AskKind.Questions,
                     questions.Count == 1 ? "1 question for you" : $"{questions.Count} questions for you",
                     () => _ui.AnswerQuestionsAsync(questions, ct));
                 if (answers.Count != questions.Count)
@@ -287,7 +670,7 @@ public sealed class Pipeline
 
             var shown = analysis;
             var decision = await AskAsync(
-                StageId.Analysis, "the plan is ready for you", () => _ui.ReviewPlanAsync(shown, ct));
+                StageId.Analysis, AskKind.Plan, "the plan is ready for you", () => _ui.ReviewPlanAsync(shown, ct));
             Chat(StageId.Analysis, ChatKind.Result, Texts.Plan(shown), "analysis");
             if (decision.Choice == PlanChoice.Abort)
             {
@@ -358,20 +741,43 @@ public sealed class Pipeline
     // ---- Implementation ---------------------------------------------------------------------
 
     /// <summary>Has the implementer build the task, in a session that every later round of it continues.</summary>
-    private async Task ImplementAsync(string requirements, CancellationToken ct)
+    /// <param name="stopped">
+    /// Where a run taken up again stopped in its first implementation. A question that waited for
+    /// the user is asked again; otherwise the implementer goes on in its session.
+    /// </param>
+    private async Task ImplementAsync(string requirements, CancellationToken ct, Stopped? stopped = null)
     {
-        Begin(StageId.Implementation);
-        var session = _state.ImplementerSession = Guid.NewGuid().ToString();
-        var result = await CallAsync<ImplementationResult>(
-            StageId.Implementation,
-            Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), "implementation", session),
-            ct);
+        Begin(StageId.Implementation, resumed: stopped is not null);
+        ImplementationResult result;
+        if (stopped is not null
+            && stopped.Waits(AskKind.Questions)
+            && _state.ImplementerSession is { Length: > 0 }
+            && ReadJson<ImplementationResult>("implementation.json") is { Question.Question.Length: > 0 } asking)
+        {
+            result = asking;
+        }
+        else if (stopped is not null)
+        {
+            result = await GoOnImplementingAsync(requirements, stopped.Reason, ct);
+        }
+        else
+        {
+            _state.ImplementerSession = Guid.NewGuid().ToString();
+            Publish();
+            result = await CallAsync<ImplementationResult>(
+                StageId.Implementation,
+                Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), "implementation", _state.ImplementerSession),
+                ct);
+        }
 
         // It stops where the code contradicts the requirements and nothing settles it; the user does.
+        var session = _state.ImplementerSession!;
         for (var asked = 0; result.Question is { } question && question.Question.Trim().Length > 0 && asked < MaxQuestionRounds; asked++)
         {
+            // Kept so that the question is asked again where the run is taken up while it waits.
+            _store.Write(_state.Id, "implementation.json", JsonSerializer.Serialize(result, Json.Indented));
             var when = DateTimeOffset.Now;
-            var answers = await AskAsync(StageId.Implementation, "a question for you", () => _ui.AnswerQuestionsAsync([question], ct));
+            var answers = await AskAsync(StageId.Implementation, AskKind.Questions, "a question for you", () => _ui.AnswerQuestionsAsync([question], ct));
             var answer = answers.Count > 0 ? answers[0] : "";
             Journal(StageId.Implementation, JournalKind.Question, question.Question);
             Journal(StageId.Implementation, JournalKind.Answer, answer);
@@ -407,6 +813,38 @@ public sealed class Pipeline
         End(StageId.Implementation, StageStatus.Done);
     }
 
+    /// <summary>
+    /// The first implementation, taken up again: in the implementer's session where that is still
+    /// there, and otherwise in a new one, which is told that an earlier attempt may have left work.
+    /// </summary>
+    private async Task<ImplementationResult> GoOnImplementingAsync(string requirements, string? reason, CancellationToken ct)
+    {
+        if (_state.ImplementerSession is { Length: > 0 } session)
+        {
+            try
+            {
+                return await CallAsync<ImplementationResult>(
+                    StageId.Implementation,
+                    Writing("implementation", Texts.Interrupted(reason), "implementation", session, resume: true),
+                    ct);
+            }
+            catch (PipelineException e) when (e.Message.Contains("No conversation found", StringComparison.OrdinalIgnoreCase))
+            {
+            }
+        }
+
+        _state.ImplementerSession = Guid.NewGuid().ToString();
+        Publish();
+        var prompt = _prompts.Fill("implementation", ("requirements", requirements))
+                     + "\n\n## An earlier attempt\n\nAn earlier session worked on this task and stopped before it was done. "
+                     + "The worktree may hold what it changed, uncommitted: `git status` and `git diff` show it. "
+                     + "Build on what is sound in it.";
+        return await CallAsync<ImplementationResult>(
+            StageId.Implementation,
+            Writing("implementation", prompt, "implementation", _state.ImplementerSession),
+            ct);
+    }
+
     // ---- Mutation ---------------------------------------------------------------------------
 
     private static readonly HashSet<string> NotCode = new(StringComparer.OrdinalIgnoreCase)
@@ -420,13 +858,14 @@ public sealed class Pipeline
     /// whether the tests notice is its estimate or, where the configuration says how to run a test,
     /// measured: the pipeline puts each fault in place and runs the tests named for it.
     /// </summary>
+    /// <param name="resumed">Done again in a run taken up where it stopped in it: the round stays.</param>
     /// <returns>What the tests did not notice, as findings for the implementer.</returns>
-    private async Task<List<Finding>> MutateAsync(string requirements, CancellationToken ct)
+    private async Task<List<Finding>> MutateAsync(string requirements, CancellationToken ct, bool resumed = false)
     {
         var mode = _config.Mutation.Trim().ToLowerInvariant();
         if (mode == MutationMode.Off || _state.Stages.All(stage => stage.Id != StageId.Mutation)) return [];
 
-        Begin(StageId.Mutation);
+        Begin(StageId.Mutation, resumed: resumed);
         var changed = (await _git.RunAsync(ct, "diff", "--name-only", _state.BaseCommit, "HEAD"))
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (!changed.Any(file => !NotCode.Contains(Path.GetExtension(file))))
@@ -511,13 +950,16 @@ public sealed class Pipeline
                 ? $"I tried {Count(tried, "fault")} in the changed code; the tests noticed every one" + (measured ? "." : ", as far as I can tell from reading them.")
                 : $"I tried {Count(tried, "fault")} in the changed code; the tests did not notice {survived.Count}" + (measured ? "" : ", as far as I can tell from reading them") + ". They go to the implementer.",
             "mutation");
-        End(
-            StageId.Mutation,
-            StageStatus.Done,
-            survived.Count == 0
-                ? $"{killed} of {tried} noticed" + (measured ? "" : ", estimated")
-                : $"{survived.Count} of {tried} not noticed" + (measured ? "" : ", estimated"));
+        End(StageId.Mutation, StageStatus.Done, MutationDetail(mutants, measured));
         return findings;
+    }
+
+    /// <summary>What mutation testing came to, in a line for its stage: "1 of 2 not noticed", "2 of 2 noticed, estimated".</summary>
+    private static string MutationDetail(IReadOnlyList<Mutant> mutants, bool measured)
+    {
+        var survived = mutants.Count(mutant => mutant.Survived);
+        var tried = mutants.Count - mutants.Count(mutant => mutant.Outcome == MutantOutcome.Invalid);
+        return (survived == 0 ? $"{tried - survived} of {tried} noticed" : $"{survived} of {tried} not noticed") + (measured ? "" : ", estimated");
     }
 
     /// <summary>Whether the implementer refused a finding. Every other answer counts as fixed, in the journal and for trying a fault again.</summary>
@@ -636,57 +1078,50 @@ public sealed class Pipeline
 
     // ---- Review -----------------------------------------------------------------------------
 
-    /// <summary>What the reviewer of a later round is told of the earlier ones, and of what the user asked for: one history for the run.</summary>
+    /// <summary>
+    /// What the reviewer of a later round is told of the earlier ones, and of what the user asked for:
+    /// one history for the run. Kept in <c>history.md</c> as it grows, for a run taken up again.
+    /// </summary>
     private readonly StringBuilder _history = new();
 
+    private void KeepHistory() => _store.Write(_state.Id, "history.md", _history.ToString());
+
+    private void LoadHistory()
+    {
+        var path = _store.FilePath(_state.Id, "history.md");
+        if (File.Exists(path)) _history.Clear().Append(RunStore.ReadShared(path));
+    }
+
     /// <param name="unnoticed">What mutation testing found the tests to miss. It goes to the implementer with the first findings that do.</param>
-    private async Task ReviewAsync(string requirements, List<Finding> unnoticed, CancellationToken ct)
+    /// <param name="escalated">
+    /// In a run taken up again where the findings that stay after the last round waited for the
+    /// user: that review, whose findings are put to the user again without another review.
+    /// </param>
+    private async Task ReviewAsync(string requirements, List<Finding> unnoticed, CancellationToken ct, ReviewResult? escalated = null)
     {
         var maxRounds = Math.Max(1, _config.MaxReviewRounds);
 
         for (var rounds = 1; ; rounds++)
         {
-            // What the user asked for meanwhile is done before the review, so that the review sees it.
-            // A round the user asked for does not count against the rounds the findings get.
-            if (Inbox.HasMail && await RequestsAsync(ct)) maxRounds = Math.Max(maxRounds, rounds + 1);
-
-            var round = _state.Stage(StageId.Review).Round + 1;
-            Begin(StageId.Review);
-            var diffName = $"review-{round}.diff";
-            _store.Write(_state.Id, diffName, await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
-
-            var previous = _history.Length == 0
-                ? ""
-                : _prompts.Fill("review-previous", ("round", round), ("history", _history.ToString().TrimEnd()));
-
-            // The reviewer judges the tests too, so it reads what they were found to miss. It is not its
-            // finding to make again: these go to the implementer either way.
-            if (unnoticed.Count > 0)
+            int round;
+            ReviewResult review;
+            var again = escalated is not null;
+            if (escalated is not null)
             {
-                previous = (previous + "\n\n## Faults the tests do not notice\n\n"
-                    + "Mutation testing came before you. These faults in the changed code would pass the tests. They go to "
-                    + "the implementer after your review, so do not report them again; weigh what they say about the tests.\n\n"
-                    + Texts.Findings(unnoticed)).Trim();
+                round = _state.Stage(StageId.Review).Round;
+                review = escalated;
+                escalated = null;
+                maxRounds = rounds;
             }
-            var prompt = _prompts.Fill(
-                "review",
-                ("requirements", requirements),
-                ("diff_path", _store.FilePath(_state.Id, diffName)),
-                ("previous", previous));
-
-            // A new session every round: the reviewer must not inherit a view of the change.
-            var request = ReadOnly("review", "review", prompt, Schemas.Review, Guid.NewGuid().ToString()) with
+            else
             {
-                ExtraDirectories = [_store.RunDir(_state.Id)],
-                LogPath = _store.FilePath(_state.Id, Path.Combine("logs", $"review-{round}.jsonl")),
-            };
-            var review = await CallAsync<ReviewResult>(StageId.Review, request, ct);
+                // What the user asked for meanwhile is done before the review, so that the review sees it.
+                // A round the user asked for does not count against the rounds the findings get.
+                if (Inbox.HasMail && await RequestsAsync(ct)) maxRounds = Math.Max(maxRounds, rounds + 1);
 
-            for (var i = 0; i < review.Findings.Count; i++) review.Findings[i].Id = $"R{round}-{i + 1}";
-            _store.Write(_state.Id, $"review-{round}.json", JsonSerializer.Serialize(review, Json.Indented));
-            foreach (var finding in review.Findings)
-                Journal(StageId.Review, JournalKind.Finding, Texts.Finding(finding), finding.Id);
-            Chat(StageId.Review, ChatKind.Result, Said(review), "review");
+                round = _state.Stage(StageId.Review).Round + 1;
+                review = await ReviewRoundAsync(requirements, round, unnoticed, ct);
+            }
 
             var blocking = review.Findings.Where(f => f.IsBlocking).ToList();
             if (blocking.Count == 0)
@@ -730,10 +1165,12 @@ public sealed class Pipeline
 
             if (rounds >= maxRounds)
             {
-                var asked = rounds;
+                // Asked again, it says what it said the first time.
+                var asked = again ? Math.Max(round, 1) : rounds;
                 var choice = await AskOrHearAsync(
                     StageId.Review,
-                    $"{Count(blocking.Count, "blocking finding")} after {Count(rounds, "round")}",
+                    AskKind.Escalation,
+                    $"{Count(blocking.Count, "blocking finding")} after {Count(asked, "round")}",
                     heard => _ui.ResolveEscalationAsync(blocking, asked, heard),
                     ct);
                 if (choice == EscalationChoice.Abort)
@@ -784,6 +1221,48 @@ public sealed class Pipeline
         }
     }
 
+    /// <summary>One round of review, by a reviewer in a session of its own, kept in the files of the run, the journal and the conversation.</summary>
+    private async Task<ReviewResult> ReviewRoundAsync(string requirements, int round, List<Finding> unnoticed, CancellationToken ct)
+    {
+        Begin(StageId.Review);
+        var diffName = $"review-{round}.diff";
+        _store.Write(_state.Id, diffName, await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
+
+        var previous = _history.Length == 0
+            ? ""
+            : _prompts.Fill("review-previous", ("round", round), ("history", _history.ToString().TrimEnd()));
+
+        // The reviewer judges the tests too, so it reads what they were found to miss. It is not its
+        // finding to make again: these go to the implementer either way.
+        if (unnoticed.Count > 0)
+        {
+            previous = (previous + "\n\n## Faults the tests do not notice\n\n"
+                + "Mutation testing came before you. These faults in the changed code would pass the tests. They go to "
+                + "the implementer after your review, so do not report them again; weigh what they say about the tests.\n\n"
+                + Texts.Findings(unnoticed)).Trim();
+        }
+        var prompt = _prompts.Fill(
+            "review",
+            ("requirements", requirements),
+            ("diff_path", _store.FilePath(_state.Id, diffName)),
+            ("previous", previous));
+
+        // A new session every round: the reviewer must not inherit a view of the change.
+        var request = ReadOnly("review", "review", prompt, Schemas.Review, Guid.NewGuid().ToString()) with
+        {
+            ExtraDirectories = [_store.RunDir(_state.Id)],
+            LogPath = _store.FilePath(_state.Id, Path.Combine("logs", $"review-{round}.jsonl")),
+        };
+        var review = await CallAsync<ReviewResult>(StageId.Review, request, ct);
+
+        for (var i = 0; i < review.Findings.Count; i++) review.Findings[i].Id = $"R{round}-{i + 1}";
+        _store.Write(_state.Id, $"review-{round}.json", JsonSerializer.Serialize(review, Json.Indented));
+        foreach (var finding in review.Findings)
+            Journal(StageId.Review, JournalKind.Finding, Texts.Finding(finding), finding.Id);
+        Chat(StageId.Review, ChatKind.Result, Said(review), "review");
+        return review;
+    }
+
     /// <summary>What the reviewer says of a round, in its words and with what it found.</summary>
     private static string Said(ReviewResult review)
     {
@@ -827,6 +1306,7 @@ public sealed class Pipeline
         }
 
         _history.AppendLine();
+        KeepHistory();
         var fixedCount = fix.Responses.Count(response => !Rejected(response));
         var rejectedCount = fix.Responses.Count - fixedCount;
         Chat(
@@ -885,6 +1365,7 @@ public sealed class Pipeline
         }
 
         _history.AppendLine();
+        KeepHistory();
         var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
         Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I gave no answer to what you asked.", "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
@@ -1046,7 +1527,11 @@ public sealed class Pipeline
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
 
         // A later reviewer reads why the change grew; the first one sees it in the change itself.
-        if (_state.Stage(StageId.Review).Round > 0) _history.AppendLine(note).AppendLine();
+        if (_state.Stage(StageId.Review).Round > 0)
+        {
+            _history.AppendLine(note).AppendLine();
+            KeepHistory();
+        }
 
         await MeasureAsync(ct);
         End(StageId.Implementation, StageStatus.Done);
@@ -1141,7 +1626,7 @@ public sealed class Pipeline
         var choice = _publishAllowed
             ? PublishChoice.Publish
             : await AskOrHearAsync(
-                StageId.Publish, "push and open the pull request?", heard => _ui.ConfirmPublishAsync(draft, heard), ct);
+                StageId.Publish, AskKind.Publish, "push and open the pull request?", heard => _ui.ConfirmPublishAsync(draft, heard), ct);
         if (choice is null)
         {
             End(StageId.Publish, StageStatus.Pending);
@@ -1301,7 +1786,7 @@ public sealed class Pipeline
         var stage = _state.Stages.FirstOrDefault(s => s.Status == StageStatus.Running) ?? _state.Stage(StageId.Implementation);
         var before = stage.Detail;
         var question = new PermissionQuestion(stage.Id, agent, call.Tool, call.Subject, call.Detail, changesTheWorktree);
-        var answer = await AskAsync(stage.Id, $"may it use {call.Tool}: {call.Subject}", () => _ui.AllowAsync(question, ct));
+        var answer = await AskAsync(stage.Id, AskKind.Permission, $"may it use {call.Tool}: {call.Subject}", () => _ui.AllowAsync(question, ct));
         stage.Detail = before;
         var forTheRun = answer is { Allowed: true, ForTheRun: true } && changesTheWorktree;
         if (forTheRun) _state.EditsAllowed = true;
@@ -1412,13 +1897,18 @@ public sealed class Pipeline
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
     }
 
-    private void Begin(StageId id, string? detail = null)
+    /// <param name="resumed">
+    /// The stage is taken up again where it stopped: it is the same round, and counts as one, unless
+    /// it never began.
+    /// </param>
+    private void Begin(StageId id, string? detail = null, bool resumed = false)
     {
         var stage = _state.Stage(id);
         stage.Status = StageStatus.Running;
         stage.ActiveSince = DateTimeOffset.UtcNow;
-        stage.Round++;
+        if (!resumed || stage.Round == 0) stage.Round++;
         stage.Detail = detail;
+        stage.Asking = null;
         stage.Activity = [];
         _state.Status = RunStatus.Running;
         Publish();
@@ -1430,15 +1920,20 @@ public sealed class Pipeline
         StopClock(stage);
         stage.Status = status;
         stage.Detail = detail;
+        stage.Asking = null;
         Publish();
     }
 
-    /// <summary>Hands the run to the user and takes it back. The clock of the stage does not run meanwhile.</summary>
-    private async Task<T> AskAsync<T>(StageId id, string detail, Func<Task<T>> ask)
+    /// <summary>
+    /// Hands the run to the user and takes it back. The clock of the stage does not run meanwhile, and
+    /// the stage says what it waits for, so that it is asked again where the run is taken up meanwhile.
+    /// </summary>
+    private async Task<T> AskAsync<T>(StageId id, AskKind kind, string detail, Func<Task<T>> ask)
     {
         var stage = _state.Stage(id);
         StopClock(stage);
         stage.Status = StageStatus.Waiting;
+        stage.Asking = kind;
         stage.Detail = detail;
         _state.Status = RunStatus.Waiting;
         Publish();
@@ -1454,6 +1949,7 @@ public sealed class Pipeline
         stage.Status = StageStatus.Running;
         stage.ActiveSince = DateTimeOffset.UtcNow;
         stage.Detail = null;
+        stage.Asking = null;
         _state.Status = RunStatus.Running;
         Publish();
     }
@@ -1462,10 +1958,10 @@ public sealed class Pipeline
     /// Asks like <see cref="AskAsync"/>, unless the user writes to the run instead: then the question is
     /// taken back, and null says that what they wrote comes first.
     /// </summary>
-    private async Task<T?> AskOrHearAsync<T>(StageId id, string detail, Func<CancellationToken, Task<T>> ask, CancellationToken ct) where T : struct
+    private async Task<T?> AskOrHearAsync<T>(StageId id, AskKind kind, string detail, Func<CancellationToken, Task<T>> ask, CancellationToken ct) where T : struct
     {
         using var heard = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var question = AskAsync(id, detail, () => ask(heard.Token));
+        var question = AskAsync(id, kind, detail, () => ask(heard.Token));
         if (await Task.WhenAny(question, Inbox.Arrival) == question) return await question;
 
         heard.Cancel();
@@ -1576,6 +2072,59 @@ public sealed class Pipeline
             .Distinct()
             .Count();
     }
+
+    /// <summary>The faults of this run as they were first judged, for a run taken up again after its mutation testing.</summary>
+    private void LoadMutants()
+    {
+        _measured = _config.Mutation.Trim().ToLowerInvariant() == MutationMode.Measured;
+        _mutants = ReadJson<List<Mutant>>("mutation.json") ?? [];
+    }
+
+    /// <summary>What the user answered the analyst, from the journal: for a run taken up again in its analysis.</summary>
+    private List<(string Question, string Answer)> Clarifications()
+    {
+        var clarifications = new List<(string, string)>();
+        string? question = null;
+        foreach (var entry in _store.ReadJournal(_state.Id).Where(entry => entry.Stage == StageId.Analysis))
+        {
+            if (entry.Kind == JournalKind.Question)
+            {
+                question = entry.Text;
+            }
+            else if (entry.Kind == JournalKind.Answer && question is not null)
+            {
+                clarifications.Add((question, entry.Text));
+                question = null;
+            }
+        }
+
+        return clarifications;
+    }
+
+    /// <summary>A file of the run as it was written; null where it is not there or cannot be read.</summary>
+    private T? ReadJson<T>(string name) where T : class
+    {
+        var path = _store.FilePath(_state.Id, name);
+        try
+        {
+            return File.Exists(path) ? JsonSerializer.Deserialize<T>(RunStore.ReadShared(path), Json.Indented) : null;
+        }
+        catch (Exception e) when (e is JsonException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The requirements as agreed; for a run that got no further than its task, the task.</summary>
+    private string ReadRequirements()
+    {
+        var path = _store.FilePath(_state.Id, "requirements.md");
+        return File.Exists(path) ? RunStore.ReadShared(path) : _state.Task;
+    }
+
+    private async Task<string[]> SubjectsAsync(CancellationToken ct) =>
+        (await _git.RunAsync(ct, "log", "-8", "--format=%s", _state.BaseCommit))
+        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static string Message(string proposed, string fallback) =>
         proposed.Trim().Length > 0 ? proposed.Trim() : fallback;

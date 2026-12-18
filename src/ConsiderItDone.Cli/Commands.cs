@@ -14,8 +14,12 @@ public static class Commands
           cid run -f <file>       the same, with the task read from a file
           cid runs                list the runs
           cid show [run]          the journal and the pull request text of a run
+          cid resume [run]        take a run that was interrupted or failed up again where it stopped
           cid publish [run]       push the branch of a run and open its pull request
           cid clean [run|--all]   remove the worktree of a run (its branch and record stay)
+
+        Ctrl+C interrupts a run: 'cid resume' takes it up there. x aborts it, and an aborted run
+        stays ended.
 
         A task of several lines, or one with quotes in it, does not survive a command line:
         copy it and use 'cid paste', or put it in a file.
@@ -67,6 +71,7 @@ public static class Commands
                 ["--version" or "-v"] => Print(Version()),
                 ["runs"] => Runs(),
                 ["show", .. var rest] => Show([.. rest]),
+                ["resume", .. var rest] => await ResumeAsync([.. rest]),
                 ["publish", .. var rest] => await PublishAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
                 ["link"] => Link(),
@@ -124,7 +129,36 @@ public static class Commands
         var state = await Pipeline.CreateRunAsync(store, config, directory, task, default, from);
         var tui = new Tui();
         var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, state);
-        return await tui.RunAsync(pipeline, state);
+        return await tui.RunAsync(pipeline, state, pipeline.RunAsync);
+    }
+
+    /// <summary>
+    /// Takes a run that was interrupted or failed up again where it stopped, in this terminal,
+    /// wherever it was worked before.
+    /// </summary>
+    private static async Task<int> ResumeAsync(IReadOnlyList<string> args)
+    {
+        var store = new RunStore();
+        var run = Find(store, args.FirstOrDefault());
+        if (!run.CanResume)
+        {
+            return Print(
+                run.Status switch
+                {
+                    RunStatus.Done => $"{run.Id} is done: there is nothing to take up again. 'cid show {run.Id}' shows what came of it.",
+                    RunStatus.Aborted => $"{run.Id} was aborted, and an aborted run stays ended. Start the task again for a new run.",
+                    _ => $"{run.Id} is at work in another process: a cid in another terminal, or Meerkat.",
+                },
+                1);
+        }
+
+        if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected)
+            return Print("cid needs a terminal: it asks you questions on the way.", 2);
+
+        var config = CidConfig.Load(store, run.RepoPath);
+        var tui = new Tui();
+        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, run);
+        return await tui.RunAsync(pipeline, run, pipeline.ResumeAsync);
     }
 
     /// <returns>Null when the user would rather not start.</returns>
@@ -221,7 +255,10 @@ public static class Commands
     private static async Task<int> CleanAsync(IReadOnlyList<string> args)
     {
         var store = new RunStore();
-        var runs = args is ["--all"] ? store.List().Where(r => r.Status != RunStatus.Running && r.Status != RunStatus.Waiting).ToList() : [Find(store, args.FirstOrDefault())];
+        // An interrupted run is left alone as one at work is: its worktree may hold what an agent had not handed back yet.
+        var runs = args is ["--all"]
+            ? store.List().Where(r => r.Status is not (RunStatus.Running or RunStatus.Waiting or RunStatus.Interrupted)).ToList()
+            : [Find(store, args.FirstOrDefault())];
         var removed = 0;
         foreach (var run in runs)
         {

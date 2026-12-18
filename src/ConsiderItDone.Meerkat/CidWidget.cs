@@ -11,7 +11,8 @@ namespace ConsiderItDone.Meerkat;
 /// <summary>
 /// The surface of consider-it-done in Meerkat. It shows the runs, those started here and those
 /// started at a terminal, tells the user when one waits for them, and starts runs: from its page
-/// and from the menu of a note. Runs started here are worked inside Meerkat and end with it.
+/// and from the menu of a note. Runs started here are worked inside Meerkat. When Meerkat ends,
+/// they are interrupted, and they are resumed from the page where they stopped.
 /// </summary>
 public sealed class CidWidget : IOverlayWidget
 {

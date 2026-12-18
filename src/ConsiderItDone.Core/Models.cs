@@ -8,13 +8,36 @@ public enum StageId { Analysis, Implementation, Mutation, Review, Report, Publis
 
 public enum StageStatus { Pending, Running, Waiting, Done, Failed, Skipped }
 
-public enum RunStatus { Running, Waiting, Done, Failed, Aborted }
+/// <summary>
+/// How a run stands. <see cref="Interrupted"/> is a run whose process ended while it worked, as when
+/// Meerkat exits: it is taken up again where it stopped, as is one that <see cref="Failed"/>. One the
+/// user <see cref="Aborted"/> stays ended.
+/// </summary>
+public enum RunStatus { Running, Waiting, Done, Failed, Aborted, Interrupted }
+
+/// <summary>What a stage that waits for the user waits for: what is asked again when the run is taken up.</summary>
+public enum AskKind
+{
+    /// <summary>Answers to the questions of the analyst or the implementer.</summary>
+    Questions,
+    /// <summary>Whether the plan of the analyst is approved.</summary>
+    Plan,
+    /// <summary>What to do with the findings that stay after the last review round.</summary>
+    Escalation,
+    /// <summary>Whether the branch is pushed and the pull request opened.</summary>
+    Publish,
+    /// <summary>Leave for something the agent at work wants to do.</summary>
+    Permission,
+}
 
 /// <summary>One step of the pipeline, as every surface (TUI, plugin) shows it.</summary>
 public sealed class StageState
 {
     public StageId Id { get; set; }
     public StageStatus Status { get; set; }
+
+    /// <summary>While the stage waits for the user: what for. Null otherwise.</summary>
+    public AskKind? Asking { get; set; }
 
     /// <summary>Time the stage has worked, without the time it waited for the user.</summary>
     public double Seconds { get; set; }
@@ -64,6 +87,12 @@ public sealed class RunState
     public int OwnerPid { get; set; }
 
     /// <summary>
+    /// The session of the analyst. A run interrupted in its analysis goes on in it, where the analyst
+    /// still knows what it read; null before the analysis, and in runs older than this.
+    /// </summary>
+    public string? AnalystSession { get; set; }
+
+    /// <summary>
     /// The session of the implementer. What the user asks for after the end goes to it, where it
     /// still knows what it did; null before the implementation, and in runs older than this.
     /// </summary>
@@ -82,9 +111,20 @@ public sealed class RunState
     [JsonIgnore]
     public bool IsActive => Status is RunStatus.Running or RunStatus.Waiting;
 
-    /// <summary>True for a run that says it is at work while nobody works it any more.</summary>
+    /// <summary>
+    /// A run that can be taken up again where it stopped: one that was interrupted, and one that
+    /// failed. What is done stays done, and what the user aborted stays ended.
+    /// </summary>
+    [JsonIgnore]
+    public bool CanResume => Status == RunStatus.Failed || IsInterrupted();
+
+    /// <summary>
+    /// True for a run that was interrupted: its process ended while it worked, and said so, or it
+    /// says it is at work while nobody works it any more, as after a crash.
+    /// </summary>
     public bool IsInterrupted()
     {
+        if (Status == RunStatus.Interrupted) return true;
         if (!IsActive || OwnerPid == 0 || OwnerPid == Environment.ProcessId) return false;
         try
         {
