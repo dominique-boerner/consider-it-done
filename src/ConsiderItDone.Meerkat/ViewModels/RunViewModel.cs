@@ -875,11 +875,14 @@ public sealed partial class RunViewModel : Observable
         return (Kind == RunKind.Interrupted ? "Interrupted" : "Failed", text, StageMark.Alert, null, IsUnseen ? open : 0);
     }
 
-    /// <summary>The stage a run that failed stopped in, in words: what Resume does again.</summary>
-    private string FailedAt() =>
+    /// <summary>
+    /// What Resume does for a run that failed, as a sentence: it tries the stage it failed in again,
+    /// or, where it failed outside any stage, takes it up where it stopped.
+    /// </summary>
+    private string ResumeTries() =>
         _state.Stages.FirstOrDefault(stage => stage.Status is StageStatus.Failed or StageStatus.Running or StageStatus.Waiting) is { } stage
-            ? Texts.StageName(stage.Id)
-            : "where it stopped";
+            ? $"Resume tries {Texts.StageName(stage.Id)} again."
+            : "Resume takes it up where it stopped.";
 
     /// <summary>A text as a sentence, with the stop it may lack.</summary>
     private static string Sentence(string text)
@@ -1172,7 +1175,7 @@ public sealed partial class RunViewModel : Observable
         (Message, MessageIsBad) = Kind switch
         {
             _ when PublishError.Length > 0 => (PublishError, true),
-            RunKind.Failed => ($"{Sentence(_state.Error ?? "The run failed")} Resume tries {FailedAt()} again.", true),
+            RunKind.Failed => ($"{Sentence(_state.Error ?? "The run failed")} {ResumeTries()}", true),
             RunKind.Interrupted => ($"The program that worked this run ended at {Texts.StageName(current.Id)}. Resume takes it up there.", true),
             RunKind.Waiting when !_hosted => ($"Waits for you in the terminal it was started in: {current.Detail}", false),
             RunKind.Done when !HasPrUrl && !_state.IsAnswer => ($"Nothing was pushed. The work is on the branch {_state.Branch}.", false),

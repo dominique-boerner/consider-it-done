@@ -204,6 +204,10 @@ public sealed class Pipeline
             var requirements = _requirements = ReadRequirements();
             LoadImplementation();
 
+            // What the reviewers of the rounds before the end found goes on; without it, the next
+            // round would write over it in history.md.
+            LoadHistory();
+
             if (await RequestsAsync(ct))
             {
                 ReopenTheEnd();

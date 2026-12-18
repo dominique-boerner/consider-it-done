@@ -858,6 +858,9 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(("You", "Thanks! · PR #1 open · 2 files"), (done.Speaker, done.Preview));
         Assert.Equal(morning.ToLocalTime().Date == DateTimeOffset.Now.Date ? morning.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) : "Yesterday", done.TimeText);
         Assert.Equal("Failed", failed.Speaker);
+
+        // It failed outside any stage, so Resume takes it up where it stopped.
+        Assert.Equal("The implementer changed nothing. Resume takes it up where it stopped.", failed.Message);
         Assert.DoesNotContain(page.Attention.Concat(page.Working).Concat(page.Earlier), run => run.Task == "Logs: rotate them daily");
         var texts = window.Texts();
         Assert.Contains("Updates: check once a day", texts);
