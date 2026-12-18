@@ -79,11 +79,9 @@ public sealed class WidgetTests : IDisposable
         Assert.False(page.Start.CanExecute(null));
 
         // The analyst asks; the status bar says that the run waits.
-        await Headless.Until(() => page.Selected?.Prompt is QuestionsPrompt, "the question of the analyst");
+        await Headless.Until(() => page.Attention.Any(run => run.Prompt is QuestionsPrompt), "the question of the analyst");
         Assert.False(page.IsStarting);
         Assert.False(frame.IsSpinning);
-        Assert.Equal(0, frame.Progress);
-        Assert.Contains("Which greeting?", window.Texts());
         Assert.Equal(WidgetSeverity.Warning, widget.Status!.Severity);
         var alert = Assert.Single(widget.Alerts);
         Assert.Contains("A run waits for you: Add a greeting", alert.Title);
@@ -94,8 +92,25 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Analysis: waits for you", widget.StatusCard.Lines[0].Text);
         Assert.Equal(5, widget.StatusCard.Lines.Count);
 
-        // The run is what the page shows now, under the task as its name; the field for a task is gone.
+        // The run is not brought into view. The page still asks what should be done, the field is empty
+        // for the next task, and its light runs on into its corner; the run is in the list, at the top
+        // with its question.
+        Assert.True(page.IsComposing);
+        Assert.Null(page.Selected);
+        Assert.Equal("", page.TaskText);
+        await Headless.Until(() => frame.Progress == 0, "the light back in its corner");
+        Assert.Contains("What should be done?", window.Texts());
+        Assert.True(window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "RunList").IsEffectivelyVisible);
+        var row = Assert.Single(page.Attention);
+        Assert.Equal(("Analyst", "Which greeting?"), (row.Speaker, row.Preview));
+        Assert.Contains("Which greeting?", window.Texts());
+
+        // A click on its row opens it. The run is what the page shows now, under the task as its name;
+        // the field for a task is gone.
+        row.Select.Execute(null);
+        Headless.Settle();
         Assert.False(page.IsComposing);
+        Assert.Same(row, page.Selected);
         Assert.Equal("Add a greeting", page.Selected!.Heading);
         Assert.Equal("Waits for you · Analysis", page.Selected.Chip);
         Assert.DoesNotContain("What should be done?", window.Texts());
@@ -204,24 +219,51 @@ public sealed class WidgetTests : IDisposable
     public Task A_note_becomes_the_task_of_a_run_in_a_repository_of_the_settings() => Headless.Run(async () =>
     {
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var earlier = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Docs: name the settings", default);
+        earlier.Status = RunStatus.Done;
+        _store.Save(earlier);
         var widget = Widget();
         await widget.StartAsync(default);
 
         var entry = Assert.Single(_app.Menu);
         Assert.Equal("Consider it done in repo", entry.Label);
 
+        // A run that ended earlier is in view when the note is sent.
+        await Headless.Until(() => widget.Page.Earlier.Count == 1, "the run on disk");
+        var before = widget.Page.Earlier[0];
+        before.Select.Execute(null);
+        Assert.Equal(earlier.Id, widget.Page.Selected!.Id);
+
         var note = Path.Combine(_root, "note.md");
         File.WriteAllText(note, "Write a file that greets.");
         var result = await entry.Run(new NoteContext("Greeting", "", note), default);
 
+        // The widget opens on the list, where the run is at work among the others; neither the run in
+        // view before nor the new one is brought into view.
         Assert.True(result.Succeeded, result.Detail);
         Assert.Equal([CidWidget.WidgetId], _commands.Shown);
-        Assert.StartsWith("# Greeting", widget.Page.Selected!.Task);
-        Assert.Contains("Write a file that greets.", widget.Page.Selected.Task);
+        Assert.True(widget.Page.IsComposing);
+        Assert.Null(widget.Page.Selected);
+        var run = Assert.Single(widget.Page.Runs, other => other.Id != earlier.Id);
+        Assert.StartsWith("# Greeting", run.Task);
+        Assert.Contains("Write a file that greets.", run.Task);
+        Assert.Contains(run, widget.Page.Attention.Concat(widget.Page.Working));
 
-        // Ending Meerkat ends the run: it is worked here.
+        // The same where Meerkat runs the menu off the UI thread.
+        before.Select.Execute(null);
+        Assert.Same(before, widget.Page.Selected);
+        var farewell = Path.Combine(_root, "farewell.md");
+        File.WriteAllText(farewell, "Write a file that says goodbye.");
+        result = await Task.Run(() => entry.Run(new NoteContext("Farewell", "", farewell), default));
+        Assert.True(result.Succeeded, result.Detail);
+        Assert.Equal([CidWidget.WidgetId, CidWidget.WidgetId], _commands.Shown);
+        Assert.Null(widget.Page.Selected);
+        var next = Assert.Single(widget.Page.Runs, other => other.Task.StartsWith("# Farewell", StringComparison.Ordinal));
+        Assert.Contains(next, widget.Page.Attention.Concat(widget.Page.Working));
+
+        // Ending Meerkat ends the runs: they are worked here.
         await widget.StopAsync(default);
-        await Headless.Until(() => _store.Load(widget.Page.Selected.Id)?.Status == RunStatus.Aborted, "the run to be aborted");
+        await Headless.Until(() => _store.Load(run.Id)?.Status == RunStatus.Aborted && _store.Load(next.Id)?.Status == RunStatus.Aborted, "the runs to be aborted");
         Assert.Empty(_app.Menu);
     });
 
@@ -635,31 +677,58 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Add a farewell", window.Texts());
         Headless.Picture(window, "failed-details");
 
-        // "Retry" starts the same task again, in the same repository, and that run comes into view.
-        // A second click while that run is being set up starts no second one.
+        // "Retry" starts the same task again, in the same repository. Once that run is set up, the page
+        // goes back to the list, where it is at work; it is not brought into view. A second click while
+        // it is being set up starts no second one.
         Assert.True(failed.CanRetry);
         failed.Retry.Execute(null);
         failed.Retry.Execute(null);
-        await Headless.Until(() => widget.Page.Selected is { IsActive: true } again && again != failed, "the new run");
-        Assert.Equal(failed.Task, widget.Page.Selected!.Task);
+        await Headless.Until(() => widget.Page.IsComposing && !widget.Page.IsStarting, "the list with the new run", () => failed.PublishError);
+        Assert.Null(widget.Page.Selected);
         Assert.Equal(2, widget.Page.Runs.Count);
-        Assert.Empty(widget.Page.Others);
+        var first = Assert.Single(widget.Page.Runs, run => run != failed);
+        Assert.True(first.IsActive);
+        Assert.Equal(failed.Task, first.Task);
+        Assert.Contains(first, widget.Page.Attention.Concat(widget.Page.Working));
 
-        // A second run, started for what the failed one left open, works beside it. What the first
-        // asks is named above the one in view, and it can be turned to.
-        var first = widget.Page.Selected!;
+        // A second run, started for what the failed one left open, works beside it: from the failed run
+        // in view, the page goes back to the list again, where both are.
+        await Open(widget.Page, run => run == failed, "the failed run");
         failed.LeftOpen[0].Act.Execute(null);
-        await Headless.Until(() => widget.Page.Selected is { } next && next != first && widget.Page.Others.Count == 1, "the other run to be named");
-        var second = widget.Page.Selected!;
-        Assert.Equal("Add a farewell", second.Task);
-        Assert.Same(first, widget.Page.Others[0]);
+        await Headless.Until(() => widget.Page.IsComposing && !widget.Page.IsStarting, "the list with the run for what was left open", () => failed.PublishError);
+        Assert.Null(widget.Page.Selected);
+        Assert.Equal(3, widget.Page.Runs.Count);
+        var second = Assert.Single(widget.Page.Runs, run => run.Task == "Add a farewell");
+        Assert.True(second.IsActive);
+
+        // Each is opened from its row. What the other asks is named above the one in view, and it can be turned to.
+        await Open(widget.Page, run => run == first, "the run started again");
+        await Headless.Until(() => widget.Page.Others.Count == 1, "the other run to be named");
+        Assert.Same(second, widget.Page.Others[0]);
         Headless.Settle();
         Assert.Contains("Also:", window.Texts());
         Headless.Picture(window, "two-runs");
         widget.Page.Others[0].Select.Execute(null);
-        await Headless.Until(() => widget.Page.Others.Count == 1, "the second run to wait");
-        Assert.Same(first, widget.Page.Selected);
-        Assert.Same(second, Assert.Single(widget.Page.Others));
+        await Headless.Until(() => widget.Page.Others.Count == 1, "the first run to wait");
+        Assert.Same(second, widget.Page.Selected);
+        Assert.Same(first, Assert.Single(widget.Page.Others));
+
+        // Whoever turns to another run while a run is set up stays with it once that is done.
+        await Open(widget.Page, run => run == failed, "the failed run");
+        failed.Retry.Execute(null);
+        second.Select.Execute(null);
+        await Headless.Until(() => widget.Page.Runs.Count == 4 && !widget.Page.IsStarting, "the run started once more", () => failed.PublishError);
+        Assert.Same(second, widget.Page.Selected);
+
+        // A start that fails leaves the run in view, which says why.
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), "{ not json");
+        await Open(widget.Page, run => run == failed, "the failed run");
+        failed.Retry.Execute(null);
+        await Headless.Until(() => failed.PublishError.Length > 0 && !widget.Page.IsStarting, "the start to fail");
+        Assert.Same(failed, widget.Page.Selected);
+        Assert.Equal(4, widget.Page.Runs.Count);
+        Assert.Contains("is not valid JSON", failed.PublishError);
+        Assert.Contains("is not valid JSON", window.Texts());
 
         window.Close();
         await widget.StopAsync(default);
@@ -732,19 +801,22 @@ public sealed class WidgetTests : IDisposable
         Assert.EndsWith("\n", page.TaskText);
         page.TaskText = "Add a greeting";
         window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
-        await Headless.Until(() => page.Selected?.Prompt is QuestionsPrompt, "the question of the first run");
-        var first = page.Selected!;
-        Assert.Equal("Add a greeting", first.Task);
+        await Headless.Until(() => page.Runs.Count == 6 && !page.IsStarting, "the first run", () => page.StartMessage);
+        var first = page.Runs.Single(run => run.Task == "Add a greeting");
 
-        // Back leads to the field while it works, and a second one starts beside it.
-        first.NewRun.Execute(null);
+        // The run is not brought into view: the page stays on the field, which is empty again, so a
+        // second one is written and started right away, beside the first.
         Assert.True(page.IsComposing);
+        Assert.Null(page.Selected);
+        Assert.Equal("", page.TaskText);
+        Assert.True(input.IsEffectivelyVisible);
         page.TaskText = "Add a farewell";
         page.Start.Execute(null);
-        await Headless.Until(() => page.Selected is { } run && run != first && run.Prompt is QuestionsPrompt, "the question of the second run");
-        var second = page.Selected!;
-        page.NewRun();
-        Headless.Settle();
+        await Headless.Until(() => page.Runs.Count == 7 && !page.IsStarting, "the second run", () => page.StartMessage);
+        var second = page.Runs.Single(run => run.Task == "Add a farewell");
+        Assert.True(page.IsComposing);
+        Assert.Null(page.Selected);
+        await Headless.Until(() => first.Prompt is QuestionsPrompt && second.Prompt is QuestionsPrompt, "the questions of both runs");
 
         // Both wait for an answer, so both are at the top, each with its question and how many there
         // are. The runs at work are below them.
@@ -896,7 +968,7 @@ public sealed class WidgetTests : IDisposable
 
         page.TaskText = "Add a greeting";
         page.Start.Execute(null);
-        await Headless.Until(() => page.Selected?.Prompt is QuestionsPrompt, "the question of the analyst");
+        await Open(page, run => run.Prompt is QuestionsPrompt, "the question of the analyst");
         ((QuestionsPrompt)page.Selected!.Prompt!).Submit.Execute(null);
         await Headless.Until(() => page.Selected?.Prompt is PlanPrompt, "the plan");
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
@@ -964,8 +1036,7 @@ public sealed class WidgetTests : IDisposable
         page.Start.Execute(null);
 
         // One question: what is written below is the answer in the user's own words.
-        await Headless.Until(() => page.Selected?.Prompt is QuestionsPrompt, "the question of the analyst");
-        var run = page.Selected!;
+        var run = await Open(page, started => started.Prompt is QuestionsPrompt, "the question of the analyst");
         Assert.Equal("Or write your own answer …", run.Placeholder);
         Assert.False(run.Send.CanExecute(null));
         run.Draft = "Good morning";
@@ -1538,4 +1609,14 @@ public sealed class WidgetTests : IDisposable
     });
 
     private CidWidget Widget() => new(_overlay, _settings, _commands, _app, _store, _ => _agent);
+
+    /// <summary>Opens a run from its row once it is in the list, as the user does: a run is not brought into view by itself, not even one just started.</summary>
+    private static async Task<RunViewModel> Open(PageViewModel page, Func<RunViewModel, bool> which, string what)
+    {
+        await Headless.Until(() => page.Runs.Any(which), what);
+        var run = page.Runs.First(which);
+        run.Select.Execute(null);
+        Headless.Settle();
+        return run;
+    }
 }

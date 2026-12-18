@@ -149,7 +149,7 @@ public sealed class GlowFrame : Decorator
         SetValue(StrengthProperty, IsSpinning ? 1 : IsLit ? 0.9 : RestStrength);
         if (change.Property != IsSpinningProperty) return;
 
-        // Nobody watches a light come to rest off the screen, as when the field gives way to the run it started.
+        // Nobody watches a light come to rest off the screen, as when a run is in view while another is set up.
         if (!IsSpinning && !IsEffectivelyVisible) ComeToRest();
         else NextFrame();
     }
