@@ -32,10 +32,13 @@ the next is a document, never a memory.
 
 1. **Analysis.** Takes the task apart, reads the code, and asks you what the code cannot
    answer. Then it says what it would do. Nothing is implemented before you approve the plan;
-   you can also send it back with what should change. This agent cannot change files.
+   you can also send it back with what should change. A task that asks for an answer rather
+   than a change (explain, analyse, find out) ends here, with the answer: nothing is built,
+   and what you then ask for is built as in a run that was done. This agent cannot change files.
 2. **Implementation.** Builds what was agreed, in a git worktree on its own branch, so your
    checkout stays as it is. Where the requirements are silent it decides and writes the
-   decision down instead of stopping.
+   decision down instead of stopping. Only where the code and the task contradict each other
+   in a way it should not settle alone does it stop and ask you, with what it would suggest.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. Blocking findings go back to the implementer, who fixes each one or rejects it
    with a reason; a new reviewer, again without history of its own, checks the result. After
@@ -109,6 +112,7 @@ Nothing is written into your repository except the branch.
   runs/<run>/
     run.json                  state of the run, rewritten on every change
     journal.jsonl             the journal
+    chat.jsonl                what the agents and you said, for the conversation in Meerkat
     task.md, requirements.md  what was asked, what was agreed
     review-1.diff, review-1.json, …
     pr.md                     the pull request text
@@ -139,7 +143,8 @@ them can show a run. `CID_HOME` moves the folder.
   "agent_connectors": false,
   "implementer_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
   "implementer_allowed_tools": [],
-  "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"]
+  "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"],
+  "approve_all": false
 }
 ```
 
@@ -164,8 +169,10 @@ That is for the settings of Claude Code to say, not for cid: yours, those of the
 those of your organization, with the permission mode and the rules they hold. cid sets no mode
 and allows nothing on top. What Claude Code would ask at a terminal, it asks in a run: the step
 waits until you allow or deny it, at the terminal or on the page in Meerkat, and a refusal is
-kept in the journal with what you said about it. There is no answer for all that follow. The time
-you take does not count against `agent_timeout_minutes`.
+kept in the journal with what you said about it. Only a change of a file in the worktree of the run
+can be allowed for the rest of the run at once ("Allow edits for this run"), since the agent works
+on a branch of its own there; a command, or a file elsewhere, is asked each time. The time you
+take does not count against `agent_timeout_minutes`.
 
 So a run goes through without you where your settings let Claude Code edit files and run
 commands, and asks for each of them where they do not. To have runs go through without changing
@@ -173,10 +180,22 @@ those settings, name what the implementer may do unasked in `implementer_allowed
 example `["Edit", "Write", "Bash(dotnet *)", "Bash(git status)"]`. Rules of an organization
 still come first.
 
+Or let cid answer every such question itself: `"approve_all": true` in
+`~/.consider-it-done/config.json`, or "Approve all" in the settings of the widget in Meerkat,
+which writes the same. Then whatever an agent would ask leave for is allowed, commands and files
+outside the worktree alike, and the conversation of the run says so once. What is refused stays
+refused, so publishing remains with you, and so do the questions of the analyst, the plan and
+the pull request. Only your own configuration can turn it on: in the `.cid.json` of a repository
+it is ignored, as a repository is not to allow itself everything. It is read anew with every
+question, so turning it on or off holds at once, also for runs at work.
+
 cid only narrows: the analyst, the mutation tester, the reviewer and the reporter have tools for
 reading alone, and the implementer is refused what publishing needs
 (`implementer_denied_tools`). What cid runs itself, such as the tests of mutation testing, is
-not asked for.
+not asked for. The one thing every agent may do unasked is to search, for files and in them
+(Glob and Grep), also outside the worktree, such as in the package cache or a project beside it;
+Claude Code would ask for each of those searches, and an agent that looks around searches a lot.
+Reading a file outside the worktree is still asked for.
 
 ### Mutation testing
 
@@ -273,15 +292,37 @@ terminal to that copy: `~/.consider-it-done/bin` then holds only two starters, a
 `install.ps1` is not needed. The copy needs the .NET runtime 10 on the machine; the one of a
 release is the same for every system and is started with `dotnet`.
 
-- **The page** shows one run at a time. With none in view it asks for a task, typed or pasted.
-  With one it shows the stages as a line, what the agent at work says and does, and when the run
-  is done its result first: the pull request text, what to look at in the review, and the journal
-  folded by stage. Questions of the analyst, the plan, findings that stay, the pull request and
-  each step an agent needs your leave for are answered there. Other runs that work or
-  wait are named above the one in view; earlier ones are in a menu next to the field for a task.
+- **The field for a task** takes Enter as a new line, as a task is often a whole issue; Ctrl+Enter
+  (Cmd+Enter on a Mac) sends it.
+- **The list** is below the field, as a list of chats. Runs work side by side, so a task can be
+  sent while others work. At the top, tinted, is what needs you: a run that waits for an answer,
+  with the question and how many there are, and one that ended, done or failed, while you were not
+  looking, until you have opened it once. Below are the runs at work, each with what its agent does
+  right now. A search narrows it. What ended and was looked at is in a menu behind the clock next to
+  the heading, the newest first, each with its last word; a run that was aborted is shown in
+  neither. No run is brought into view by itself; a click on one opens it, and the arrow at its
+  head leads back.
+- **The page** shows one run at a time. A run is a conversation: at the head its task, how it
+  stands and its stages in a line; below, each agent in a bubble of its own with what it said and
+  handed on, and what is at work right now. What they write is shown as they mean it: lists,
+  code in its own font, and a long text folded to its beginning until you open it. Questions of the analyst and the implementer, the
+  plan, findings that stay, the pull request and each step an agent needs your leave for wait at
+  the end of it, as cards with their answers. The field at the bottom answers them in your own
+  words; while an agent works it reaches that agent at its next step; and once the run is done it
+  takes it up again: the implementer does what you ask, and where that changes code the review
+  and the report follow again and an open pull request gets the new commits. The conversation is
+  the history of the run: what the agents wrote down stands where it happened. Decisions stand out,
+  yours and theirs, such as where the implementer left the plan or why it did not fix a finding;
+  assumptions and what the review found are folded to a line each; the text of the pull request
+  is below the words of the reporter, to be copied as Markdown. Filters narrow it to the decisions
+  or to what is left open. The last card says how the run ended, with the way to the pull request
+  and what is left open, each point with the way to it: a round of its own for a run that is done,
+  a new run for one that is not. Other runs that wait for an answer are named above the one in view.
+- **The repository** chosen in the field stays chosen when Meerkat starts again.
 - **The settings** name the repositories runs may work in. "Edit" opens what holds for the runs
   in one: the language, and mutation testing with the commands for it. "Save" writes it to the
-  `.cid.json` of the repository, which `cid` at a terminal reads as well.
+  `.cid.json` of the repository, which `cid` at a terminal reads as well. "Approve all" lets cid
+  allow whatever the agents ask leave for, for every run (see the configuration).
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it.
 - **The menu of a note** gets an entry per repository: the note becomes the task.

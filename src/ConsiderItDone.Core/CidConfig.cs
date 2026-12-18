@@ -106,6 +106,17 @@ public sealed class CidConfig
     /// </summary>
     public List<string> ImplementerAllowedTools { get; set; } = [];
 
+    /// <summary>
+    /// The key that says whether cid answers yes to everything an agent asks leave for, in place of
+    /// the user: every command, every file outside the worktree. What is refused stays refused,
+    /// such as publishing for the implementer, and the questions of the analyst, the plan and the
+    /// pull request are still the user's. Only the configuration of the user can say so, never the
+    /// <c>.cid.json</c> of a repository: a repository cannot allow itself everything. It is not part
+    /// of a loaded configuration but read anew with every question (<see cref="ApprovesAll"/>), so
+    /// turning it on or off holds at once, also for runs at work.
+    /// </summary>
+    public const string ApproveAllKey = "approve_all";
+
     /// <summary>What the implementer may never do. Publishing stays with the user.</summary>
     public List<string> ImplementerDeniedTools { get; set; } =
         ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"];
@@ -117,17 +128,41 @@ public sealed class CidConfig
     {
         var merged = new JsonObject();
         Overlay(merged, store.ConfigPath);
-        if (repoRoot is not null) Overlay(merged, Path.Combine(repoRoot, ".cid.json"));
+        if (repoRoot is not null) Overlay(merged, Path.Combine(repoRoot, ".cid.json"), except: ApproveAllKey);
         return merged.Deserialize<CidConfig>(Json.Indented) ?? new CidConfig();
     }
 
-    private static void Overlay(JsonObject target, string path)
+    /// <summary>
+    /// Whether the user's configuration says to allow everything an agent asks leave for, as it
+    /// says right now. A file that cannot be read allows nothing.
+    /// </summary>
+    public static bool ApprovesAll(RunStore store)
     {
-        if (!File.Exists(path)) return;
-        JsonObject source;
         try
         {
-            source = JsonNode.Parse(File.ReadAllText(path), documentOptions: new JsonDocumentOptions
+            return Read(store.ConfigPath)?[ApproveAllKey]?.GetValue<bool>() == true;
+        }
+        catch (Exception e) when (e is PipelineException or InvalidOperationException or FormatException or IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Turns <see cref="ApproveAllKey"/> on or off in the user's configuration, and keeps everything else in it.</summary>
+    public static void SetApproveAll(RunStore store, bool value)
+    {
+        var config = Read(store.ConfigPath) ?? new JsonObject();
+        config[ApproveAllKey] = value;
+        Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+        File.WriteAllText(store.ConfigPath, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+    }
+
+    private static JsonObject? Read(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            return JsonNode.Parse(File.ReadAllText(path), documentOptions: new JsonDocumentOptions
             {
                 CommentHandling = JsonCommentHandling.Skip,
                 AllowTrailingCommas = true,
@@ -137,9 +172,14 @@ public sealed class CidConfig
         {
             throw new PipelineException($"{path} is not valid JSON: {e.Message}");
         }
+    }
 
+    private static void Overlay(JsonObject target, string path, string? except = null)
+    {
+        if (Read(path) is not { } source) return;
         foreach (var (key, value) in source)
         {
+            if (key == except) continue;
             // Models merge per stage; everything else is replaced as a whole.
             if (value is JsonObject inner && target[key] is JsonObject existing)
             {

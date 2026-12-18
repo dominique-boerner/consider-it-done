@@ -27,8 +27,14 @@ You do not change any files. You read.
   misunderstanding. A few sentences.
 - `questions`: for each, the `question`, `why` its answer matters, and `options` where there
   are sensible ones (your recommendation first). Empty if you have none.
-- `plan`: the steps. If you have questions, give the plan you would follow under your
-  recommended answers.
+- `plan`: the steps, each without a number of its own: they are numbered 1, 2, 3 for you.
+  If you have questions, give the plan you would follow under your recommended answers.
+- `answer`: empty as a rule. Fill it in when the task asks for an answer rather than a
+  change: to explain, analyse, review or find something out, with nothing to build. The
+  answer is then the result of the run: give it in full, in Markdown, with the places in the
+  code it rests on, and leave `plan` empty. Nothing is implemented; the user reads your
+  answer and can ask for changes afterwards. Where the task asks for a change, even one that
+  needs an analysis first, leave this empty and plan the change.
 - `blocker`: empty as a rule. Fill it in only when the task should not be worked in this run
   at all: the code it builds on is not in this checkout, it is already done, it contradicts
   itself. Say what is wrong and what the user should do instead. Do not ask a question whose

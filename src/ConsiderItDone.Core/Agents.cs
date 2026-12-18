@@ -38,6 +38,16 @@ public sealed record AgentRequest
     /// </summary>
     public Func<ToolCall, CancellationToken, Task<PermissionAnswer>>? Permission { get; init; }
 
+    /// <summary>Called with what the agent says in words, whole, as it says it.</summary>
+    public Action<string>? Said { get; init; }
+
+    /// <summary>
+    /// What the user writes while the agent works. It is handed over as it comes, and the agent
+    /// reads it before its next step. Null for an agent that takes no messages; what is left when
+    /// the call ends stays in the mailbox.
+    /// </summary>
+    public Mailbox? Inbox { get; init; }
+
     /// <summary>Where the raw stream of the agent is kept.</summary>
     public required string LogPath { get; init; }
 }
@@ -95,15 +105,12 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
 
             // The prompt goes in on stdin: no length limit and no quoting to get wrong.
             var asks = request.Permission is not null;
-            if (asks)
+            var open = Streams(request);
+            if (open)
             {
-                // As a message, and stdin stays open: the answers to what the agent asks go in there.
-                var message = new JsonObject
-                {
-                    ["type"] = "user",
-                    ["message"] = new JsonObject { ["role"] = "user", ["content"] = request.Prompt },
-                };
-                await process.StandardInput.WriteLineAsync(message.ToJsonString());
+                // As a message, and stdin stays open: the answers to what the agent asks, and what
+                // the user writes meanwhile, go in there.
+                await process.StandardInput.WriteLineAsync(UserMessage(request.Prompt));
                 await process.StandardInput.FlushAsync(CancellationToken.None);
             }
             else
@@ -115,6 +122,56 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
             var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
             Directory.CreateDirectory(Path.GetDirectoryName(request.LogPath)!);
             await using var log = new StreamWriter(request.LogPath, append: true, new UTF8Encoding(false));
+
+            // Answers and letters both go in on stdin, which closes with the result; one at a time.
+            var stdin = new SemaphoreSlim(1, 1);
+            var closed = !open;
+            using var ended = new CancellationTokenSource();
+            var pump = request.Inbox is { } inbox && open
+                ? Task.Run(() => PumpAsync(inbox), CancellationToken.None)
+                : Task.CompletedTask;
+
+            async Task PumpAsync(Mailbox mailbox)
+            {
+                while (true)
+                {
+                    try
+                    {
+                        await mailbox.Arrival.WaitAsync(ended.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+
+                    await stdin.WaitAsync(CancellationToken.None);
+                    try
+                    {
+                        if (closed) return;
+                        var letters = mailbox.TakeAll();
+                        for (var i = 0; i < letters.Count; i++)
+                        {
+                            try
+                            {
+                                var line = UserMessage(Texts.Interjection(letters[i]));
+                                await process.StandardInput.WriteLineAsync(line);
+                                await process.StandardInput.FlushAsync(CancellationToken.None);
+                            }
+                            catch (Exception e) when (e is IOException or ObjectDisposedException)
+                            {
+                                // The agent is gone: what it did not get is for the next one.
+                                mailbox.PutBack(letters.Skip(i));
+                                closed = true;
+                                return;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        stdin.Release();
+                    }
+                }
+            }
 
             JsonElement? structured = null;
             var text = "";
@@ -152,6 +209,8 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
                             else if (Describe(block, request.WorkingDirectory) is { } activity)
                             {
                                 onActivity(activity);
+                                if (request.Said is { } said && Text(block, "type") == "text" && Text(block, "text") is { } words && words.Trim().Length > 0)
+                                    said(Shorten(words.Trim(), 2000));
                             }
                         }
 
@@ -170,24 +229,42 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
 
                         var reply = Reply(Text(root, "request_id") ?? "", asked, answer);
                         await log.WriteLineAsync(reply);
+                        await stdin.WaitAsync(CancellationToken.None);
                         try
                         {
-                            await process.StandardInput.WriteLineAsync(reply);
-                            await process.StandardInput.FlushAsync(CancellationToken.None);
+                            if (!closed)
+                            {
+                                await process.StandardInput.WriteLineAsync(reply);
+                                await process.StandardInput.FlushAsync(CancellationToken.None);
+                            }
                         }
                         catch (IOException)
                         {
                             // The agent is gone; what it leaves on stdout says why.
+                        }
+                        finally
+                        {
+                            stdin.Release();
                         }
 
                         break;
 
                     case "result":
                         sawResult = true;
-                        if (asks)
+                        await stdin.WaitAsync(CancellationToken.None);
+                        try
                         {
-                            // With stdin open the agent would wait for the next message.
-                            try { process.StandardInput.Close(); } catch (IOException) { }
+                            if (!closed)
+                            {
+                                // With stdin open the agent would wait for the next message. A letter it has
+                                // not read yet it still answers before it ends, with a result of its own.
+                                closed = true;
+                                try { process.StandardInput.Close(); } catch (IOException) { }
+                            }
+                        }
+                        finally
+                        {
+                            stdin.Release();
                         }
 
                         text = Text(root, "result") ?? "";
@@ -201,6 +278,8 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
             }
 
             await process.WaitForExitAsync(CancellationToken.None);
+            ended.Cancel();
+            await pump;
             ct.ThrowIfCancellationRequested();
             if (timeout.IsCancellationRequested)
                 return new AgentResult(false, null, text, cost, $"no result after {config.AgentTimeoutMinutes} minutes");
@@ -239,6 +318,10 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
             yield return "host";
             yield return "--permission-prompt-tool";
             yield return "stdio";
+        }
+
+        if (Streams(request))
+        {
             yield return "--input-format";
             yield return "stream-json";
         }
@@ -285,6 +368,15 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
         yield return "--json-schema";
         yield return Compact(request.JsonSchema);
     }
+
+    /// <summary>Whether stdin stays open while the agent works: for answers to what it asks, or for what the user writes.</summary>
+    private static bool Streams(AgentRequest request) => request.Permission is not null || request.Inbox is not null;
+
+    private static string UserMessage(string content) => new JsonObject
+    {
+        ["type"] = "user",
+        ["message"] = new JsonObject { ["role"] = "user", ["content"] = content },
+    }.ToJsonString();
 
     /// <summary>What the agent asks leave for, in words for the user.</summary>
     private static ToolCall Call(JsonElement asked, string workingDirectory)

@@ -23,10 +23,13 @@ public sealed class RepositoryChoice(string path) : Observable
 }
 
 /// <summary>
-/// The page of the widget. It shows one thing at a time, the one that counts now: the field for a
-/// task, the run at work or its question, or what came of it. Earlier runs wait in a menu next to
-/// the field for a task. It knows the runs of this Meerkat from the host and all others, such as
-/// those started at a terminal, from disk.
+/// The page of the widget. Without a run in view it asks what should be done, and lists the runs
+/// below as a list of chats: at the top those that need the user, because they wait for an answer
+/// or ended while nobody looked; then those at work. What ended and was looked at waits in a menu
+/// behind the clock next to the heading; what was aborted is not shown at all. Runs work side by
+/// side; one of them is in view at a time, as a conversation, and back leads to the list. It knows
+/// the runs of this Meerkat from the host and all others, such as those started at a terminal, from
+/// disk.
 /// </summary>
 public sealed class PageViewModel : Observable
 {
@@ -41,8 +44,8 @@ public sealed class PageViewModel : Observable
     private string _taskText = "";
     private string _startMessage = "";
     private bool _starting;
+    private string _query = "";
     private bool _earlierOpen;
-    private IReadOnlyList<RunViewModel> _earlier = [];
 
     public PageViewModel(RunStore store, RunHost host, Action<Uri> openUrl)
     {
@@ -73,7 +76,10 @@ public sealed class PageViewModel : Observable
     /// <summary>Called when the user looks at the page: what the run in view came to is seen now.</summary>
     public void MarkSeen()
     {
-        if (Selected is not null && Unseen.Remove(Selected.Id)) RunsChanged?.Invoke();
+        if (Selected is null || !Unseen.Remove(Selected.Id)) return;
+        Selected.IsUnseen = false;
+        RefreshList();
+        RunsChanged?.Invoke();
     }
 
     public RunViewModel? Selected
@@ -85,9 +91,9 @@ public sealed class PageViewModel : Observable
             if (!Set(ref _selected, value)) return;
             if (previous is not null) previous.IsSelected = false;
             if (value is not null) value.IsSelected = true;
-            Raise(nameof(HasSelected), nameof(IsComposing));
+            Raise(nameof(HasSelected), nameof(IsComposing), nameof(ShowsEarlier));
             IsEarlierOpen = false;
-            RefreshEarlier();
+            RefreshList();
             if (value is null) return;
             value.LoadDetails();
             if (IsWatched()) MarkSeen();
@@ -96,22 +102,48 @@ public sealed class PageViewModel : Observable
 
     public bool HasSelected => Selected is not null;
 
-    /// <summary>True while no run is in view: the page asks what should be done.</summary>
+    /// <summary>True while no run is in view: the page asks what should be done, and lists the runs.</summary>
     public bool IsComposing => Selected is null;
 
-    /// <summary>The runs that are not in view, the newest first.</summary>
-    public IReadOnlyList<RunViewModel> Earlier
+    /// <summary>Back to the field for a task and the list of runs. A run at work goes on meanwhile.</summary>
+    public void NewRun() => Selected = null;
+
+    // ---- The list of runs --------------------------------------------------------------------
+
+    /// <summary>What the list is narrowed to: a part of the name, the task, the repository or the branch of a run.</summary>
+    public string Query
     {
-        get => _earlier;
-        private set
+        get => _query;
+        set
         {
-            if (Set(ref _earlier, value)) Raise(nameof(EarlierCount), nameof(ShowsEarlier));
+            if (Set(ref _query, value ?? "")) RefreshList();
         }
     }
 
+    /// <summary>
+    /// At the top of the list: the runs that wait for an answer, then those that ended, done or
+    /// failed, while nobody looked, so that each is looked at once. The newest first.
+    /// </summary>
+    public IReadOnlyList<RunViewModel> Attention { get; private set; } = [];
+
+    /// <summary>The runs at work, below those that need the user, the one that spoke last first.</summary>
+    public IReadOnlyList<RunViewModel> Working { get; private set; } = [];
+
+    /// <summary>A heading between the two, where both have runs in them.</summary>
+    public bool ShowsWorkingHeading => Attention.Count > 0 && Working.Count > 0;
+
+    /// <summary>Whether the list has runs at all: those at work, and those that need the user.</summary>
+    public bool ShowsList { get; private set; }
+
+    /// <summary>The search finds nothing.</summary>
+    public bool HasNoMatch => ShowsList && Attention.Count == 0 && Working.Count == 0;
+
+    /// <summary>The runs that ended, well or badly, and were looked at: in a menu behind the clock next to the heading, the newest first.</summary>
+    public IReadOnlyList<RunViewModel> Earlier { get; private set; } = [];
+
     public int EarlierCount => Earlier.Count;
 
-    /// <summary>Earlier runs are offered next to the field for a task, in a menu; a run in view has no use for them.</summary>
+    /// <summary>The clock is next to the field for a task, where there are earlier runs; a run in view has no use for it.</summary>
     public bool ShowsEarlier => IsComposing && Earlier.Count > 0;
 
     /// <summary>Whether the menu of earlier runs is open. Choosing one of them closes it.</summary>
@@ -121,33 +153,69 @@ public sealed class PageViewModel : Observable
         set => Set(ref _earlierOpen, value);
     }
 
-    /// <summary>Back to the field for a task. A run at work stays in view: it is the one thing that counts.</summary>
-    public void NewRun()
-    {
-        if (Selected?.IsActive != true) Selected = null;
-    }
+    /// <summary>
+    /// The runs that wait for an answer besides the one in view. Only one run is in view, so these
+    /// are named above it: a run that waits for an answer must not wait unseen.
+    /// </summary>
+    public IReadOnlyList<RunViewModel> Others { get; private set; } = [];
 
-    private void RefreshEarlier()
+    public bool HasOthers => Others.Count > 0;
+
+    private void RefreshList()
     {
-        var earlier = Runs.Where(run => run != Selected).ToList();
-        if (!earlier.SequenceEqual(Earlier)) Earlier = earlier;
-        var others = earlier.Where(run => run.IsActive).OrderByDescending(run => run.IsWaiting).ToList();
+        // A run that was aborted is left out, here and behind the clock: whoever aborted it is done
+        // with it. Of the others, the list holds those at work and those that need the user, as a
+        // list of chats; what ended and was looked at is behind the clock.
+        var kept = Runs.Where(run => !run.IsStopped).ToList();
+        var listed = kept.Where(run => run.IsActive || run.NeedsYou).ToList();
+        var earlier = kept.Except(listed).OrderByDescending(run => run.LastTime).ToList();
+        if (!earlier.SequenceEqual(Earlier))
+        {
+            Earlier = earlier;
+            Raise(nameof(Earlier), nameof(EarlierCount), nameof(ShowsEarlier));
+        }
+
+        if (ShowsList != listed.Count > 0)
+        {
+            ShowsList = listed.Count > 0;
+            Raise(nameof(ShowsList), nameof(HasNoMatch));
+        }
+
+        // What waits for an answer holds the work up, so it comes before what is only to be looked at.
+        var query = Query.Trim();
+        var found = listed.Where(run => run.Matches(query)).ToList();
+        var attention = found
+            .Where(run => run.NeedsYou)
+            .OrderByDescending(run => run.IsWaiting)
+            .ThenByDescending(run => run.LastTime)
+            .ToList();
+        var working = found.Where(run => !run.NeedsYou).OrderByDescending(run => run.LastTime).ToList();
+
+        // A list that is put anew draws its rows anew: only when the runs in it, or their order, changed.
+        var listChanged = false;
+        if (!attention.SequenceEqual(Attention))
+        {
+            Attention = attention;
+            listChanged = true;
+            Raise(nameof(Attention));
+        }
+
+        if (!working.SequenceEqual(Working))
+        {
+            Working = working;
+            listChanged = true;
+            Raise(nameof(Working));
+        }
+
+        if (listChanged) Raise(nameof(ShowsWorkingHeading), nameof(HasNoMatch));
+
+        var others = Selected is null ? [] : Runs.Where(run => run != Selected && run.IsWaiting).ToList();
         if (!others.SequenceEqual(Others))
         {
             Others = others;
             Raise(nameof(Others), nameof(HasOthers));
         }
-
-        Raise(nameof(ShowsEarlier));
     }
-
-    /// <summary>
-    /// The runs that are at work or wait besides the one in view. The page shows one run at a time,
-    /// so these are named above it: a run that waits for an answer must not wait unseen.
-    /// </summary>
-    public IReadOnlyList<RunViewModel> Others { get; private set; } = [];
-
-    public bool HasOthers => Others.Count > 0;
 
     public RepositoryChoice? Repository
     {
@@ -193,22 +261,34 @@ public sealed class PageViewModel : Observable
         }
     }
 
-    public bool CanStart => !IsStarting && Repository is not null && (LookAtTheLight is not null || TaskText.Trim().Length > 0);
-
-    // TEMPORARY, to look at the light round the field in Meerkat: a click turns it for this long and
-    // starts no run. Set to null by the tests; to be taken out before this is committed.
-    public static TimeSpan? LookAtTheLight { get; set; } = TimeSpan.FromSeconds(10);
+    public bool CanStart => !IsStarting && Repository is not null && TaskText.Trim().Length > 0;
 
     public Command Start { get; }
 
-    public void SetRepositories(IReadOnlyList<string> paths)
+    /// <summary>Says which repository the user chose in the menu, so that it is still chosen when Meerkat starts again.</summary>
+    public event Action<string>? RepositoryChosen;
+
+    /// <summary>The repository the user chose in the menu.</summary>
+    public void Choose(RepositoryChoice choice)
     {
-        var chosen = Repository?.Path;
+        Repository = choice;
+        RepositoryChosen?.Invoke(choice.Path);
+    }
+
+    /// <param name="last">The repository chosen last time, which is chosen again while it is among them.</param>
+    public void SetRepositories(IReadOnlyList<string> paths, string? last = null)
+    {
+        var chosen = Repository?.Path ?? last;
         Repositories.Clear();
         foreach (var path in paths) Repositories.Add(new RepositoryChoice(path));
-        Repository = Repositories.FirstOrDefault(r => r.Path == chosen) ?? Repositories.FirstOrDefault();
+        Repository = Repositories.FirstOrDefault(r => Same(r.Path, chosen)) ?? Repositories.FirstOrDefault();
         Raise(nameof(HasRepositories));
     }
+
+    private static bool Same(string path, string? other) =>
+        other is not null && string.Equals(
+            Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     /// <summary>Starts a run in this Meerkat and brings it into view. Throws with a reason for the user when it cannot.</summary>
     public async Task<RunViewModel> StartAsync(string repository, string task)
@@ -260,7 +340,7 @@ public sealed class PageViewModel : Observable
             if (run is null)
             {
                 run = new RunViewModel(
-                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, r => _ = RetryAsync(r), NewRun);
+                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, (r, task) => _ = StartFromAsync(r, task), NewRun, (r, text) => _ = SayAsync(r, text));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
             }
@@ -276,6 +356,9 @@ public sealed class PageViewModel : Observable
                 if (known && ended && before.Kind is RunKind.Running or RunKind.Waiting && !(run == Selected && IsWatched()))
                     Unseen.Add(run.Id);
             }
+
+            // What ended while nobody looked calls for the user in the list until it is looked at.
+            run.IsUnseen = Unseen.Contains(run.Id);
         }
 
         foreach (var gone in Runs.Where(run => states.All(state => state.Id != run.Id)).ToList())
@@ -285,18 +368,11 @@ public sealed class PageViewModel : Observable
             changed = true;
         }
 
-        // One run at a time: one that is at work, or waits, is what the page shows. What ended
-        // stays in view until the user turns to something else; nothing that ended earlier is
-        // brought up by itself.
+        // Runs work side by side, and none is brought into view by itself: what needs the user
+        // stands at the top of the list, and the status bar says so.
         if (Selected is not null && !Runs.Contains(Selected)) Selected = null;
-        if (Selected?.IsActive != true
-            && Runs.Where(run => run.IsActive).OrderByDescending(run => run.IsWaiting).ThenByDescending(run => run.IsHosted).FirstOrDefault() is { } active)
-        {
-            Selected = active;
-        }
-
         Selected?.LoadDetails();
-        RefreshEarlier();
+        RefreshList();
         Raise(nameof(HasRuns));
         if (changed) RunsChanged?.Invoke();
     }
@@ -305,13 +381,6 @@ public sealed class PageViewModel : Observable
     {
         if (Repository is null) return;
         IsStarting = true;
-        if (LookAtTheLight is { } look)
-        {
-            await Task.Delay(look);
-            IsStarting = false;
-            return;
-        }
-
         StartMessage = "";
         try
         {
@@ -328,15 +397,15 @@ public sealed class PageViewModel : Observable
         }
     }
 
-    /// <summary>Starts the task of a run that did not get to its end once more, where it was started.</summary>
-    private async Task RetryAsync(RunViewModel run)
+    /// <summary>Starts a new run in the repository of the one given: its own task again, or what it left open.</summary>
+    private async Task StartFromAsync(RunViewModel run, string task)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
         if (IsStarting) return;
         IsStarting = true;
         try
         {
-            await StartAsync(run.State.RepoPath, run.Task);
+            await StartAsync(run.State.RepoPath, task);
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
@@ -346,6 +415,47 @@ public sealed class PageViewModel : Observable
         {
             IsStarting = false;
         }
+    }
+
+    /// <summary>
+    /// What the user wrote to a run, where it belongs: as the answer to what the run asks right now,
+    /// to the agent at work, or to a run that is done, which takes it up again.
+    /// </summary>
+    internal async Task SayAsync(RunViewModel run, string text)
+    {
+        switch (run.Prompt)
+        {
+            case QuestionsPrompt questions:
+                // An answer in the user's own words, to the first question not yet answered in them;
+                // with the last of them, all are answered.
+                var open = questions.Items.Where(item => item.Own.Trim().Length == 0).ToList();
+                if (open.Count > 0) open[0].Own = text;
+                if (open.Count <= 1 && questions.Submit.CanExecute(null)) questions.Submit.Execute(null);
+                return;
+            case PlanPrompt plan:
+                plan.Feedback = text;
+                plan.Revise.Execute(null);
+                return;
+            case PermissionPrompt permission:
+                permission.Reason = text;
+                permission.Deny.Execute(null);
+                return;
+        }
+
+        if (_host.Say(run.Id, text)) return;
+        if (run.Kind != RunKind.Done) return;
+
+        run.PublishError = "";
+        try
+        {
+            await _host.ContinueAsync(run.State, text);
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            run.PublishError = e.Message;
+        }
+
+        Merge();
     }
 
     private async Task PublishAsync(RunViewModel run)

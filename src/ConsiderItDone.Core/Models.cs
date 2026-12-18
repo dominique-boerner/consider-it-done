@@ -63,6 +63,22 @@ public sealed class RunState
     /// <summary>The process that works the run. A run that is not finished and whose process is gone was interrupted.</summary>
     public int OwnerPid { get; set; }
 
+    /// <summary>
+    /// The session of the implementer. What the user asks for after the end goes to it, where it
+    /// still knows what it did; null before the implementation, and in runs older than this.
+    /// </summary>
+    public string? ImplementerSession { get; set; }
+
+    /// <summary>The user let the agents change the files of the worktree without asking, for the rest of the run.</summary>
+    public bool EditsAllowed { get; set; }
+
+    /// <summary>What the analyst answered, where the task asked for an answer rather than a change; null otherwise.</summary>
+    public string? Answer { get; set; }
+
+    /// <summary>A run that answered its task and changed nothing: nothing to review, report or publish.</summary>
+    [JsonIgnore]
+    public bool IsAnswer => Answer is { Length: > 0 } && Commits == 0;
+
     [JsonIgnore]
     public bool IsActive => Status is RunStatus.Running or RunStatus.Waiting;
 
@@ -128,6 +144,41 @@ public sealed class JournalEntry
 
     /// <summary>The finding an entry belongs to, where it has one.</summary>
     public string? Ref { get; set; }
+}
+
+public enum ChatKind
+{
+    /// <summary>What an agent says while it works.</summary>
+    Said,
+    /// <summary>What an agent hands back when its call ends, in words for the user.</summary>
+    Result,
+    /// <summary>What an agent asked the user, written once the user answered.</summary>
+    Question,
+    /// <summary>What the user wrote or answered.</summary>
+    You,
+    /// <summary>What the user decided at a card: approved the plan, allowed a step, kept the result local.</summary>
+    Decided,
+    /// <summary>What the pipeline did by itself, such as pushing.</summary>
+    Note,
+}
+
+/// <summary>
+/// One line of <c>chat.jsonl</c>: the run as a conversation between its agents and its user.
+/// The journal says how the result came to be; this is what was said on the way.
+/// </summary>
+public sealed class ChatEntry
+{
+    public DateTimeOffset Time { get; set; }
+    public StageId Stage { get; set; }
+    public ChatKind Kind { get; set; }
+
+    /// <summary>The agent that speaks, by the name of its call ("analysis", "fix" and so on); null for the user and the pipeline.</summary>
+    public string? Agent { get; set; }
+
+    public string Text { get; set; } = "";
+
+    /// <summary>With a question: the answers there were to choose from.</summary>
+    public List<string>? Options { get; set; }
 }
 
 public static class Json

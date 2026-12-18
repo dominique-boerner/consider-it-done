@@ -170,11 +170,16 @@ public sealed class Tui : IRunInteraction
             AnsiConsole.WriteLine();
 
             const string allow = "Allow";
+            const string edits = "Allow, and every further change of a file in this run";
             const string deny = "Deny";
             const string why = "Deny and say why";
-            return AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(allow, deny, why)) switch
+
+            // A change of the worktree can be allowed for the rest of the run: the agent works on a branch of its own.
+            string[] choices = question.ChangesTheWorktree ? [allow, edits, deny, why] : [allow, deny, why];
+            return AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(choices)) switch
             {
                 allow => new PermissionAnswer(true),
+                edits => new PermissionAnswer(true, ForTheRun: true),
                 why => new PermissionAnswer(false, AnsiConsole.Prompt(new TextPrompt<string>("[aqua]Why not?[/]"))),
                 _ => new PermissionAnswer(false),
             };
@@ -306,6 +311,10 @@ public static class Views
         {
             case RunStatus.Done when state.PrUrl is not null:
                 AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(state.PrUrl)}");
+                break;
+            case RunStatus.Done when state.IsAnswer:
+                AnsiConsole.Write(Box("Answer", new Text(state.Answer!.Trim())));
+                AnsiConsole.MarkupLine("[green]Answered.[/] Nothing was changed.");
                 break;
             case RunStatus.Done:
                 AnsiConsole.MarkupLine("[green]Done.[/] Nothing was pushed.");

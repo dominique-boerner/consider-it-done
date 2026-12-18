@@ -82,20 +82,23 @@ public sealed class RunStore
         File.WriteAllText(FilePath(id, name), content, new UTF8Encoding(false));
     }
 
-    public void AppendJournal(string id, JournalEntry entry)
+    public void AppendJournal(string id, JournalEntry entry) => Append(id, "journal.jsonl", JsonSerializer.Serialize(entry, Json.Line));
+
+    public void AppendChat(string id, ChatEntry entry) => Append(id, "chat.jsonl", JsonSerializer.Serialize(entry, Json.Line));
+
+    private void Append(string id, string name, string line)
     {
         lock (_gate)
         {
             Directory.CreateDirectory(RunDir(id));
-            var line = JsonSerializer.Serialize(entry, Json.Line) + "\n";
 
-            // Another surface may be reading the journal at this moment. A run must not fail over that.
+            // Another surface may be reading the file at this moment. A run must not fail over that.
             for (var attempt = 0; ; attempt++)
             {
                 try
                 {
-                    using var stream = new FileStream(FilePath(id, "journal.jsonl"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-                    stream.Write(Encoding.UTF8.GetBytes(line));
+                    using var stream = new FileStream(FilePath(id, name), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    stream.Write(Encoding.UTF8.GetBytes(line + "\n"));
                     return;
                 }
                 catch (IOException) when (attempt < 20)
@@ -114,16 +117,21 @@ public sealed class RunStore
         return reader.ReadToEnd();
     }
 
-    public IReadOnlyList<JournalEntry> ReadJournal(string id)
+    public IReadOnlyList<JournalEntry> ReadJournal(string id) => ReadLines<JournalEntry>(id, "journal.jsonl");
+
+    /// <summary>The conversation of a run; empty for a run older than the chat.</summary>
+    public IReadOnlyList<ChatEntry> ReadChat(string id) => ReadLines<ChatEntry>(id, "chat.jsonl");
+
+    private List<T> ReadLines<T>(string id, string name)
     {
-        var path = FilePath(id, "journal.jsonl");
+        var path = FilePath(id, name);
         if (!File.Exists(path)) return [];
-        var entries = new List<JournalEntry>();
+        var entries = new List<T>();
         foreach (var line in ReadShared(path).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
-                if (JsonSerializer.Deserialize<JournalEntry>(line, Json.Line) is { } entry) entries.Add(entry);
+                if (JsonSerializer.Deserialize<T>(line, Json.Line) is { } entry) entries.Add(entry);
             }
             catch (JsonException)
             {

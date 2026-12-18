@@ -22,10 +22,19 @@ public enum PublishChoice { Publish, KeepLocal }
 public sealed record ToolCall(string Tool, string Subject, string Detail);
 
 /// <param name="Agent">"implementation", "review" and so on.</param>
-public sealed record PermissionQuestion(StageId Stage, string Agent, string Tool, string Subject, string Detail);
+/// <param name="ChangesTheWorktree">
+/// A change of a file in the worktree of the run, which the user may allow for the rest of the run
+/// at once: the agent works on a branch of its own. A command, or a file elsewhere, is asked each time.
+/// </param>
+public sealed record PermissionQuestion(StageId Stage, string Agent, string Tool, string Subject, string Detail, bool ChangesTheWorktree = false)
+{
+    /// <summary>The tools of Claude Code that change a file.</summary>
+    public static bool ChangesAFile(string tool) => tool is "Edit" or "Write" or "MultiEdit" or "NotebookEdit";
+}
 
 /// <param name="Reason">With a refusal: what the user says about it. The agent is told.</param>
-public sealed record PermissionAnswer(bool Allowed, string Reason = "");
+/// <param name="ForTheRun">With leave for a change of the worktree: every further one of the run is allowed unasked.</param>
+public sealed record PermissionAnswer(bool Allowed, string Reason = "", bool ForTheRun = false);
 
 /// <summary>
 /// The points where a run needs its user. The TUI answers them at the terminal; another surface,

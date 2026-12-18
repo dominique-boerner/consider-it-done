@@ -23,6 +23,12 @@ public sealed class AnalysisResult
 
     /// <summary>Why the task should not be worked in this run at all, such as a checkout that lacks what the task builds on. Empty as a rule.</summary>
     public string Blocker { get; set; } = "";
+
+    /// <summary>
+    /// The answer, where the task asks for one rather than for a change: to explain, analyse or
+    /// find something out. It is then the result of the run, and nothing is built. Empty as a rule.
+    /// </summary>
+    public string Answer { get; set; } = "";
 }
 
 public sealed class ImplementationResult
@@ -37,6 +43,9 @@ public sealed class ImplementationResult
     /// <summary>How a person can try the change by hand: where to go, what to do, what to see. The implementer built it and knows; the reporter never saw it run.</summary>
     public List<string> HowToTest { get; set; } = [];
     public List<string> OpenIssues { get; set; } = [];
+
+    /// <summary>What the implementer stopped to ask the user, where the code contradicts the requirements and nothing settles it. Null as a rule.</summary>
+    public AnalysisQuestion? Question { get; set; }
 }
 
 public sealed class FindingResponse
@@ -105,6 +114,7 @@ public static class Schemas
             "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
             "required":["question","why"]}},
           "blocker":{"type":"string"},
+          "answer":{"type":"string"},
           "plan":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
@@ -121,7 +131,10 @@ public static class Schemas
           "deviations":{{{Strings}}} ,
           "verification":{"type":"string"},
           "how_to_test":{{{Strings}}} ,
-          "open_issues":{{{Strings}}} },
+          "open_issues":{{{Strings}}} ,
+          "question":{"type":"object","properties":{
+            "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
+            "required":["question","why"]}},
          "required":["summary","commit_message","assumptions","decisions","deviations","verification","how_to_test"]}
         """;
 

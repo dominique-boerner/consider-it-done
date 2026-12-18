@@ -38,14 +38,50 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
             return (loaded, await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from));
         });
 
-        var cancel = new CancellationTokenSource();
-        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state);
-        pipeline.Changed += _ => post(() => Changed?.Invoke());
-        var hosted = new Hosted(state, cancel);
-        _runs[state.Id] = hosted;
-        hosted.Work = Task.Run(() => pipeline.RunAsync(cancel.Token));
+        var (pipeline, hosted) = Host(config, state);
+        hosted.Work = Task.Run(() => pipeline.RunAsync(hosted.Cancel.Token));
         Changed?.Invoke();
         return state;
+    }
+
+    /// <summary>
+    /// Tells a run this Meerkat works what the user wrote: the agent at work reads it at its next
+    /// step, or a question it waits on gives way to it.
+    /// </summary>
+    public bool Say(string id, string text)
+    {
+        if (!_runs.TryGetValue(id, out var run) || run.Work.IsCompleted) return false;
+        run.Pipeline!.Say(text);
+        return true;
+    }
+
+    /// <summary>
+    /// Takes a run that is done up again with what the user wrote: the implementer does it, and the
+    /// review, the report and the pull request follow where it changed something.
+    /// </summary>
+    public async Task<RunState> ContinueAsync(RunState done, string text)
+    {
+        var (config, state) = await Task.Run(() =>
+        {
+            var loaded = CidConfig.Load(store, done.RepoPath);
+            return (loaded, store.Load(done.Id) ?? done);
+        });
+        if (state.Status != RunStatus.Done) throw new InvalidOperationException("Only a run that is done can be taken up again.");
+
+        var (pipeline, hosted) = Host(config, state);
+        pipeline.Say(text);
+        hosted.Work = Task.Run(() => pipeline.ContinueAsync(hosted.Cancel.Token));
+        Changed?.Invoke();
+        return state;
+    }
+
+    private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
+    {
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state);
+        pipeline.Changed += _ => post(() => Changed?.Invoke());
+        var hosted = new Hosted(state, new CancellationTokenSource()) { Pipeline = pipeline };
+        _runs[state.Id] = hosted;
+        return (pipeline, hosted);
     }
 
     public void Abort(string id)
@@ -60,6 +96,10 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         await Task.WhenAny(Task.WhenAll(_runs.Values.Select(run => run.Work)), Task.Delay(TimeSpan.FromSeconds(3)));
     }
 
+    /// <summary>Who asks a question of the run: the implementer once the analysis is behind it.</summary>
+    private string Asker(string id) =>
+        _runs.TryGetValue(id, out var run) && run.State.Current.Id != StageId.Analysis ? "implementer" : "analyst";
+
     private void SetPrompt(string id, object? prompt)
     {
         if (!_runs.TryGetValue(id, out var run)) return;
@@ -73,13 +113,14 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         public CancellationTokenSource Cancel { get; } = cancel;
         public Task Work { get; set; } = Task.CompletedTask;
         public object? Prompt { get; set; }
+        public Pipeline? Pipeline { get; init; }
     }
 
     /// <summary>Answers for one run by showing a prompt and waiting until the user has dealt with it.</summary>
     private sealed class Interaction(RunHost host, string id, Action<Action> post) : IRunInteraction
     {
         public Task<IReadOnlyList<string>> AnswerQuestionsAsync(IReadOnlyList<AnalysisQuestion> questions, CancellationToken ct) =>
-            Ask<IReadOnlyList<string>>(answer => new QuestionsPrompt(questions, answer), ct);
+            Ask<IReadOnlyList<string>>(answer => new QuestionsPrompt(questions, answer, host.Asker(id)), ct);
 
         public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct) =>
             Ask<PlanDecision>(answer => new PlanPrompt(analysis, answer), ct);

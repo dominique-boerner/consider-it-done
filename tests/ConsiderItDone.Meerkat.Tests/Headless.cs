@@ -35,7 +35,7 @@ internal static class Headless
                 Logger.Sink = previous;
             }
 
-            Assert.Empty(log.Messages);
+            Assert.True(log.Messages.Count == 0, string.Join("\n", log.Messages));
             return true;
         },
         CancellationToken.None);
@@ -85,7 +85,11 @@ internal static class Headless
     /// <summary>Every text the user can read in the window right now.</summary>
     public static string Texts(this Visual root) => string.Join(
         "\n",
-        root.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible && !string.IsNullOrEmpty(text.Text)).Select(text => text.Text));
+        root.GetVisualDescendants()
+            .OfType<TextBlock>()
+            .Where(text => text.IsEffectivelyVisible)
+            .Select(text => text is Views.ProseText prose ? prose.Plain : text.Text)
+            .Where(text => !string.IsNullOrEmpty(text)));
 
     public static Button ButtonWith(this Visual root, string content) =>
         root.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && button.Content as string == content);

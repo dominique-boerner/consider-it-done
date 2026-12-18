@@ -54,6 +54,7 @@ public sealed class CidWidget : IOverlayWidget
         _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action));
         _page = new PageViewModel(store, _host, commands.OpenUrl);
         _page.RunsChanged += UpdateStatus;
+        _page.RepositoryChosen += RememberRepository;
         _page.IsWatched = () => _overlayState.IsPanelOpen && _view is { IsEffectivelyVisible: true };
     }
 
@@ -201,12 +202,22 @@ public sealed class CidWidget : IOverlayWidget
         ApplySettings(settings);
     }
 
+    // Only the choice is written: what is in the settings otherwise stays as it is, and the page has it already.
+    private void RememberRepository(string path)
+    {
+        var settings = _settingsStore.Load<CidSettings>(WidgetId);
+        if (settings.LastRepository == path) return;
+        settings.LastRepository = path;
+        _settings = settings;
+        _settingsStore.Save(WidgetId, settings);
+    }
+
     private void OnSettingsReloaded(object? sender, EventArgs e) => ApplySettings(_settingsStore.Load<CidSettings>(WidgetId));
 
     private void ApplySettings(CidSettings settings)
     {
         _settings = settings;
-        _page.SetRepositories(settings.Repositories);
+        _page.SetRepositories(settings.Repositories, settings.LastRepository);
 
         // One entry per repository in the menu of a note: the note is the task.
         foreach (var entry in _noteMenu) entry.Dispose();

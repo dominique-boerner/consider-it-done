@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
 
 namespace ConsiderItDone.Tests;
@@ -226,8 +227,52 @@ public sealed class PipelineTests : IDisposable
 
         await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
 
+        // Its summary says why it stopped; what it left open is about something else.
         Assert.Equal(RunStatus.Failed, state.Status);
-        Assert.Contains("The code this builds on is not here.", state.Error);
+        Assert.Equal("The implementer changed nothing. It says: Nothing done: the code this builds on is not here.", state.Error);
+    }
+
+    [Fact]
+    public async Task A_task_that_asks_for_an_answer_ends_with_it_and_what_is_asked_after_it_is_built()
+    {
+        // Were the plan put to the user, this one would abort the run.
+        var agent = new FakeAgent { PassesAtOnce = true, Answer = "`Prompts.Fill` replaces one key after the other." };
+        var ui = new ScriptedUser { Plan = new PlanDecision(PlanChoice.Abort) };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Analyse the code", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+
+        // The answer is the result: nothing is built, checked or published.
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.True(_store.Load(state.Id)!.IsAnswer);
+        Assert.Equal(["analysis"], agent.Calls.Select(call => call.Name));
+        Assert.All(state.Stages.Where(stage => stage.Id != StageId.Analysis), stage => Assert.Equal(StageStatus.Skipped, stage.Status));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "analysis" } && entry.Text == agent.Answer);
+        Assert.Contains("### Answer, as the analyst gave it", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+
+        // What the user wants done with it goes to an implementer that is told nothing was built yet.
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
+        again.Say("Fill each placeholder in one pass.");
+        await again.ContinueAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.False(loaded.IsAnswer);
+        var request = agent.Calls.First(call => call.Name == "fix");
+        Assert.False(request.Resume);
+        Assert.Contains("nothing was built yet", request.Prompt);
+        Assert.Contains(agent.Answer!, request.Prompt);
+        Assert.Contains("review", agent.Calls.Select(call => call.Name));
+        Assert.Contains("report", agent.Calls.Select(call => call.Name));
+    }
+
+    [Fact]
+    public void A_step_of_the_plan_is_numbered_once()
+    {
+        Assert.Equal("1. Read the code", Texts.Step(0, " Read the code "));
+        Assert.Equal("0. Nothing is changed", Texts.Step(0, "0. Nothing is changed"));
+        Assert.Equal("3) Write it", Texts.Step(4, "3) Write it"));
+        Assert.Equal("A file.\n\n0. Nothing\n1. Read", Texts.Plan(new AnalysisResult { Understanding = "A file.", Plan = ["0. Nothing", "1. Read"] }));
     }
 
     [Fact]
@@ -329,13 +374,14 @@ public sealed class PipelineTests : IDisposable
 
         await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
 
-        // Every agent has someone to ask. Nothing is allowed ahead and no mode is set: that is for
-        // the settings of Claude Code. What publishing needs stays refused.
+        // Every agent has someone to ask. No mode is set, and nothing is allowed ahead but to search
+        // for files and in them, wherever: the rest is for the settings of Claude Code. What
+        // publishing needs stays refused.
         Assert.All(agent.Calls, call =>
         {
             Assert.NotNull(call.Permission);
             Assert.Null(call.PermissionMode);
-            Assert.Empty(call.AllowedTools);
+            Assert.Equal(["Glob", "Grep"], call.AllowedTools);
         });
         var implementer = agent.Calls.First(call => call.Name == "implementation");
         Assert.NotEmpty(implementer.DeniedTools);
@@ -357,6 +403,101 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Changes_of_the_worktree_allowed_for_the_run_are_not_asked_again_and_commands_still_are()
+    {
+        var config = new CidConfig();
+        var outside = Path.Combine(_root, "elsewhere.txt");
+        var agent = new FakeAgent
+        {
+            AsksFor =
+            [
+                new ToolCall("Write", "greeting.txt", "hello"),
+                new ToolCall("Edit", "src/Greeting.cs", "- a\n+ b"),
+                new ToolCall("Write", outside, "not here"),
+                new ToolCall("Bash", "Run the tests", "dotnet test"),
+            ],
+        };
+        var user = new ScriptedUser { Permit = question => new PermissionAnswer(true, ForTheRun: question.Tool == "Write") };
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
+
+        // The first change of the worktree could be allowed for the run, and was. The next one went
+        // through unasked; a file elsewhere and a command were asked for all the same.
+        Assert.Equal(
+            [("Write", "greeting.txt", true), ("Write", outside, false), ("Bash", "Run the tests", false)],
+            user.Permissions.Select(asked => (asked.Tool, asked.Subject, asked.ChangesTheWorktree)));
+        Assert.All(agent.Answers, answer => Assert.True(answer.Allowed));
+        Assert.True(state.EditsAllowed);
+        Assert.True(_store.Load(state.Id)!.EditsAllowed);
+        Assert.Single(
+            _store.ReadJournal(state.Id),
+            entry => entry.Text == "Allowed the implementation agent to change the files of the worktree without asking, for the rest of the run.");
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Decided && entry.Text.EndsWith("and to change files from now on without asking.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task With_approve_all_cid_allows_what_the_agents_ask_for_and_says_so_once()
+    {
+        // The user's configuration says so; the setting is read with each question.
+        CidConfig.SetApproveAll(_store, true);
+        var config = new CidConfig();
+        var agent = new FakeAgent
+        {
+            Asks = true,
+            AsksFor = [new ToolCall("Read", @"C:\Users\someone\.nuget\packages\avalonia\README.md", "")],
+        };
+        var user = new ScriptedUser { Permit = _ => new PermissionAnswer(false, "Should not be asked.") };
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
+
+        // Nobody was asked, everything was allowed, and the run went through.
+        Assert.Empty(user.Permissions);
+        Assert.Equal([new PermissionAnswer(true), new PermissionAnswer(true)], agent.Answers);
+        Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
+
+        // The conversation says so once, where it began; refusing what publishing needs is not for it to lift.
+        var said = Assert.Single(_store.ReadChat(state.Id), entry => entry.Text.StartsWith("Approve all is on", StringComparison.Ordinal));
+        Assert.Equal((StageId.Implementation, ChatKind.Note), (said.Stage, said.Kind));
+        Assert.NotEmpty(agent.Calls.First(call => call.Name == "implementation").DeniedTools);
+
+        // Turned off, the next question is the user's again, in the same configuration file.
+        CidConfig.SetApproveAll(_store, false);
+        Assert.False(CidConfig.ApprovesAll(_store));
+        Assert.Contains("\"approve_all\": false", File.ReadAllText(_store.ConfigPath));
+    }
+
+    [Fact]
+    public async Task A_repository_cannot_approve_all_for_itself()
+    {
+        // The .cid.json of a repository says so, the user's configuration does not.
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), """{ "approve_all": true, "language": "English" }""");
+        var config = CidConfig.Load(_store, _repo);
+        Assert.Equal("English", config.Language);
+        Assert.False(CidConfig.ApprovesAll(_store));
+
+        var agent = new FakeAgent { Asks = true };
+        var user = new ScriptedUser { Permit = _ => new PermissionAnswer(true) };
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
+
+        Assert.Single(user.Permissions);
+        Assert.DoesNotContain(_store.ReadChat(state.Id), entry => entry.Text.StartsWith("Approve all is on", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_configuration_that_cannot_be_read_approves_nothing()
+    {
+        Directory.CreateDirectory(_store.Home);
+        File.WriteAllText(_store.ConfigPath, "{ not json");
+        Assert.False(CidConfig.ApprovesAll(_store));
+        File.WriteAllText(_store.ConfigPath, """{ "approve_all": "yes" }""");
+        Assert.False(CidConfig.ApprovesAll(_store));
+    }
+
+    [Fact]
     public async Task What_the_configuration_lets_the_implementer_do_unasked_is_passed_on_to_it_alone()
     {
         // Only the calls that write are refused what publishing needs: by that they are told apart here.
@@ -368,7 +509,7 @@ public sealed class PipelineTests : IDisposable
         await new Pipeline(_store, config, agent, user, state).RunAsync(_ct);
 
         Assert.All(agent.Calls, call =>
-            Assert.Equal(call.DeniedTools.Length > 0 ? ["Bash(dotnet *)"] : [], call.AllowedTools));
+            Assert.Equal(call.DeniedTools.Length > 0 ? ["Glob", "Grep", "Bash(dotnet *)"] : ["Glob", "Grep"], call.AllowedTools));
         Assert.Empty(user.Permissions);
     }
 
@@ -933,6 +1074,222 @@ public sealed class PipelineTests : IDisposable
     public void A_task_becomes_a_short_branch_name(string task, string expected) =>
         Assert.Equal(expected, Pipeline.Slug(task));
 
+    [Fact]
+    public async Task The_run_is_also_told_as_a_conversation()
+    {
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), state).RunAsync(_ct);
+
+        var chat = _store.ReadChat(state.Id).ToList();
+        var said = chat.Select(entry => (entry.Kind, entry.Agent, entry.Text)).ToList();
+
+        // What each agent says while it works, by the name of its call.
+        Assert.Contains((ChatKind.Said, "analysis", "Looking at analysis."), said);
+        Assert.Contains((ChatKind.Said, "review", "Looking at review."), said);
+
+        // The question with its choices, and the answer after it, in that order.
+        var question = chat.Single(entry => entry.Kind == ChatKind.Question);
+        Assert.Equal(("analysis", "Which greeting?\n\nIt is the content."), (question.Agent, question.Text));
+        Assert.Equal(["hello", "hi"], question.Options!);
+        Assert.Equal((ChatKind.You, "hello"), (chat[chat.IndexOf(question) + 1].Kind, chat[chat.IndexOf(question) + 1].Text));
+
+        // The plan as the analyst would say it, and what the user said to it.
+        var plan = chat.First(entry => entry is { Kind: ChatKind.Result, Agent: "analysis" });
+        Assert.Equal("A file greeting.txt that says hello.\n\n1. Write greeting.txt with the word hello", plan.Text);
+        Assert.Equal("Approved the plan.", chat[chat.IndexOf(plan) + 1].Text);
+
+        // What the agents hand back, in words, and the user's last word.
+        Assert.Contains((ChatKind.Result, "implementation", FakeAgent.Reasoning), said);
+        Assert.Contains((ChatKind.Result, "review", "Read it.\n\n1 blocking finding."), said);
+        Assert.Contains((ChatKind.Result, "fix", "I fixed 1 finding."), said);
+        Assert.Contains((ChatKind.Result, "report", "The pull request is written: Add greeting"), said);
+        Assert.Equal((ChatKind.Decided, "Keep it local."), (chat[^1].Kind, chat[^1].Text));
+        Assert.Equal(chat.OrderBy(entry => entry.Time).Select(entry => entry.Text), chat.Select(entry => entry.Text));
+    }
+
+    [Fact]
+    public async Task What_the_user_writes_goes_to_the_implementer_at_work()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        var told = false;
+        agent.During = request =>
+        {
+            if (request.Name != "implementation" || told) return;
+            told = true;
+            pipeline.Say("  Use a capital H.  ");
+        };
+
+        await pipeline.RunAsync(_ct);
+
+        // It reads the letter while it works, and nothing else follows from it.
+        Assert.Equal(["Use a capital H."], agent.Read);
+        Assert.DoesNotContain(agent.Calls, call => call.Prompt.Contains("## What the user asks"));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Select(c => c.Name));
+
+        // Only the analyst and the implementer take letters: the others cannot act on one.
+        Assert.All(agent.Calls, call => Assert.Equal(call.Name is "analysis" or "implementation" or "fix", call.Inbox is not null));
+
+        // The letter stands in the conversation and in the journal, where it was written.
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.You, Text: "Use a capital H.", Stage: StageId.Implementation });
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Human, Text: "Wrote to the run: Use a capital H." });
+    }
+
+    [Fact]
+    public async Task What_the_user_writes_during_the_review_is_done_and_reviewed()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            if (request.Name == "review" && agent.Calls.Count(call => call.Name == "review") == 1) pipeline.Say("Trim the empty lines.");
+        };
+
+        await pipeline.RunAsync(_ct);
+
+        // The reviewer cannot act on it: the implementer does it, in its own session, and the review follows again.
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Select(c => c.Name));
+        var implementation = agent.Calls.Single(c => c.Name == "implementation");
+        var request = agent.Calls.First(c => c.Name == "fix");
+        Assert.Contains("- U1: Trim the empty lines.", request.Prompt);
+        Assert.True(request.Resume);
+        Assert.Equal(implementation.SessionId, request.SessionId);
+        Assert.Contains("Asked for by the user:", agent.Calls.Where(c => c.Name == "review").Last().Prompt);
+
+        // The implementer's answer is its reply in the conversation, and in the journal.
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "fix", Text: "Trimmed the empty lines." });
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Fixed, Ref: "U1" });
+        Assert.Contains("asked for", File.ReadAllText(Path.Combine(state.WorktreePath, "greeting.txt")));
+    }
+
+    [Fact]
+    public async Task What_the_user_writes_instead_of_deciding_on_the_pull_request_comes_first()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        ui.AtPublish = () => pipeline.Say("Add a line at the end.");
+
+        await pipeline.RunAsync(_ct);
+
+        // The question is taken back; what was asked is done, reviewed and written up, and then the question comes again.
+        Assert.Equal(2, ui.Publishes);
+        Assert.Equal(
+            ["analysis", "analysis", "implementation", "review", "fix", "report", "fix", "review", "fix", "report"],
+            agent.Calls.Select(c => c.Name));
+        Assert.Contains("- U1: Add a line at the end.", agent.Calls[6].Prompt);
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal(StageStatus.Skipped, state.Stage(StageId.Publish).Status);
+    }
+
+    [Fact]
+    public async Task What_the_user_asks_after_the_end_is_done_reviewed_and_written_up()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+        var before = agent.Calls.Count;
+        var session = state.ImplementerSession;
+        Assert.NotNull(session);
+
+        // Taken up again from what is on disk, as after a restart.
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
+        again.Say("Trim the empty lines.");
+        await again.ContinueAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.Equal(["fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        var request = agent.Calls[before];
+        Assert.Equal((session, true), (request.SessionId, request.Resume));
+        Assert.Contains("- U1: Trim the empty lines.", request.Prompt);
+        Assert.Equal(2, ui.Publishes);
+
+        // The ids of what the user asks go on where they left off, and the report knows what was built.
+        var third = new Pipeline(_store, new CidConfig(), agent, ui, _store.Load(state.Id)!);
+        third.Say("And a final newline.");
+        await third.ContinueAsync(_ct);
+        Assert.Contains("- U2: And a final newline.", agent.Calls.Last(c => c.Prompt.Contains("## What the user asks")).Prompt);
+        Assert.Contains(FakeAgent.Reasoning, agent.Calls.Last(c => c.Name == "report").Prompt);
+    }
+
+    [Fact]
+    public async Task A_question_after_the_end_is_answered_and_nothing_else_happens()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, DoesWhatIsAsked = false };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // As after a pull request: the worktree is gone and the stages are done.
+        await Worktrees.RemoveAsync(state, _ct);
+        state.PrUrl = "https://example.invalid/pull/1";
+        _store.Save(state);
+        var before = agent.Calls.Count;
+        var reviewRounds = state.Stage(StageId.Review).Round;
+
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        again.Say("Are empty lines trimmed?");
+        await again.ContinueAsync(_ct);
+
+        // The implementer answers in its worktree, which is there again for that and gone after it.
+        Assert.Null(state.Error);
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal(["fix"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(reviewRounds, state.Stage(StageId.Review).Round);
+        Assert.False(Directory.Exists(state.WorktreePath));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "fix", Text: "It trims them already, in Tail()." });
+    }
+
+    [Fact]
+    public async Task The_implementer_stops_to_ask_where_the_code_contradicts_the_task()
+    {
+        var agent = new FakeAgent { StopsToAsk = true };
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+
+        // Asked like the analyst's questions, and answered in the same session, where it goes on.
+        Assert.Equal(["Which greeting?", "Bytes or lines?"], ui.Asked);
+        var implementations = agent.Calls.Where(c => c.Name == "implementation").ToList();
+        Assert.Equal(2, implementations.Count);
+        Assert.Equal((implementations[0].SessionId, true), (implementations[1].SessionId, implementations[1].Resume));
+        Assert.Contains("Q: Bytes or lines?\nA: hello", implementations[1].Prompt);
+
+        // It stands in the journal and in the conversation as the implementer's question.
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Stage: StageId.Implementation, Kind: JournalKind.Question, Text: "Bytes or lines?" });
+        var question = _store.ReadChat(state.Id).Single(entry => entry is { Kind: ChatKind.Question, Agent: "implementation" });
+        Assert.Equal(["Lines", "Bytes"], question.Options!);
+        Assert.Equal(RunStatus.Done, state.Status);
+    }
+
+    [Fact]
+    public async Task A_letter_waits_in_the_mailbox_until_it_is_taken()
+    {
+        var mailbox = new Mailbox();
+        var arrival = mailbox.Arrival;
+        Assert.False(arrival.IsCompleted);
+
+        mailbox.Post("one");
+        mailbox.Post("two");
+        Assert.True(arrival.IsCompleted);
+        Assert.Equal(["one", "two"], mailbox.TakeAll());
+        Assert.False(mailbox.HasMail);
+        Assert.False(mailbox.Arrival.IsCompleted);
+
+        // What could not be handed over goes back in front of what came since.
+        mailbox.Post("three");
+        mailbox.PutBack(["two"]);
+        Assert.Equal(["two", "three"], mailbox.TakeAll());
+        await Task.CompletedTask;
+    }
+
     private sealed class ScriptedUser : IRunInteraction
     {
         public List<string> Asked { get; } = [];
@@ -954,8 +1311,20 @@ public sealed class PipelineTests : IDisposable
             return Task.FromResult(Escalation);
         }
 
-        public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct) =>
-            Task.FromResult(PublishChoice.KeepLocal);
+        /// <summary>Done instead of deciding, once, when the pull request is asked about: the question waits until it is taken back.</summary>
+        public Action? AtPublish { get; set; }
+        public int Publishes { get; private set; }
+
+        public Task<PublishChoice> ConfirmPublishAsync(PrDraft draft, CancellationToken ct)
+        {
+            Publishes++;
+            if (AtPublish is not { } act) return Task.FromResult(PublishChoice.KeepLocal);
+            AtPublish = null;
+            var waiting = new TaskCompletionSource<PublishChoice>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ct.Register(() => waiting.TrySetCanceled(ct));
+            act();
+            return waiting.Task;
+        }
 
         public List<PermissionQuestion> Permissions { get; } = [];
         public Func<PermissionQuestion, PermissionAnswer> Permit { get; init; } = _ => new PermissionAnswer(true);
@@ -975,6 +1344,18 @@ public sealed class PipelineTests : IDisposable
 
         public List<AgentRequest> Calls { get; } = [];
         public List<PermissionAnswer> Answers { get; } = [];
+
+        /// <summary>Called as each call begins: where a test has the user write while an agent works.</summary>
+        public Action<AgentRequest>? During { get; set; }
+
+        /// <summary>What the agents took from their mailbox, as a real one reads what comes in while it works.</summary>
+        public List<string> Read { get; } = [];
+
+        /// <summary>The implementer stops once to ask how to go on.</summary>
+        public bool StopsToAsk { get; init; }
+
+        /// <summary>Whether the implementer changes something for what the user asks, or only answers.</summary>
+        public bool DoesWhatIsAsked { get; init; } = true;
         public bool AlwaysBlocking { get; init; }
         public string? FailOn { get; init; }
         public bool ImplementsNothing { get; init; }
@@ -984,6 +1365,12 @@ public sealed class PipelineTests : IDisposable
 
         /// <summary>Whether the implementer meets something the settings of Claude Code leave to the user.</summary>
         public bool Asks { get; init; }
+
+        /// <summary>The analyst answers the task instead of planning a change.</summary>
+        public string? Answer { get; init; }
+
+        /// <summary>What the implementer asks leave for besides, one after the other.</summary>
+        public List<ToolCall> AsksFor { get; init; } = [];
 
         /// <summary>The implementer also writes a file of code, with a test project beside it.</summary>
         public bool WritesCode { get; init; }
@@ -1006,16 +1393,24 @@ public sealed class PipelineTests : IDisposable
         {
             Calls.Add(request);
             onActivity($"working on {request.Name}");
+            request.Said?.Invoke($"Looking at {request.Name}.");
+            During?.Invoke(request);
+            if (request.Inbox is { } inbox) Read.AddRange(inbox.TakeAll());
 
             // Where it has someone to ask, the implementer asks before it runs the tests.
             if (Asks && request is { Name: "implementation", Permission: { } ask })
                 Answers.Add(ask(new ToolCall("Bash", "Run the tests", "dotnet test"), ct).GetAwaiter().GetResult());
+            if (request is { Name: "implementation", Permission: { } leave })
+                foreach (var call in AsksFor) Answers.Add(leave(call, ct).GetAwaiter().GetResult());
             if (request.Name == FailOn) return Task.FromResult(new AgentResult(false, null, "", 0, "boom"));
 
             var greeting = Path.Combine(request.WorkingDirectory, "greeting.txt");
             object result;
             switch (request.Name)
             {
+                case "analysis" when Answer is not null:
+                    result = new AnalysisResult { Understanding = "An analysis is wanted.", Answer = Answer };
+                    break;
                 case "analysis" when !request.Resume:
                     result = new AnalysisResult
                     {
@@ -1033,8 +1428,15 @@ public sealed class PipelineTests : IDisposable
                         Files = ["README.md: says where such files go"],
                     };
                     break;
+                case "implementation" when StopsToAsk && !request.Resume:
+                    result = new ImplementationResult
+                    {
+                        Summary = "Stopped before writing.",
+                        Question = new AnalysisQuestion { Question = "Bytes or lines?", Why = "The code cuts by bytes; the task says lines.", Options = ["Lines", "Bytes"] },
+                    };
+                    break;
                 case "implementation" when ImplementsNothing:
-                    result = new ImplementationResult { Summary = "Nothing done.", OpenIssues = ["The code this builds on is not here."] };
+                    result = new ImplementationResult { Summary = "Nothing done: the code this builds on is not here.\n\nRead the places again.", OpenIssues = ["Finding 4 needs more care."] };
                     break;
                 case "mutation":
                     result = new MutationProposal { Mutants = Mutants };
@@ -1066,6 +1468,22 @@ public sealed class PipelineTests : IDisposable
                         Findings = (_reviews == 1 && !PassesAtOnce) || AlwaysBlocking
                             ? [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Typo", Detail = "It says helo." }]
                             : [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }],
+                    };
+                    break;
+                case "fix" when request.Prompt.Contains("## What the user asks"):
+                    if (DoesWhatIsAsked) File.AppendAllText(greeting, "asked for\n");
+                    result = new FixResult
+                    {
+                        CommitMessage = DoesWhatIsAsked ? "Do what was asked" : "",
+                        Responses = Regex.Matches(request.Prompt, @"^- (U\d+):", RegexOptions.Multiline)
+                            .Select(match => new FindingResponse
+                            {
+                                FindingId = match.Groups[1].Value,
+                                Action = "fixed",
+                                Note = DoesWhatIsAsked ? "Trimmed the empty lines." : "It trims them already, in Tail().",
+                            })
+                            .ToList(),
+                        Verification = DoesWhatIsAsked ? "Read the file." : "",
                     };
                     break;
                 case "fix" when request.Prompt.Contains("R2-1"):

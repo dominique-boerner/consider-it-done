@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ConsiderItDone.Core;
 
@@ -16,7 +17,7 @@ public sealed class Prompts(RunStore store, string repoRoot)
     }
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
-    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "report"];
+    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "requests", "report"];
 
     /// <summary>Where the user's own text for an instruction lies, if there is one; it holds for every repository.</summary>
     public static string HomePath(RunStore store, string name) => Path.Combine(store.Home, "prompts", name + ".md");
@@ -47,7 +48,7 @@ public sealed class Prompts(RunStore store, string repoRoot)
 }
 
 /// <summary>The texts the pipeline builds itself from what the agents returned.</summary>
-public static class Texts
+public static partial class Texts
 {
     /// <summary>The requirements as agreed with the user: what the implementer and the reviewer both work from.</summary>
     public static string Requirements(
@@ -71,9 +72,15 @@ public static class Texts
         if (analysis.Blocker.Trim().Length > 0)
             text.AppendLine("### Reason not to go on, as the analyst saw it").AppendLine().AppendLine(analysis.Blocker.Trim()).AppendLine();
 
-        text.AppendLine("### Plan").AppendLine();
-        for (var i = 0; i < analysis.Plan.Count; i++) text.AppendLine($"{i + 1}. {analysis.Plan[i]}");
-        text.AppendLine();
+        if (analysis.Answer.Trim().Length > 0)
+            text.AppendLine("### Answer, as the analyst gave it").AppendLine().AppendLine(analysis.Answer.Trim()).AppendLine();
+
+        if (analysis.Plan.Count > 0)
+        {
+            text.AppendLine("### Plan").AppendLine();
+            for (var i = 0; i < analysis.Plan.Count; i++) text.AppendLine(Step(i, analysis.Plan[i]));
+            text.AppendLine();
+        }
 
         Section(text, "Where to look (read by the analyst)", analysis.Files);
         Section(text, "Assumptions", analysis.Assumptions);
@@ -95,6 +102,43 @@ public static class Texts
             + "gets built; otherwise return no questions.");
         return text.ToString();
     }
+
+    /// <summary>What the analyst would do, as it says it to the user: what it understood and the steps.</summary>
+    public static string Plan(AnalysisResult analysis)
+    {
+        var text = new StringBuilder(analysis.Understanding.Trim());
+        if (analysis.Plan.Count > 0) text.Append("\n\n");
+        for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
+        return text.ToString().Trim();
+    }
+
+    /// <summary>
+    /// A step of the plan with its number. One that brings its own keeps it: an analyst that
+    /// numbers its steps refers to them by those numbers, and a second one would stand beside it.
+    /// </summary>
+    public static string Step(int index, string step)
+    {
+        var text = step.Trim();
+        return OwnNumber().IsMatch(text) ? text : $"{index + 1}. {text}";
+    }
+
+    [GeneratedRegex(@"^\d+[.)]\s")]
+    private static partial Regex OwnNumber();
+
+    /// <summary>A letter of the user to the agent at work, as the agent reads it.</summary>
+    public static string Interjection(string text) =>
+        "The user writes to you while you work:\n\n" + text.Trim()
+        + "\n\nTake it into account from here on. Where it changes what you return, return what fits it; "
+        + "where you do not follow it, say why in what you return.";
+
+    /// <summary>What the user answered to the question the implementer stopped for.</summary>
+    public static string Answer(AnalysisQuestion question, string answer) =>
+        $"The user answered your question.\n\nQ: {question.Question}\nA: {answer}\n\n"
+        + "Go on from where you stopped, and return the result when you are done. Ask again only if the answer opened a question of the same weight.";
+
+    /// <summary>What the user asked for after the implementation, as the implementer reads it.</summary>
+    public static string Requests(IEnumerable<Finding> requests) =>
+        string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));
 
     public static string PlanFeedback(string feedback) =>
         "The user read your analysis and wants it changed:\n\n" + feedback.Trim()

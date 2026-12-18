@@ -79,15 +79,24 @@ public sealed class QuestionItem : Observable
 
 public sealed class QuestionsPrompt
 {
-    public QuestionsPrompt(IReadOnlyList<AnalysisQuestion> questions, Action<IReadOnlyList<string>> answer)
+    /// <param name="asker">Who asks: the analyst before anything is built, the implementer where the code and the task disagree.</param>
+    public QuestionsPrompt(IReadOnlyList<AnalysisQuestion> questions, Action<IReadOnlyList<string>> answer, string asker = "analyst")
     {
+        Asker = asker;
         Items = questions.Select(q => new QuestionItem(q, () => Submit?.Refresh())).ToList();
         Submit = new Command(
             () => answer(Items.Select(i => i.Answer.Trim()).ToList()),
             () => Items.All(i => i.Answer.Trim().Length > 0));
     }
 
-    public string Heading => Items.Count == 1 ? "The analyst has a question" : $"The analyst has {Items.Count} questions";
+    public string Asker { get; }
+    public string Heading => Items.Count == 1 ? $"The {Asker} has a question" : $"The {Asker} has {Items.Count} questions";
+
+    /// <summary>The line above the card: what kind of question it is, and that the run waits on it.</summary>
+    public string Label => Asker == "implementer" ? "DEVIATION · BLOCKED" : "QUESTION · WAITS FOR YOU";
+
+    /// <summary>One question is answered in the field below the conversation; several each get a field of their own.</summary>
+    public bool HasSeveral => Items.Count > 1;
     public IReadOnlyList<QuestionItem> Items { get; }
     public Command Submit { get; }
 }
@@ -100,7 +109,7 @@ public sealed class PlanPrompt : Observable
     {
         Blocker = analysis.Blocker.Trim();
         Understanding = analysis.Understanding.Trim();
-        Plan = analysis.Plan.Select((step, i) => $"{i + 1}. {step}").ToList();
+        Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
         Assumptions = analysis.Assumptions;
         OutOfScope = analysis.OutOfScope;
         Unclear = analysis.Questions.Select(q => q.Question).ToList();
@@ -114,6 +123,9 @@ public sealed class PlanPrompt : Observable
     public bool HasBlocker => Blocker.Length > 0;
     public string Understanding { get; }
     public IReadOnlyList<string> Plan { get; }
+
+    /// <summary>The steps as one numbered list, as the page shows it.</summary>
+    public string PlanText => string.Join('\n', Plan);
     public IReadOnlyList<string> Assumptions { get; }
     public bool HasAssumptions => Assumptions.Count > 0;
     public IReadOnlyList<string> OutOfScope { get; }
@@ -156,7 +168,8 @@ public sealed class EscalationPrompt(IReadOnlyList<Finding> open, int rounds, Ac
 
 /// <summary>
 /// An agent wants to change a file or run a command and asks first. Each one is the user's to
-/// answer: there is no answer for all that follow, since that would allow ahead what is to be asked.
+/// answer. Only changes of the worktree can be allowed for the rest of the run at once: the agent
+/// works on a branch of its own there, and a command can reach anything.
 /// </summary>
 public sealed class PermissionPrompt(PermissionQuestion question, Action<PermissionAnswer> answer) : Observable
 {
@@ -176,6 +189,11 @@ public sealed class PermissionPrompt(PermissionQuestion question, Action<Permiss
     }
 
     public Command Allow { get; } = new(() => answer(new PermissionAnswer(true)));
+
+    /// <summary>Whether this is a change of the worktree, which can be allowed for the rest of the run.</summary>
+    public bool CanAllowEdits { get; } = question.ChangesTheWorktree;
+
+    public Command AllowEdits { get; } = new(() => answer(new PermissionAnswer(true, ForTheRun: true)));
     public Command Deny => _deny ??= new Command(() => answer(new PermissionAnswer(false, Reason.Trim())));
     private Command? _deny;
 }

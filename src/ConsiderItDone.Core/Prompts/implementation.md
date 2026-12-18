@@ -18,6 +18,12 @@ checkout is elsewhere and must not be touched.
 - Where the requirements are silent, decide and go on; do not stop to ask. Record what you
   decided as an assumption or a decision. These go to the user in the pull request, so that
   a wrong guess is found by reading and not by accident.
+- One exception: where the code turns out to contradict the requirements in a way that
+  changes what the user gets, and neither the requirements nor the plan settle it, stop and
+  ask. Return `question` with the question, `why` it matters, and two or three `options`,
+  and fill the rest of the result with where you stand. The answer comes back in this
+  session and you go on from there. Ask once or twice in a run at most; everything smaller
+  you decide yourself.
 - Where you leave the plan, record it as a deviation and say why.
 - Follow the conventions of the codebase, including what a CLAUDE.md or contributing guide
   asks for. Add or adjust tests the way the codebase tests similar code.
@@ -41,3 +47,4 @@ checkout is elsewhere and must not be touched.
   hands these steps to the user for a retest. Only what this change touches. Empty if no
   user can see the change at all.
 - `open_issues`: what is not done or not certain. Empty if nothing.
+- `question`: only where you stopped to ask, as above. Leave it out otherwise.

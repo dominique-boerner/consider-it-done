@@ -18,6 +18,9 @@ public sealed class CidSettings
 
     /// <summary>Whether the stages of the run at work are kept in view below the status bar.</summary>
     public bool KeepRunInView { get; set; } = true;
+
+    /// <summary>The repository the last run was started in from the page, chosen again when Meerkat starts.</summary>
+    public string? LastRepository { get; set; }
 }
 
 /// <summary>
@@ -28,10 +31,30 @@ public sealed class CidSettingsPage(Func<CidSettings> read, Action<CidSettings> 
 {
     public string? Description => "Runs a coding agent from analysis to pull request while you keep working.";
 
-    public string? OptionsTitle => "Notifications";
+    public string? OptionsTitle => "Runs";
 
     public IReadOnlyList<WidgetOption> Options =>
     [
+        // Not a setting of the widget but of cid: it is in the configuration of the user, for the
+        // runs at a terminal as much as for these, and read anew with every question.
+        new WidgetToggleOption
+        {
+            Title = "Approve all",
+            Hint = "cid allows what the agents would ask you first: commands such as dotnet test, and files outside the worktree. Pushing and opening a pull request stay with you, and so do the questions, the plan and the pull request. Holds at once, also for runs at work and runs at a terminal.",
+            Default = false,
+            Get = () => CidConfig.ApprovesAll(store),
+            Set = value =>
+            {
+                // A configuration that cannot be read is not written over; the switch shows it off.
+                try
+                {
+                    CidConfig.SetApproveAll(store, value);
+                }
+                catch (PipelineException)
+                {
+                }
+            },
+        },
         new WidgetToggleOption
         {
             Title = "Keep the run at work in view",
