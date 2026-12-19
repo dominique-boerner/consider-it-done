@@ -1,0 +1,28 @@
+@page "/"
+@attribute [Authorize]
+
+<PageTitle>cid</PageTitle>
+
+@* The first page: who is signed in, and signing out. *@
+<main class="first">
+    <h1 class="brand">cid</h1>
+    @if (SignIn.Of(_user) is { } person)
+    {
+        <p id="who"><span class="avatar" aria-hidden="true">@person.Initials</span> @person.Described</p>
+        <form method="post" action="/signout">
+            <AntiforgeryToken />
+            <button type="submit">Sign out</button>
+        </form>
+    }
+</main>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? State { get; set; }
+
+    private System.Security.Claims.ClaimsPrincipal? _user;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (State is not null) _user = (await State).User;
+    }
+}

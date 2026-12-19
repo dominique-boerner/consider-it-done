@@ -1,0 +1,66 @@
+{
+  "realm": "cid",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "roles": {
+    "realm": [
+      { "name": "cid-admin", "description": "An admin of the CID server." }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "cid-web",
+      "name": "The CID server",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "cid-web-development",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:5080/*"],
+      "webOrigins": ["http://localhost:5080"],
+      "attributes": {
+        "post.logout.redirect.uris": "http://localhost:5080/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "roles of the realm",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alex",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "alex@cid.example.com",
+      "firstName": "Alex",
+      "lastName": "Example",
+      "credentials": [{ "type": "password", "value": "alex", "temporary": false }],
+      "realmRoles": ["cid-admin"]
+    },
+    {
+      "username": "kim",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "kim@cid.example.com",
+      "firstName": "Kim",
+      "lastName": "Example",
+      "credentials": [{ "type": "password", "value": "kim", "temporary": false }]
+    }
+  ]
+}

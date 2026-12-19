@@ -1,0 +1,88 @@
+/* The pages of the CID server, in the looks of the page of Meerkat: dark unless the system asks for light. */
+:root {
+    color-scheme: dark;
+    --surface: #0b0c0e;
+    --raised: #14161a;
+    --hover: #1b1e24;
+    --border: #23262d;
+    --text: #e8eaed;
+    --muted: #8d939c;
+    --accent: #8ecbff;
+    --on-accent: #0b0c0e;
+    --success: #4ade80;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --implementer: #a371f7;
+    --analyst: #58a6ff;
+    --mutation: #2db5a0;
+    --reviewer: #e0759a;
+    --reporter: #d98c4a;
+    --sans: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+    :root {
+        color-scheme: light;
+        --surface: #ffffff;
+        --raised: #f6f7f9;
+        --hover: #eceef2;
+        --border: #d9dce2;
+        --text: #16181d;
+        --muted: #5b626d;
+        --accent: #0b63c5;
+        --on-accent: #ffffff;
+        --success: #15803d;
+        --warning: #b45309;
+        --danger: #b91c1c;
+        --implementer: #7c3aed;
+        --analyst: #0b63c5;
+        --mutation: #0f766e;
+        --reviewer: #be185d;
+        --reporter: #c2410c;
+    }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font: 14px/1.45 var(--sans);
+}
+
+button {
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--raised);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+}
+
+button:hover { background: var(--hover); }
+
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.brand { font: 600 20px var(--mono); color: var(--accent); margin: 0; }
+
+.avatar {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--raised);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+main.first { padding: 24px; display: grid; gap: 16px; justify-items: start; }
