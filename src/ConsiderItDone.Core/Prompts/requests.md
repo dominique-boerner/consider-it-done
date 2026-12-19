@@ -17,6 +17,8 @@ after it ended; the change is not final until you are done with it.
 
 Do not commit or push; the pipeline commits.
 
+{{lesson}}
+
 ## What to return
 
 The result of a round of fixes:
@@ -26,7 +28,8 @@ The result of a round of fixes:
 - `responses`: one per request, with its `finding_id`, `action` (`fixed` when you did it or
   answered it, `rejected` when you did not), its `kind` and a `note`. The user reads the note
   as your reply: say what you changed, answer their question, or say why not, in a sentence or
-  two. Leave `tests` empty.
+  two. Leave `tests` empty, and `lesson` and `lesson_commit_message` too unless they are asked
+  for above.
 - `kind` says what the request was, measured against what this run owed:
   - `correction`: it fixes something the run did wrong, or adds what the task, the
     requirements or the plan asked for and the run left out. A question that turns up a fault,

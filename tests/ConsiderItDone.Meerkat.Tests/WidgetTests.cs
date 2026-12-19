@@ -2213,6 +2213,80 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task The_lesson_in_what_is_found_after_the_end_is_kept_as_a_rule_on_the_page_in_the_users_words_or_not_at_all() => Headless.Run(async () =>
+    {
+        const string lesson = "Decide on the state on disk, not on what a list still shows.";
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        _agent.Lesson = lesson;
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, width: 900);
+        var page = widget.Page;
+        page.TaskText = "Add a greeting";
+        page.Start.Execute(null);
+
+        var run = await Open(page, started => started.Prompt is QuestionsPrompt, "the question of the analyst");
+        ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
+
+        // Written to after its end, the implementer fixes what was found and proposes the lesson in it: a card asks whether to keep it.
+        run.Draft = "It still writes the greeting twice.";
+        run.Send.Execute(null);
+        await Headless.Until(() => run.Prompt is RulePrompt, "the rule", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        var rule = (RulePrompt)run.Prompt!;
+        Assert.Equal((lesson, lesson), (rule.Proposal, rule.Text));
+        Assert.Contains("RULE · WAITS FOR YOU", window.Texts());
+        Assert.Contains("Keep this as a rule for this repository?", window.Texts());
+        Assert.Contains("It goes into .cid/rules.md on the branch of this run", window.Texts());
+        Assert.Equal(lesson, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "RuleText").Text);
+        Assert.Equal(("Implementer", Texts.RuleQuestion), (run.Speaker, run.Preview));
+
+        // What is written meanwhile waits for the decision: the field says so, and it goes to the run, not to the card.
+        Assert.Equal("What you write now is done once you have decided on the rule …", run.Placeholder);
+        Headless.Picture(window, "rule");
+
+        // Without words there is nothing to keep. In words of the user's own, it is kept as they put it.
+        rule.Text = "  ";
+        Assert.False(rule.Keep.CanExecute(null));
+        rule.Text = "Decide on what is on disk, never on what a list still shows.";
+        Assert.True(rule.Keep.CanExecute(null));
+        rule.Keep.Execute(null);
+
+        // The fix and the rule are reviewed and written up, and the pull request is asked about again.
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request after the rule", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end after the rule");
+        var git = new Git(_repo);
+        var branch = run.State.Branch;
+        var kept = await git.RunAsync(default, "show", $"{branch}:.cid/rules.md");
+        Assert.Contains("- Decide on what is on disk, never on what a list still shows.\n", kept);
+        Assert.DoesNotContain(lesson, kept);
+        Assert.Equal("Keep as a rule for this repository: Decide on what is on disk, never on what a list still shows.", await git.LineAsync(default, "log", "-1", "--format=%s", branch));
+        Assert.Contains(run.Conversation.Items.OfType<QuestionMessage>(), question => question.Heading == "Question · a rule for this repository" && question.Why == lesson);
+        Assert.Contains(run.Conversation.Items.OfType<DecisionMessage>(), decision => decision.Text == "Keep it as a rule for this repository: Decide on what is on disk, never on what a list still shows.");
+
+        // Declined, nothing is written: the rules on the branch stay as they were, and the last commit is the fix.
+        run.Draft = "And it forgets the full stop.";
+        run.Send.Execute(null);
+        await Headless.Until(() => run.Prompt is RulePrompt, "the second rule", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        ((RulePrompt)run.Prompt!).Decline.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request after declining", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end after declining");
+        Assert.Equal(kept, await git.RunAsync(default, "show", $"{branch}:.cid/rules.md"));
+        Assert.Equal("Do what was asked", await git.LineAsync(default, "log", "-1", "--format=%s", branch));
+        Assert.Contains(run.Conversation.Items.OfType<DecisionMessage>(), decision => decision.Text == "Do not keep it as a rule.");
+        Assert.False(File.Exists(Path.Combine(_repo, ".cid", "rules.md")));
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
     public Task A_repository_is_edited_where_it_stands_and_saved_to_its_own_file_when_the_user_says_so() => Headless.Run(() =>
     {
         var other = Path.Combine(_root, "other");

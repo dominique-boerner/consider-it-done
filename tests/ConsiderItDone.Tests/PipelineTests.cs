@@ -2176,7 +2176,8 @@ public sealed class PipelineTests : IDisposable
     [Fact]
     public async Task A_question_after_the_end_is_answered_and_nothing_else_happens()
     {
-        var agent = new FakeAgent { PassesAtOnce = true, DoesWhatIsAsked = false };
+        // It gives a lesson with its answer all the same, which an answer that changed nothing has none of.
+        var agent = new FakeAgent { PassesAtOnce = true, DoesWhatIsAsked = false, Lesson = Lesson, RequestKind = "correction" };
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
         await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
 
@@ -2187,17 +2188,481 @@ public sealed class PipelineTests : IDisposable
         var before = agent.Calls.Count;
         var reviewRounds = state.Stage(StageId.Review).Round;
 
-        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        var ui = new ScriptedUser();
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, state);
         again.Say("Are empty lines trimmed?");
         await again.ContinueAsync(_ct);
 
-        // The implementer answers in its worktree, which is there again for that and gone after it.
+        // The implementer answers in its worktree, which is there again for that and gone after it. Nothing is proposed as a rule.
         Assert.Null(state.Error);
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.Equal(["fix"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Empty(ui.Proposed);
         Assert.Equal(reviewRounds, state.Stage(StageId.Review).Round);
         Assert.False(Directory.Exists(state.WorktreePath));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "fix", Text: "It trims them already, in Tail()." });
+    }
+
+    // ---- Rules from what the user finds after the end -------------------------------------------
+
+    private const string Lesson = "Decide on the state on disk, not on what a list still shows.";
+
+    [Fact]
+    public async Task A_wish_written_after_the_end_brings_no_rule_even_where_the_implementer_names_a_lesson()
+    {
+        // The implementer calls it a wish, and names a lesson all the same: a wish was owed nothing, so there is no rule in it.
+        var agent = new FakeAgent { PassesAtOnce = true, Lesson = Lesson, RequestKind = "wish" };
+        var ui = new ScriptedUser { Rule = _ => new RuleDecision(true, Lesson) };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
+        again.Say("Also say goodbye.");
+        await again.ContinueAsync(_ct);
+
+        Assert.Null(loaded.Error);
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.Empty(ui.Proposed);
+        Assert.NotEqual(0, (await new Git(_repo).TryRunAsync(_ct, "cat-file", "-e", $"{state.Branch}:.cid/rules.md")).Code);
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith("Kept as a rule", StringComparison.Ordinal));
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Kind == JournalKind.Wish);
+    }
+
+    [Fact]
+    public async Task The_lesson_in_a_fault_found_after_the_end_is_kept_as_a_rule_in_the_users_words_and_reviewed()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, Lesson = Lesson, RequestKind = "correction" };
+        var ui = new ScriptedUser { Rule = _ => new RuleDecision(true, "Decide on the state on disk,\nnot on what a list still shows.") };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+        var git = new Git(_repo);
+        var end = await git.LineAsync(_ct, "rev-parse", state.Branch);
+        var before = agent.Calls.Count;
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
+        again.Say("The empty lines are still there.");
+        await again.ContinueAsync(_ct);
+
+        // The implementer was asked for the lesson, with the rules there are, and the user was asked whether to keep it.
+        Assert.Null(loaded.Error);
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.Contains("## The lesson in it", agent.Calls[before].Prompt);
+        Assert.Contains("There are no rules yet.", agent.Calls[before].Prompt);
+        Assert.Equal([Lesson], ui.Proposed);
+
+        // Kept in the user's words, in .cid/rules.md on the branch of the run, in a commit of its own after the fix.
+        Assert.Equal(
+            Rules.Heading + "\n- Decide on the state on disk,\n  not on what a list still shows.\n",
+            await git.RunAsync(_ct, "show", $"{state.Branch}:.cid/rules.md"));
+        Assert.Equal(
+            ["Do what was asked", "Keep as a rule for this repository: Decide on the state on disk,", "Fix typo in greeting"],
+            (await git.RunAsync(_ct, "log", "--reverse", "--format=%s", $"{end}..{state.Branch}")).Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.False(File.Exists(Path.Combine(_repo, ".cid", "rules.md")));
+        Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
+
+        // The journal says why .cid/rules.md changed, and the conversation keeps the question and the answer.
+        Assert.Contains(
+            _store.ReadJournal(state.Id),
+            entry => entry is { Kind: JournalKind.Human, Stage: StageId.Implementation }
+                     && entry.Text == "Kept as a rule for this repository, in .cid/rules.md: Decide on the state on disk, not on what a list still shows.");
+        var chat = _store.ReadChat(state.Id);
+        Assert.Contains(chat, entry => entry is { Kind: ChatKind.Question, Agent: "fix" } && entry.Text == $"{Texts.RuleQuestion}\n\n{Lesson}");
+        Assert.Contains(chat, entry => entry is { Kind: ChatKind.Decided } && entry.Text.StartsWith("Keep it as a rule for this repository: Decide on the state on disk,", StringComparison.Ordinal));
+
+        // The fix and the rule are reviewed and written up: the reviewer gets the rule, and why it came.
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        var review = agent.Calls[before + 1].Prompt;
+        Assert.Contains("## Rules of this repository", review);
+        Assert.Contains("- Decide on the state on disk,\n  not on what a list still shows.", review);
+        Assert.Contains("Kept as a rule for this repository, in .cid/rules.md", review);
+        Assert.Contains("Kept as a rule for this repository", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
+        Assert.Equal(2, ui.Publishes);
+    }
+
+    [Fact]
+    public async Task A_rule_the_user_declines_is_written_nowhere()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, Lesson = Lesson, RequestKind = "correction" };
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+        var git = new Git(_repo);
+        var end = await git.LineAsync(_ct, "rev-parse", state.Branch);
+        var before = agent.Calls.Count;
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
+        again.Say("The empty lines are still there.");
+        await again.ContinueAsync(_ct);
+
+        // Asked, declined: the fix is reviewed and written up as before, and nothing more.
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.Equal([Lesson], ui.Proposed);
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(
+            ["Do what was asked", "Fix typo in greeting"],
+            (await git.RunAsync(_ct, "log", "--reverse", "--format=%s", $"{end}..{state.Branch}")).Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Null(await git.TryLineAsync(_ct, "cat-file", "-e", $"{state.Branch}:.cid/rules.md"));
+        Assert.False(Directory.Exists(Path.Combine(state.WorktreePath, ".cid")));
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.Contains("as a rule"));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Decided, Text: "Do not keep it as a rule." });
+        Assert.DoesNotContain("Kept as a rule", agent.Calls[before + 1].Prompt);
+        Assert.Equal(2, ui.Publishes);
+    }
+
+    [Fact]
+    public async Task What_the_user_writes_while_the_run_works_gets_no_lesson()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, Lesson = Lesson, RequestKind = "correction" };
+        var ui = new ScriptedUser { Rule = _ => new RuleDecision(true) };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        agent.During = request =>
+        {
+            if (request.Name == "review" && agent.Calls.Count(call => call.Name == "review") == 1) pipeline.Say("Trim the empty lines.");
+        };
+
+        await pipeline.RunAsync(_ct);
+
+        // Done and reviewed as ever. The implementer is not asked for a lesson, and one it gives anyway is not proposed.
+        Assert.Equal(RunStatus.Done, state.Status);
+        var request = agent.Calls.First(c => c.Name == "fix");
+        Assert.Contains("- U1: Trim the empty lines.", request.Prompt);
+        Assert.DoesNotContain("## The lesson in it", request.Prompt);
+        Assert.DoesNotContain("{{lesson}}", request.Prompt);
+        Assert.Empty(ui.Proposed);
+        Assert.False(File.Exists(Rules.RepositoryPath(state.WorktreePath)));
+    }
+
+    [Fact]
+    public async Task The_implementer_and_the_reviewer_get_the_rules_of_the_repository_and_of_the_user()
+    {
+        var repository = "- Check the word before it is written.";
+        Directory.CreateDirectory(Path.Combine(_repo, ".cid"));
+        File.WriteAllText(Rules.RepositoryPath(_repo), $"# Rules\n\n{repository}\n");
+        await new Git(_repo).CommitAllAsync("Keep a rule", _ct);
+        Directory.CreateDirectory(_store.Home);
+        File.WriteAllText(Rules.OwnPath(_store), "- Name no file after a person.\n");
+
+        // A copy of the review of the user's own, older than the rules: it has no place for them.
+        Directory.CreateDirectory(Path.Combine(_repo, ".cid", "prompts"));
+        File.WriteAllText(Path.Combine(_repo, ".cid", "prompts", "review.md"), "Review the change in {{diff_path}} against:\n\n{{requirements}}\n");
+
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        var implementation = agent.Calls.Single(c => c.Name == "implementation").Prompt.ReplaceLineEndings("\n");
+        var review = agent.Calls.First(c => c.Name == "review").Prompt.ReplaceLineEndings("\n");
+        // The last reviewer, who reads only what was changed for the minor findings, checks the rules too.
+        var fixes = agent.Calls.Last(c => c.Name == "review").Prompt.ReplaceLineEndings("\n");
+        Assert.Contains(FakeAgent.ReviewOfTheFixes, fixes);
+        Assert.Contains("also `rule`: that rule, word for word", fixes);
+        Assert.True(fixes.IndexOf("## Rules of this repository", StringComparison.Ordinal) < fixes.IndexOf("## The fixes", StringComparison.Ordinal));
+        foreach (var prompt in new[] { implementation, review, fixes })
+        {
+            Assert.Contains("## Rules of this repository", prompt);
+            Assert.Contains("### Kept in the repository (.cid/rules.md)", prompt);
+            Assert.Contains(repository, prompt);
+            Assert.Contains("### The user's own rules (~/.consider-it-done/rules.md, for every repository)", prompt);
+            Assert.Contains("- Name no file after a person.", prompt);
+        }
+
+        // In the built-in instruction, below the requirements and before the implementer's own rules.
+        Assert.True(implementation.IndexOf("## Requirements", StringComparison.Ordinal) < implementation.IndexOf("## Rules of this repository", StringComparison.Ordinal));
+        Assert.True(implementation.IndexOf("## Rules of this repository", StringComparison.Ordinal) < implementation.IndexOf("\n## Rules\n", StringComparison.Ordinal));
+        Assert.StartsWith("Review the change in", review);
+        Assert.DoesNotContain("{{rules}}", implementation);
+
+        // A new session of the implementer, as after Claude Code forgot its own, is told them with the requirements.
+        // A copy of what the user asks of their own, with no place for the lesson, gets it at its end.
+        File.WriteAllText(Path.Combine(_repo, ".cid", "prompts", "requests.md"), "{{context}}\n\n## What the user asks\n\n{{requests}}\n");
+        agent.Forgotten.Add(state.ImplementerSession!);
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), _store.Load(state.Id)!);
+        again.Say("Trim the empty lines.");
+        await again.ContinueAsync(_ct);
+        var fresh = agent.Calls.Last(c => c is { Name: "fix", Resume: false } && c.Prompt.Contains("## What the user asks")).Prompt;
+        Assert.Contains("## Requirements", fresh);
+        Assert.Contains("## The lesson in it", fresh);
+        Assert.DoesNotContain("There are no rules yet.", fresh);
+
+        // Once, in its context below the requirements, which the lesson refers to instead of listing them again.
+        Assert.Single(Regex.Matches(fresh, Regex.Escape(repository)));
+        Assert.Single(Regex.Matches(fresh, Regex.Escape("- Name no file after a person.")));
+        Assert.True(fresh.IndexOf(repository, StringComparison.Ordinal) < fresh.IndexOf("## What the user asks", StringComparison.Ordinal));
+        Assert.Contains("The rules there are stand above, under \"Rules of this repository\".", fresh);
+    }
+
+    [Fact]
+    public async Task Requirements_that_quote_a_placeholder_reach_the_agents_as_they_were_written()
+    {
+        // A task on cid itself talks about its placeholders; what is filled in is not filled again.
+        const string task = "Say in the README where {{rules}} and {{lesson}} go.";
+        const string rule = "- Check the word before it is written.";
+        Directory.CreateDirectory(Path.Combine(_repo, ".cid"));
+        File.WriteAllText(Rules.RepositoryPath(_repo), $"# Rules\n\n{rule}\n");
+        await new Git(_repo).CommitAllAsync("Keep a rule", _ct);
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, task, _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // The implementer and the reviewer read the task as it was written, and the rules once, where they belong.
+        Assert.Equal(RunStatus.Done, state.Status);
+        foreach (var prompt in new[] { agent.Calls.Single(c => c.Name == "implementation").Prompt, agent.Calls.First(c => c.Name == "review").Prompt })
+        {
+            Assert.Contains(task, prompt);
+            Assert.Single(Regex.Matches(prompt, Regex.Escape(rule)));
+        }
+
+        // A new session after the end is told the requirements once, with the task as it was written.
+        agent.Forgotten.Add(state.ImplementerSession!);
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), _store.Load(state.Id)!);
+        again.Say("Trim the empty lines.");
+        await again.ContinueAsync(_ct);
+        var fresh = agent.Calls.Last(c => c is { Name: "fix", Resume: false } && c.Prompt.Contains("## What the user asks")).Prompt;
+        Assert.Contains(task, fresh);
+        Assert.Single(Regex.Matches(fresh, "## Requirements"));
+        Assert.Single(Regex.Matches(fresh, Regex.Escape(rule)));
+        Assert.Single(Regex.Matches(fresh, "## The lesson in it"));
+    }
+
+    [Fact]
+    public async Task A_finding_that_breaks_a_rule_names_it()
+    {
+        const string rule = "Check the word before it is written.";
+        var agent = new FakeAgent { BreaksRule = rule };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // It blocks, and the journal, the implementer, the next reviewer and the pull request read the rule with it.
+        Assert.Equal(RunStatus.Done, state.Status);
+        var finding = _store.ReadJournal(state.Id).Single(entry => entry is { Kind: JournalKind.Finding, Ref: "R1-1" });
+        Assert.EndsWith($"Breaks the rule: {rule}", finding.Text);
+        Assert.Contains($"  Breaks the rule: {rule}", agent.Calls.First(c => c.Name == "fix").Prompt);
+        Assert.Contains($"Breaks the rule: {rule}", agent.Calls.Where(c => c.Name == "review").Last().Prompt);
+        Assert.Contains($"Breaks the rule: {rule}", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
+        Assert.Equal(rule, JsonSerializer.Deserialize<ReviewResult>(File.ReadAllText(_store.FilePath(state.Id, "review-1.json")), Json.Indented)!.Findings[0].Rule);
+
+        // A finding that names no rule says nothing of one.
+        Assert.DoesNotContain("Breaks the rule", _store.ReadJournal(state.Id).Single(entry => entry is { Kind: JournalKind.Finding, Ref: "R2-1" }).Text);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_a_rule_waits_asks_again_and_then_reviews()
+    {
+        const string other = "Write the greeting once.";
+        var agent = new FakeAgent { PassesAtOnce = true, LessonFor = id => id == "U1" ? Lesson : other, RequestKind = "correction" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+        var before = agent.Calls.Count;
+
+        using var cancel = new CancellationTokenSource();
+        var ui = new ScriptedUser();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, _store.Load(state.Id)!);
+        ui.Instead[AskKind.Rule] = () => Interrupt(pipeline, cancel);
+        pipeline.Say("The empty lines are still there.");
+        pipeline.Say("And it writes the greeting twice.");
+        await pipeline.ContinueAsync(cancel.Token);
+
+        // The fix is committed; the first rule waits, on disk, with both lessons not decided yet.
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Interrupted, saved.Status);
+        Assert.Equal((StageStatus.Waiting, AskKind.Rule), (saved.Stage(StageId.Implementation).Status, saved.Stage(StageId.Implementation).Asking));
+        Assert.Equal([Lesson, other], JsonSerializer.Deserialize<List<ProposedRule>>(File.ReadAllText(_store.FilePath(state.Id, "lessons.json")), Json.Indented)!.Select(lesson => lesson.Text));
+        Assert.Equal(["fix"], agent.Calls.Skip(before).Select(c => c.Name));
+
+        // Taken up again: the same lessons, asked again one after the other, kept, and then the fix and the rules are reviewed and written up.
+        var again = new ScriptedUser { Rule = _ => new RuleDecision(true) };
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal([Lesson, other], again.Proposed);
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.EndsWith($"- {Lesson}\n- {other}\n", await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:.cid/rules.md"));
+        Assert.Contains(Lesson, agent.Calls.Last(c => c.Name == "review").Prompt);
+        Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
+        Assert.Equal(1, again.Publishes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_rule_whose_commit_failed_is_asked_again_on_resume_and_what_was_written_for_it_counts_for_nothing(bool keptAgain)
+    {
+        const string other = "Write the greeting once.";
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+            RequestKind = "correction",
+            LessonFor = id => id == "U1" ? Lesson : other,
+            LessonMessage = lesson => $"Add to the rules: {lesson}",
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+        var git = new Git(_repo);
+        var end = await git.LineAsync(_ct, "rev-parse", state.Branch);
+        var before = agent.Calls.Count;
+
+        // git cannot write its index once the first rule is kept, as where another git holds it.
+        var held = Path.GetFullPath(Path.Combine(state.WorktreePath, await new Git(state.WorktreePath).LineAsync(_ct, "rev-parse", "--git-path", "index.lock")));
+        var ui = new ScriptedUser
+        {
+            Rule = _ =>
+            {
+                File.WriteAllText(held, "");
+                return new RuleDecision(true);
+            },
+        };
+        var run = _store.Load(state.Id)!;
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, run);
+        pipeline.Say("The empty lines are still there.");
+        pipeline.Say("And it writes the greeting twice.");
+        await pipeline.ContinueAsync(_ct);
+
+        // The run failed with the rule written and not committed, and both lessons wait, with the implementer's messages.
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal(StageStatus.Failed, run.Stage(StageId.Implementation).Status);
+        Assert.Equal([Lesson], ui.Proposed);
+        Assert.Equal(
+            [(Lesson, $"Add to the rules: {Lesson}"), (other, $"Add to the rules: {other}")],
+            JsonSerializer.Deserialize<List<ProposedRule>>(File.ReadAllText(_store.FilePath(state.Id, "lessons.json")), Json.Indented)!.Select(lesson => (lesson.Text, lesson.CommitMessage)));
+        Assert.Contains(Lesson, File.ReadAllText(Rules.RepositoryPath(state.WorktreePath)));
+        Assert.Null(await git.TryLineAsync(_ct, "cat-file", "-e", $"{state.Branch}:.cid/rules.md"));
+        File.Delete(held);
+
+        // Taken up again, both are asked anew, and what the user says now counts: the rule written before is
+        // committed where they keep it again, and gone where they do not.
+        var again = new ScriptedUser { Rule = rule => new RuleDecision(rule != Lesson || keptAgain) };
+        var saved = _store.Load(state.Id)!;
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal([Lesson, other], again.Proposed);
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(
+            Rules.Heading + "\n" + (keptAgain ? $"- {Lesson}\n" : "") + $"- {other}\n",
+            await git.RunAsync(_ct, "show", $"{saved.Branch}:.cid/rules.md"));
+        string[] commits = keptAgain
+            ? ["Do what was asked", $"Add to the rules: {Lesson}", $"Add to the rules: {other}", "Fix typo in greeting"]
+            : ["Do what was asked", $"Add to the rules: {other}", "Fix typo in greeting"];
+        Assert.Equal(commits, (await git.RunAsync(_ct, "log", "--reverse", "--format=%s", $"{end}..{saved.Branch}")).Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(keptAgain ? 2 : 1, _store.ReadJournal(state.Id).Count(entry => entry is { Kind: JournalKind.Human } && entry.Text.StartsWith("Kept as a rule for this repository", StringComparison.Ordinal)));
+        Assert.Equal("", await new Git(saved.WorktreePath).LineAsync(_ct, "status", "--porcelain"));
+        Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
+    }
+
+    [Fact]
+    public async Task A_kept_rule_that_stands_there_already_changes_nothing_and_a_request_not_done_proposes_none()
+    {
+        const string other = "Write the greeting once.";
+        Directory.CreateDirectory(Path.Combine(_repo, ".cid"));
+        File.WriteAllText(Rules.RepositoryPath(_repo), $"# Rules\n\n- {Lesson}\n");
+        await new Git(_repo).CommitAllAsync("Keep a rule", _ct);
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+            RequestKind = "correction",
+            LessonFor = id => id switch { "U1" => Lesson, "U2" => other, _ => "Never write a greeting." },
+            Rejects = ["U3"],
+        };
+        var ui = new ScriptedUser { Rule = _ => new RuleDecision(true) };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+        var git = new Git(_repo);
+        var end = await git.LineAsync(_ct, "rev-parse", state.Branch);
+        var rules = await git.RunAsync(_ct, "show", $"{state.Branch}:.cid/rules.md");
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
+        again.Say("It still reads the old greeting from the list.");
+        again.Say("And it writes the greeting twice.");
+        again.Say("Remove the greeting.");
+        await again.ContinueAsync(_ct);
+
+        // The two that were done are asked about, one after the other; the one the implementer did not do is not.
+        Assert.Null(loaded.Error);
+        Assert.Equal(RunStatus.Done, loaded.Status);
+        Assert.Equal([Lesson, other], ui.Proposed);
+
+        // The first stands there already: the conversation says so, and nothing is committed for it. The second is kept.
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "This rule stands in .cid/rules.md already: nothing was changed." });
+        Assert.Equal(rules + $"- {other}\n", await git.RunAsync(_ct, "show", $"{state.Branch}:.cid/rules.md"));
+        Assert.Equal(
+            ["Do what was asked", $"Keep as a rule for this repository: {other}", "Fix typo in greeting"],
+            (await git.RunAsync(_ct, "log", "--reverse", "--format=%s", $"{end}..{state.Branch}")).Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Single(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith("Kept as a rule for this repository", StringComparison.Ordinal));
+        Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
+    }
+
+    [Fact]
+    public async Task What_the_user_wrote_while_a_pull_request_is_brought_up_to_date_is_asked_for_its_lesson_too()
+    {
+        var git = await WithRemoteAsync();
+        Pipeline? pipeline = null;
+
+        // The user writes while the implementer builds what came in, after it read its letters: it is done after that.
+        var agent = new FakeAgent { PassesAtOnce = true, Lesson = Lesson, RequestKind = "correction", CatchesUp = _ => pipeline?.Say("It still writes the greeting twice.") };
+        var published = await PublishedAsync(git, agent);
+        await PushToMainAsync(git, "other.txt", "other\n", "Add another file");
+        var gh = new FakeGh();
+        var run = _store.Load(published.Id)!;
+        var ui = new ScriptedUser { Rule = _ => new RuleDecision(true) };
+        pipeline = new Pipeline(_store, new CidConfig(), agent, ui, run, gh: gh.RunAsync);
+
+        await pipeline.UpdateAsync(_ct);
+
+        // As after the end: the lesson is asked for and proposed, and the rule kept goes to the pull request with the fix.
+        Assert.Null(run.Error);
+        Assert.Equal(RunStatus.Done, run.Status);
+        Assert.Contains("## The lesson in it", agent.Calls.Single(c => c.Prompt.Contains("## What the user asks")).Prompt);
+        Assert.Equal([Lesson], ui.Proposed);
+        Assert.Contains($"- {Lesson}", await Remote().RunAsync(_ct, "show", $"{run.Branch}:.cid/rules.md"));
+        Assert.Equal(["pr view", "pr edit"], gh.Calls);
+    }
+
+    [Fact]
+    public void A_rule_is_appended_to_the_list_and_not_kept_twice()
+    {
+        var root = Path.Combine(_root, "rules");
+
+        // The first one makes the file, with a heading that says what it is.
+        Assert.True(Rules.Keep(root, "  - Write before you change what is held in memory.  "));
+        Assert.Equal(Rules.Heading + "\n- Write before you change what is held in memory.\n", File.ReadAllText(Rules.RepositoryPath(root)));
+
+        // The next goes below it, and so does one after a rule of two lines; the same rule again, however it is spaced, goes nowhere.
+        Assert.True(Rules.Keep(root, "After waiting on something slow,\r\n\r\ndo not write back a state read before."));
+        Assert.False(Rules.Keep(root, "After waiting on something slow,  do not write back a state read before."));
+        Assert.False(Rules.Keep(root, "  "));
+        Assert.True(Rules.Keep(root, "Decide on the state on disk."));
+        Assert.Equal(
+            Rules.Heading
+            + "\n- Write before you change what is held in memory.\n- After waiting on something slow,\n  do not write back a state read before.\n- Decide on the state on disk.\n",
+            File.ReadAllText(Rules.RepositoryPath(root)));
+
+        // A file people wrote by hand stays as they left it, line endings and all: the rule is only appended, in
+        // their line endings, and the list begins below it after a blank line.
+        File.WriteAllText(Rules.RepositoryPath(root), "# Our rules\r\n\r\nWe keep these.  \r\n");
+        Assert.True(Rules.Keep(root, "Decide on the state on disk,\nnot on what a list still shows."));
+        Assert.Equal(
+            "# Our rules\r\n\r\nWe keep these.  \r\n\r\n- Decide on the state on disk,\r\n  not on what a list still shows.\r\n",
+            File.ReadAllText(Rules.RepositoryPath(root)));
+
+        // One that ends without a line break gets one before the rule; one that ends in a blank line already is not given another.
+        File.WriteAllText(Rules.RepositoryPath(root), "- Keep it short.");
+        Assert.True(Rules.Keep(root, "Name the rule."));
+        Assert.Equal("- Keep it short.\n- Name the rule.\n", File.ReadAllText(Rules.RepositoryPath(root)));
+        File.WriteAllText(Rules.RepositoryPath(root), "Our rules:\n\n");
+        Assert.True(Rules.Keep(root, "Name the rule."));
+        Assert.Equal("Our rules:\n\n- Name the rule.\n", File.ReadAllText(Rules.RepositoryPath(root)));
+
+        // Without text in either file, the agents get no section; a missing folder counts as none.
+        Assert.Equal("", Rules.ForAgents(new RunStore(Path.Combine(_root, "nobody")), Path.Combine(_root, "nowhere")));
     }
 
     [Fact]
@@ -3689,6 +4154,18 @@ public sealed class PipelineTests : IDisposable
             Permissions.Add(question);
             return Task.FromResult(Permit(question));
         }
+
+        /// <summary>The rules proposed to the user, in the order they were asked about.</summary>
+        public List<string> Proposed { get; } = [];
+
+        /// <summary>What the user decides on a proposed rule; without it, they decline.</summary>
+        public Func<string, RuleDecision> Rule { get; init; } = _ => new RuleDecision(false);
+
+        public Task<RuleDecision> ConfirmRuleAsync(string rule, CancellationToken ct)
+        {
+            Proposed.Add(rule);
+            return Waits<RuleDecision>(AskKind.Rule, ct, out var waiting) ? waiting : Task.FromResult(Rule(rule));
+        }
     }
 
     /// <summary>Plays gh for a pull request that is open: says how it stands, and takes its new text.</summary>
@@ -3801,6 +4278,21 @@ public sealed class PipelineTests : IDisposable
         /// <summary>The tests the implementer names in that answer. It writes the file of each, as one that added a test does.</summary>
         public List<MutantTest> MutantTests { get; init; } = [];
 
+        /// <summary>The lesson the implementer gives with each answer to what the user asks, asked for or not.</summary>
+        public string Lesson { get; init; } = "";
+
+        /// <summary>Where set, the lesson it gives with the answer to the request of that id, in place of <see cref="Lesson"/>.</summary>
+        public Func<string, string>? LessonFor { get; init; }
+
+        /// <summary>Where set, the message it gives for the commit that keeps a lesson, made from the lesson.</summary>
+        public Func<string, string>? LessonMessage { get; init; }
+
+        /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
+        public HashSet<string> Rejects { get; init; } = [];
+
+        /// <summary>The rule the first review finds the change to break; that finding blocks.</summary>
+        public string? BreaksRule { get; init; }
+
         /// <summary>How many steps the reporter says it left for a person; set between runs to have a report written again count otherwise.</summary>
         public int RetestSteps { get; set; } = 1;
 
@@ -3884,6 +4376,14 @@ public sealed class PipelineTests : IDisposable
                         Verification = "Nothing to build.",
                         Tried = ["Ran greeting.txt through cat: it says helo.", " ", "Ran wc -l on greeting.txt: 1 line."],
                         HowToTest = ["Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display."],
+                    };
+                    break;
+                case "review" when BreaksRule is not null && _reviews == 0:
+                    _reviews++;
+                    result = new ReviewResult
+                    {
+                        Summary = "Read it.",
+                        Findings = [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Written before it is checked", Detail = "It writes the file and checks the word after.", Rule = BreaksRule }],
                     };
                     break;
                 case "review" when request.Prompt.Contains(ReviewOfTheFixes):
@@ -3985,9 +4485,11 @@ public sealed class PipelineTests : IDisposable
                     .Select(match => new FindingResponse
                     {
                         FindingId = match.Groups[1].Value,
-                        Action = "fixed",
+                        Action = Rejects.Contains(match.Groups[1].Value) ? "rejected" : "fixed",
                         Kind = RequestKind,
                         Note = DoesWhatIsAsked ? "Trimmed the empty lines." : "It trims them already, in Tail().",
+                        Lesson = LessonFor?.Invoke(match.Groups[1].Value) ?? Lesson,
+                        LessonCommitMessage = LessonMessage?.Invoke(LessonFor?.Invoke(match.Groups[1].Value) ?? Lesson) ?? "",
                     })
                     .ToList(),
                 Verification = DoesWhatIsAsked ? "Read the file." : "",

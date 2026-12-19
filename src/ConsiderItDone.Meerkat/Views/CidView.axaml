@@ -2031,6 +2031,7 @@
                                                                                         <TextBlock Classes="strong" Text="{Binding Title}" TextWrapping="Wrap" />
                                                                                     </DockPanel>
                                                                                     <v:Prose Classes="muted" FontSize="13" Text="{Binding Detail}" />
+                                                                                    <TextBlock Classes="bad" FontSize="12.5" TextWrapping="Wrap" Text="{Binding Rule}" IsVisible="{Binding HasRule}" />
                                                                                 </StackPanel>
                                                                             </DataTemplate>
                                                                         </ItemsControl.ItemTemplate>
@@ -2091,6 +2092,29 @@
                                                                     <WrapPanel>
                                                                         <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" Margin="0,0,8,6" />
                                                                         <Button Content="Keep it local" Command="{Binding KeepLocal}" Margin="0,0,8,6" />
+                                                                    </WrapPanel>
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </DataTemplate>
+
+                                                        <DataTemplate DataType="{x:Type vm:RulePrompt}">
+                                                            <!-- The lesson in what the user found after the end: kept only on their word, in their words where they change it. -->
+                                                            <Border Classes="card ask" HorizontalAlignment="Left" MaxWidth="760">
+                                                                <StackPanel Spacing="10">
+                                                                    <TextBlock Classes="ask label" Text="RULE · WAITS FOR YOU" />
+                                                                    <TextBlock Classes="strong" Text="Keep this as a rule for this repository?" />
+                                                                    <TextBlock Classes="muted" TextWrapping="Wrap" Text="It goes into .cid/rules.md on the branch of this run and comes with its pull request. Later runs follow it, and their review checks it." />
+                                                                    <TextBox x:Name="RuleText"
+                                                                             Text="{Binding Text}"
+                                                                             PlaceholderText="The rule, in a line or two …"
+                                                                             AcceptsReturn="True"
+                                                                             TextWrapping="Wrap"
+                                                                             MinHeight="56"
+                                                                             MaxHeight="160"
+                                                                             Padding="8,6" />
+                                                                    <WrapPanel>
+                                                                        <Button Theme="{StaticResource Primary}" Content="Keep as a rule" Command="{Binding Keep}" Margin="0,0,8,6" />
+                                                                        <Button Content="Don't keep it" Command="{Binding Decline}" Margin="0,0,8,6" />
                                                                     </WrapPanel>
                                                                 </StackPanel>
                                                             </Border>

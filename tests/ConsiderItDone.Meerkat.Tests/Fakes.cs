@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
 using Meerkat.Abstractions;
 using Meerkat.Abstractions.Notes;
@@ -202,6 +203,12 @@ internal sealed class FakeAgent : IAgentRunner
     /// <summary>Whether the implementer meets something the settings of Claude Code leave to the user.</summary>
     public bool Asks { get; set; }
 
+    /// <summary>
+    /// Where set, the implementer does what the user asks, changing the greeting, and gives this as
+    /// the lesson in it. Without it, it only answers.
+    /// </summary>
+    public string? Lesson { get; set; }
+
     /// <summary>The patterns the analyst says its plan follows.</summary>
     public List<string> Patterns { get; set; } = ["One file per greeting, as README.md has it: it still fits."];
 
@@ -251,6 +258,17 @@ internal sealed class FakeAgent : IAgentRunner
                 break;
             case "review":
                 result = new ReviewResult { Summary = "Fine.", Findings = [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }] };
+                break;
+            case "fix" when Lesson is { } lesson && request.Prompt.Contains("## What the user asks"):
+                File.AppendAllText(Path.Combine(request.WorkingDirectory, "greeting.txt"), "asked for\n");
+                result = new FixResult
+                {
+                    CommitMessage = "Do what was asked",
+                    Responses = Regex.Matches(request.Prompt, @"^- (U\d+):", RegexOptions.Multiline)
+                        .Select(match => new FindingResponse { FindingId = match.Groups[1].Value, Action = "fixed", Note = "Fixed it.", Lesson = lesson })
+                        .ToList(),
+                    Verification = "Read the file.",
+                };
                 break;
             case "fix":
                 result = new FixResult { CommitMessage = "Nothing", Responses = [new FindingResponse { FindingId = "R1-1", Action = "rejected", Note = "A test is outside the requirements." }] };

@@ -8,14 +8,22 @@ namespace ConsiderItDone.Core;
 /// The instructions of the agents. They ship inside the assembly; a file of the same name in
 /// <c>.cid/prompts/</c> of the repository or in <c>prompts/</c> of the home folder replaces one.
 /// </summary>
-public sealed class Prompts(RunStore store, string repoRoot)
+public sealed partial class Prompts(RunStore store, string repoRoot)
 {
+    /// <summary>
+    /// The instruction with each <c>{{key}}</c> given replaced by its value, all in one pass: what is
+    /// filled in is never searched again, so requirements or a history that quote a placeholder,
+    /// as tasks on cid itself do, come through as they were written. A placeholder without a value stays.
+    /// </summary>
     public string Fill(string name, params (string Key, object Value)[] values)
     {
-        var text = new StringBuilder(Load(name));
-        foreach (var (key, value) in values) text.Replace("{{" + key + "}}", value.ToString());
-        return text.ToString().Trim();
+        var lookup = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in values) lookup.TryAdd(key, value.ToString() ?? "");
+        return Placeholder().Replace(Load(name), match => lookup.TryGetValue(match.Groups[1].Value, out var value) ? value : match.Value).Trim();
     }
+
+    [GeneratedRegex(@"\{\{(\w+)\}\}")]
+    private static partial Regex Placeholder();
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
     public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "review-fixes", "requests", "catch-up", "report"];
@@ -352,6 +360,7 @@ public static partial class Texts
             if (finding.Location.Length > 0) text.Append($" {finding.Location}");
             text.AppendLine($": {finding.Title}");
             text.AppendLine($"  {finding.Detail.ReplaceLineEndings("\n  ")}");
+            if (BrokenRule(finding) is { Length: > 0 } rule) text.AppendLine($"  {rule}");
         }
 
         return text.ToString().TrimEnd();
@@ -360,8 +369,41 @@ public static partial class Texts
     public static string Finding(Finding finding)
     {
         var location = finding.Location.Length > 0 ? $" {finding.Location}" : "";
-        return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}";
+        var rule = BrokenRule(finding) is { Length: > 0 } broken ? $" {broken}" : "";
+        return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}{rule}";
     }
+
+    /// <summary>"Breaks the rule: …", for a finding that names a rule of the repository or of the user; empty for any other.</summary>
+    public static string BrokenRule(Finding finding) =>
+        finding.Rule?.Trim() is { Length: > 0 } rule ? $"Breaks the rule: {OneLine(rule)}" : "";
+
+    /// <summary>The question the user is asked about a lesson, as the conversation keeps it.</summary>
+    public const string RuleQuestion = "Keep this as a rule for this repository?";
+
+    /// <summary>
+    /// What the implementer is told below what the user asks after the run ended: where it fixes a
+    /// fault the user found in what the run built, it says the lesson in it, which the user may keep
+    /// as a rule of the repository. The rules there are already follow, so that none is proposed twice.
+    /// </summary>
+    /// <param name="rules">The rules of the repository and of the user, as <see cref="Rules.ForAgents"/> gives them; empty where there are none.</param>
+    /// <param name="above">
+    /// The prompt names the rules already, above this section, as it does for a new session of the
+    /// implementer: they are referred to there and not listed again.
+    /// </param>
+    public static string Lesson(string rules, bool above = false) =>
+        ("## The lesson in it\n\n"
+         + "The run had ended when the user wrote this. Where a request names a fault in what this run built, and you fixed it, "
+         + "put the lesson in it in `lesson` of that response: one or two lines, general enough to hold for other changes in this "
+         + "repository, said as what to do. For example: \"Change state held in memory only after it was written; a write that "
+         + "fails leaves both as they were.\" The user decides whether it is kept as a rule of this repository, in `.cid/rules.md`, "
+         + "which the implementer and the reviewer of every later run are given. With it, put in `lesson_commit_message` the "
+         + "message of the commit that keeps it there, in the style of this repository's history.\n\n"
+         + "Write it in the language of `.cid/rules.md`, or of the commit history where there is none. Leave `lesson` empty for a "
+         + "request whose `kind` is `wish`, a question, a matter of taste, and for a lesson that one of the rules there are already states."
+         + (rules.Trim().Length == 0 ? "\n\nThere are no rules yet."
+             : above ? "\n\nThe rules there are stand above, under \"Rules of this repository\"."
+             : "\n\n" + rules.Trim()))
+        .ReplaceLineEndings("\n");
 
     /// <summary>A mutant in a line: where, and what was changed to what.</summary>
     public static string Mutant(Mutant mutant) =>

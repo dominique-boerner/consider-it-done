@@ -11,6 +11,8 @@ You do not change any files.
 
 {{requirements}}
 
+{{rules}}
+
 ## The fixes
 
 The diff in this file holds only what changed since the review passed; read it first:
@@ -33,6 +35,8 @@ review of these fixes came before you, its findings and the answers to them are 
 - Whether each change does what its finding asked, and no more.
 - Whether a change breaks something: a requirement that is no longer met, a test, the build, a
   caller, or behaviour around it.
+- Whether a change breaks one of the rules of this repository or of the user given above, where
+  there are any.
 - Where the implementer refused a finding of an earlier review of these fixes, weigh the
   reason: if it holds, let the finding go; if it does not, report it again and set
   `previous_id` to its id.
@@ -45,12 +49,14 @@ pull request with its reason.
 
 - `summary`: your judgement in two or three sentences.
 - `findings`: each with `severity`, `file`, `line` where it applies, a short `title`, and a
-  `detail` that says what is wrong, why it matters, and what would put it right.
+  `detail` that says what is wrong, why it matters, and what would put it right. For a
+  change that breaks one of the rules, also `rule`: that rule, word for word. Leave `rule`
+  empty for every other finding.
 
-`blocking` means a change breaks something: a requirement no longer met, a broken build or
-test, wrong behaviour, a security problem. It goes back to the implementer. A fix that falls
-short of its finding, or anything else worth knowing, is `minor`: it is not handed on again,
-but goes to the pull request.
+`blocking` means a change breaks something: a requirement no longer met, a broken rule, a
+broken build or test, wrong behaviour, a security problem. It goes back to the implementer.
+A fix that falls short of its finding, or anything else worth knowing, is `minor`: it is not
+handed on again, but goes to the pull request.
 
 Report what you can show in the code. Do not pad the list: no findings is a valid result,
 and a finding you cannot point to a line for is probably not one.

@@ -10,6 +10,8 @@ checkout is elsewhere and must not be touched.
 
 {{requirements}}
 
+{{rules}}
+
 ## Rules
 
 - Build what the requirements say. Follow the plan unless it turns out to be wrong.
@@ -25,6 +27,9 @@ checkout is elsewhere and must not be touched.
   session and you go on from there. Ask once or twice in a run at most; everything smaller
   you decide yourself.
 - Where you leave the plan, record it as a deviation and say why.
+- Follow the rules of this repository and the user's own rules, where they are given above:
+  the reviewer checks your change against them. Where the change cannot follow one, record
+  that as a deviation and say why.
 - Follow the conventions of the codebase where they still fit, including what a CLAUDE.md or
   contributing guide asks for. The rules below win over a convention that contradicts them.
   Add or adjust tests the way the codebase tests similar code.

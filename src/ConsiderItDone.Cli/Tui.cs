@@ -165,6 +165,33 @@ public sealed class Tui : IRunInteraction
                 : PublishChoice.KeepLocal;
         });
 
+    public Task<RuleDecision> ConfirmRuleAsync(string rule, CancellationToken ct) =>
+        Ask(() =>
+        {
+            AnsiConsole.Write(new Rule("[yellow]A rule for this repository?[/]").LeftJustified());
+            AnsiConsole.MarkupLine(
+                "[grey]The implementer fixed what you found after the end, and proposes the lesson in it. Kept, it goes into "
+                + ".cid/rules.md on the branch of this run and comes with its pull request; later runs follow it.[/]");
+            AnsiConsole.WriteLine();
+            AnsiConsole.Write(Views.Proposal(rule));
+            AnsiConsole.WriteLine();
+
+            const string keep = "Keep it as a rule for this repository";
+            const string reword = "Keep it in other words";
+            const string decline = "Do not keep it";
+            switch (AnsiConsole.Prompt(new SelectionPrompt<string>().Title(Texts.RuleQuestion).AddChoices(keep, reword, decline)))
+            {
+                case keep:
+                    return new RuleDecision(true, rule);
+                case reword:
+                    var words = AnsiConsole.Prompt(
+                        new TextPrompt<string>("[aqua]The rule:[/]").Validate(text => text.Trim().Length > 0 ? ValidationResult.Success() : ValidationResult.Error("A rule needs words.")));
+                    return new RuleDecision(true, words.Trim());
+                default:
+                    return new RuleDecision(false);
+            }
+        });
+
     public Task<PermissionAnswer> AllowAsync(PermissionQuestion question, CancellationToken ct) =>
         Ask(() =>
         {
@@ -302,10 +329,19 @@ public static class Views
     {
         var colour = finding.IsBlocking ? "red" : "yellow";
         var location = finding.Location.Length > 0 ? $"  [grey]{Markup.Escape(finding.Location)}[/]" : "";
+        var heading = new Markup($"[{colour}]{Markup.Escape(finding.Id)} {Markup.Escape(finding.Severity)}[/]  [bold]{Markup.Escape(finding.Title)}[/]{location}");
+        if (Texts.BrokenRule(finding) is not { Length: > 0 } rule)
+            return new Rows(heading, new Padder(new Text(finding.Detail.Trim()), new Padding(2, 0, 0, 1)));
+
+        // The rule it breaks, as the team kept it: that is what the finding stands on.
         return new Rows(
-            new Markup($"[{colour}]{Markup.Escape(finding.Id)} {Markup.Escape(finding.Severity)}[/]  [bold]{Markup.Escape(finding.Title)}[/]{location}"),
-            new Padder(new Text(finding.Detail.Trim()), new Padding(2, 0, 0, 1)));
+            heading,
+            new Padder(new Text(finding.Detail.Trim()), new Padding(2, 0, 0, 0)),
+            new Padder(new Markup($"[{colour}]{Markup.Escape(rule)}[/]"), new Padding(2, 0, 0, 1)));
     }
+
+    /// <summary>A rule the implementer proposes, in a box of its own: what would go into <c>.cid/rules.md</c>.</summary>
+    public static IRenderable Proposal(string rule) => Box("Rule", new Text(rule.Trim()));
 
     /// <param name="images">The images that come with the task: their names stand below it.</param>
     public static IRenderable Task(string task, IReadOnlyList<string> images) =>

@@ -368,7 +368,11 @@ public sealed class QuestionMessage : ChatItem
     {
         var agent = entry.Agent ?? AgentMessage.AgentOf(entry.Stage) ?? "analysis";
         IsImplementer = agent is "implementation" or "fix";
-        Heading = IsImplementer ? "Question · the code and the task disagree" : $"Question of the {AgentMessage.NameOf(agent).ToLowerInvariant()}";
+
+        // The implementer asks for one of two things: where the code and the task disagree, and whether a lesson is kept as a rule.
+        Heading = entry.Text.StartsWith(Texts.RuleQuestion, StringComparison.Ordinal) ? "Question · a rule for this repository"
+            : IsImplementer ? "Question · the code and the task disagree"
+            : $"Question of the {AgentMessage.NameOf(agent).ToLowerInvariant()}";
         var parts = entry.Text.Split("\n\n", 2, StringSplitOptions.TrimEntries);
         Question = parts[0];
         Why = parts.Length > 1 ? parts[1] : "";

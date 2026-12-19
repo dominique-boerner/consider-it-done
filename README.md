@@ -47,22 +47,25 @@ the next is a document, never a memory.
    checkout stays as it is. Where the requirements are silent it decides and writes the
    decision down instead of stopping. Only where the code and the task contradict each other
    in a way it should not settle alone does it stop and ask you, with what it would suggest.
+   It gets the [rules](#rules) of the repository and your own with its task, and follows them.
    Once it builds and its tests pass, it tries the change as its user would, wherever that can
    be done in the worktree: a server on a free port called over HTTP, the commands of a program
    against a temporary folder, a page rendered headless and looked at. The commands for that
    ask leave like any other.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
-   reasoning. Blocking findings go back to the implementer, who fixes each one or rejects it
-   with a reason; a new reviewer, again without history of its own, checks the result. After
-   three rounds (configurable) the open findings come to you. The reviewer also sees the size
-   and the last 30 days of history of every file in the diff, and reports code added where it
-   does not belong, such as one more line in a list that grows with every change. Once the
-   review has passed, what it left goes to the implementer as well: its minor findings
-   (`fix_minor_findings`) and the faults the tests did not notice. A last reviewer then checks
-   only what the implementer changed for them: whether each change does what its finding asked,
-   and whether it breaks anything around it. Its blocking findings go back to the implementer as
-   in any round, and count against `max_review_rounds`; its minor ones go to the pull request.
-   Where the implementer changes nothing for them, there is nothing to review again.
+   reasoning. It also checks the change against the [rules](#rules), and a change that breaks
+   one is a blocking finding that names the rule. Blocking findings go back to the implementer,
+   who fixes each one or rejects it with a reason; a new reviewer, again without history of its
+   own, checks the result. After three rounds (configurable) the open findings come to you. The
+   reviewer also sees the size and the last 30 days of history of every file in the diff, and
+   reports code added where it does not belong, such as one more line in a list that grows with
+   every change. Once the review has passed, what it left goes to the implementer as well: its
+   minor findings (`fix_minor_findings`) and the faults the tests did not notice. A last reviewer
+   then checks only what the implementer changed for them: whether each change does what its
+   finding asked, and whether it breaks anything around it or one of the rules. Its blocking
+   findings go back to the implementer as in any round, and count against `max_review_rounds`;
+   its minor ones go to the pull request. Where the implementer changes nothing for them, there
+   is nothing to review again.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open. Retest required keeps only the steps that need a person, each
@@ -93,6 +96,29 @@ follow again. Then the new commits go to the pull request without asking, as it 
 word. Where what came in fits without a conflict, only the merge is pushed. Meerkat asks GitHub
 once a minute how the pull requests of its runs stand, and puts one with conflicts at the top of
 its list, with "Resolve conflicts". A pull request that was merged or closed is left as it is.
+
+### Rules
+
+A fault you find after a run has ended, and write to it, is fixed by that run; without more, the
+next run can make it again. So where the implementer fixes such a fault, it also says the lesson
+in it: a line or two that hold for other changes too, such as "Decide on the state on disk, not on
+what a list still shows." You are asked whether to keep it as a rule for the repository, and can
+change its words first: on the page in Meerkat, or at the terminal where the run is worked there,
+as after `cid resume`. Nothing is kept without you, and a lesson you decline is written nowhere.
+Only a correction has a lesson: a question, a wish (see [Statistics](#statistics)) or a matter
+of taste has none.
+
+The rules of a repository are kept in it, in `.cid/rules.md`. A rule you keep is committed there on
+the branch of the run, with a message the implementer writes in the style of your history, so it
+comes with its pull request, and the team sees it in its history; it holds for the runs that begin
+after that pull request is merged. Your own rules, for every
+repository, are in `~/.consider-it-done/rules.md`, which you write yourself.
+
+The implementer of every run gets both with its task, and the reviewer checks the change against
+them: a change that breaks one is a blocking finding that names the rule, in the journal and in the
+pull request. Rules are plain Markdown, one item of a list each, and are best kept few. cid only
+appends one you agreed to; a rule that keeps being broken, or no longer holds, you change or remove
+by hand, in a commit like any other.
 
 ## The queue
 
@@ -407,12 +433,14 @@ front. Runs started in Meerkat begin at the main branch of the remote.
 
 ## Where things are
 
-Nothing is written into your repository except the branch.
+Nothing is written into your repository except the branch. On it, a [rule](#rules) you keep goes
+into `.cid/rules.md`.
 
 ```
 ~/.consider-it-done/
   config.json                 settings for all repositories
   usage.json                  what Claude Code last reported of the limits of your plan
+  rules.md                    your own rules, for every repository
   prompts/                    your own versions of the agents' instructions
   worktrees/<run>/            where the implementer works
   runs/<run>/
@@ -572,6 +600,9 @@ the nearest folder above the test with a project or build file. Set it per repos
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.
+In your own text of the implementation, the review or `review-fixes`, `{{rules}}` stands where the
+[rules](#rules) go, and in that of `requests`, `{{lesson}}` where the implementer is asked for the
+lesson after the end; a text without them gets them at its end.
 
 The prompts of the implementer and the reviewer carry a few rules that hold in every codebase,
 under "Rules that hold in every codebase": a summary or doc comment says what something is for
@@ -667,7 +698,10 @@ release is the same for every system and is started with `dotnet`.
   the end of it, as cards with their answers. The field at the bottom answers them in your own
   words; while an agent works it reaches that agent at its next step; and once the run is done it
   takes it up again: the implementer does what you ask, and where that changes code the review
-  and the report follow again and an open pull request gets the new commits. The conversation is
+  and the report follow again and an open pull request gets the new commits. Where it fixed a
+  fault you found, a card asks whether to keep the lesson in it as a [rule](#rules) for the
+  repository, in a field where you can change its words first; what you write meanwhile is done
+  once you have decided. The conversation is
   the history of the run: what the agents wrote down stands where it happened. Decisions stand out,
   yours and theirs, such as where the implementer left the plan or why it did not fix a finding;
   a step you allowed an agent or refused it is none: it stands as a line between the bubbles;

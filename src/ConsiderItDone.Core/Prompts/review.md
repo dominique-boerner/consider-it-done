@@ -9,6 +9,8 @@ You do not change any files.
 
 {{requirements}}
 
+{{rules}}
+
 ## The change
 
 The complete diff is in this file; read it first:
@@ -34,6 +36,8 @@ broken by it.
   change sees only itself, so weigh how the files grew before it, where that is listed above.
   Say where the code belongs instead. Such a finding is `minor`, unless the change itself
   creates the problem.
+- A change that breaks one of the rules of this repository or of the user given above, where
+  there are any.
 - Changes nobody asked for.
 
 ## Rules that hold in every codebase
@@ -54,11 +58,14 @@ finding.
 
 - `summary`: your judgement in two or three sentences.
 - `findings`: each with `severity`, `file`, `line` where it applies, a short `title`, and a
-  `detail` that says what is wrong, why it matters, and what would put it right.
+  `detail` that says what is wrong, why it matters, and what would put it right. For a
+  change that breaks one of the rules, also `rule`: that rule, word for word. Leave `rule`
+  empty for every other finding.
 
 `blocking` means the change must not be merged like this: wrong behaviour, a missed
-requirement, a broken build or test, a security problem. `minor` means worth knowing and not
-worth another round on its own.
+requirement, a broken rule, a broken build or test, a security problem. `minor` means worth
+knowing and not worth another round on its own. A rule was kept on purpose, from a fault
+found before: breaking one is `blocking`.
 
 Report what you can show in the code. Do not pad the list: no findings is a valid result,
 and a finding you cannot point to a line for is probably not one.
