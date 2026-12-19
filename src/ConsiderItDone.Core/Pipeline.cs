@@ -1681,7 +1681,30 @@ public sealed class Pipeline
             ("diff_path", _store.FilePath(_state.Id, diffName)),
             ("growth", Texts.Grown(await Growth.OfAsync(_git, _state.BaseCommit, files, ct), await Growth.LinesAsync(_git, "HEAD", files, ct))),
             ("previous", previous));
-        return await ReviewerAsync(round, prompt, ct);
+        if (!_config.FailureReview) return await ReviewerAsync(round, prompt, ct);
+
+        // Both are asked before anything of the round is kept, so that a run taken up between the
+        // two asks both again rather than keeping the findings of the first twice.
+        var review = await AskReviewerAsync("review", round, prompt, Schemas.Review, ct);
+        _state.Stage(StageId.Review).Detail = "reviewing failure paths, races and stale state";
+        Publish();
+        var failures = await AskReviewerAsync(
+            "review-failures",
+            round,
+            _prompts.Fill("review-failures", ("requirements", requirements), ("diff_path", _store.FilePath(_state.Id, diffName)), ("previous", previous)),
+            Schemas.FailureReview,
+            ct);
+
+        // A finding without the scenario that proves it is a guess, and raises no work.
+        var guesses = failures.Findings.RemoveAll(finding => finding.Scenario.Trim().Length == 0);
+        _store.Write(_state.Id, $"review-{round}-failures.json", JsonSerializer.Serialize(failures, Json.Indented));
+        if (guesses > 0)
+            Journal(StageId.Review, JournalKind.Note, $"The reviewer of failure paths, races and stale state named {Count(guesses, "finding")} without a scenario; left out as a guess.");
+        var whole = new ReviewResult { Summary = review.Summary, Findings = [.. review.Findings, .. failures.Findings] };
+        Keep(round, whole);
+        Chat(StageId.Review, ChatKind.Result, Said(review), "review");
+        Chat(StageId.Review, ChatKind.Result, Said(failures), "review-failures");
+        return whole;
     }
 
     /// <summary>
@@ -1708,20 +1731,32 @@ public sealed class Pipeline
     /// <summary>A reviewer in a session of its own, kept in the files of the run, the journal and the conversation.</summary>
     private async Task<ReviewResult> ReviewerAsync(int round, string prompt, CancellationToken ct)
     {
+        var review = await AskReviewerAsync("review", round, prompt, Schemas.Review, ct);
+        Keep(round, review);
+        Chat(StageId.Review, ChatKind.Result, Said(review), "review");
+        return review;
+    }
+
+    /// <summary>A reviewer in a session of its own, its log kept with the run under its name.</summary>
+    private async Task<ReviewResult> AskReviewerAsync(string name, int round, string prompt, string schema, CancellationToken ct)
+    {
         // A new session every round: the reviewer must not inherit a view of the change.
-        var request = ReadOnly("review", "review", prompt, Schemas.Review, Guid.NewGuid().ToString()) with
+        var log = name == "review" ? $"review-{round}.jsonl" : $"review-{round}-{name["review-".Length..]}.jsonl";
+        var request = ReadOnly(name, "review", prompt, schema, Guid.NewGuid().ToString()) with
         {
             ExtraDirectories = [_store.RunDir(_state.Id)],
-            LogPath = _store.FilePath(_state.Id, Path.Combine("logs", $"review-{round}.jsonl")),
+            LogPath = _store.FilePath(_state.Id, Path.Combine("logs", log)),
         };
-        var review = await CallAsync<ReviewResult>(StageId.Review, request, ct);
+        return await CallAsync<ReviewResult>(StageId.Review, request, ct);
+    }
 
+    /// <summary>The findings of a round, numbered R1-1, R1-2 and so on, kept with the run and in the journal.</summary>
+    private void Keep(int round, ReviewResult review)
+    {
         for (var i = 0; i < review.Findings.Count; i++) review.Findings[i].Id = $"R{round}-{i + 1}";
         _store.Write(_state.Id, $"review-{round}.json", JsonSerializer.Serialize(review, Json.Indented));
         foreach (var finding in review.Findings)
             Journal(StageId.Review, JournalKind.Finding, Texts.Finding(finding), finding.Id);
-        Chat(StageId.Review, ChatKind.Result, Said(review), "review");
-        return review;
     }
 
     /// <summary>What the reviewer says of a round, in its words and with what it found.</summary>

@@ -501,6 +501,9 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>Where set, the message it gives for the commit that keeps a lesson, made from the lesson.</summary>
         public Func<string, string>? LessonMessage { get; init; }
 
+        /// <summary>What the reviewer of failure paths finds in its first round; nothing in later ones.</summary>
+        public List<Finding> FailureFindings { get; init; } = [];
+
         /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
         public HashSet<string> Rejects { get; init; } = [];
 
@@ -607,6 +610,13 @@ public abstract class PipelineTestBase : IDisposable
                     {
                         Summary = "Read it.",
                         Findings = [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Written before it is checked", Detail = "It writes the file and checks the word after.", Rule = BreaksRule }],
+                    };
+                    break;
+                case "review-failures":
+                    result = new ReviewResult
+                    {
+                        Summary = FailureFindings.Count > 0 ? "A write that fails half way." : "Nothing of this kind here.",
+                        Findings = Calls.Count(call => call.Name == "review-failures") == 1 ? FailureFindings : [],
                     };
                     break;
                 case "review" when request.Prompt.Contains(ReviewOfTheFixes):
@@ -725,4 +735,14 @@ public abstract class PipelineTestBase : IDisposable
                 ? before
                 : null;
     }
+}
+
+internal static class AgentCalls
+{
+    /// <summary>
+    /// The names of the calls, in order, without the reviewer of failure paths: it goes along with
+    /// every round of the review of the whole change, and the tests of the review follow it on their own.
+    /// </summary>
+    public static IEnumerable<string> Names(this IEnumerable<AgentRequest> calls) =>
+        calls.Where(call => call.Name != "review-failures").Select(call => call.Name);
 }

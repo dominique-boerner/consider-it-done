@@ -35,7 +35,7 @@ public sealed class PipelineResumeSessionTests : PipelineTestBase
 
         Assert.Equal(RunStatus.Done, saved.Status);
         Assert.Equal(1, again.Escalations);
-        Assert.Equal(["report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["report"], agent.Calls.Skip(before).Names());
         Assert.Equal(3, saved.Stage(StageId.Review).Round);
         Assert.Contains(_store.ReadJournal(state.Id), e => e is { Kind: JournalKind.Human, Text: "Accepted the change with blocking findings open: R3-1." });
     }
@@ -99,7 +99,7 @@ public sealed class PipelineResumeSessionTests : PipelineTestBase
         var resumed = agent.Calls[before];
         Assert.Equal(("analysis", true, session), (resumed.Name, resumed.Resume, resumed.SessionId));
         Assert.Contains("the program that ran you ended", resumed.Prompt);
-        Assert.Equal(["analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Names());
         var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md"));
         Assert.Contains("Q: Which greeting?", requirements);
         Assert.Contains("A: hello", requirements);
@@ -139,7 +139,7 @@ public sealed class PipelineResumeSessionTests : PipelineTestBase
         Assert.Equal(("implementation", true, session), (answered.Name, answered.Resume, answered.SessionId));
         Assert.Contains("Q: Bytes or lines?", answered.Prompt);
         Assert.Contains("A: hello", answered.Prompt);
-        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Names());
     }
 
     [Fact]
@@ -206,7 +206,7 @@ public sealed class PipelineResumeSessionTests : PipelineTestBase
         await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
 
         Assert.Equal(RunStatus.Done, saved.Status);
-        Assert.Equal(["report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["report"], agent.Calls.Skip(before).Names());
         Assert.Equal(2, saved.Stage(StageId.Review).Round);
         Assert.Equal(1, again.Publishes);
         Assert.Equal("Add greeting", saved.PrTitle);
@@ -243,7 +243,7 @@ public sealed class PipelineResumeSessionTests : PipelineTestBase
         Assert.Equal("review", review.Name);
         Assert.Contains("## Faults the tests do not notice", review.Prompt);
         Assert.Contains("- M2 [minor]", review.Prompt);
-        var fix = agent.Calls[before + 1];
+        var fix = agent.Calls.Skip(before + 1).First(call => call.Name != "review-failures");
         Assert.Equal("fix", fix.Name);
         Assert.Contains("R1-1", fix.Prompt);
         Assert.Contains("- M2 [minor]", fix.Prompt);

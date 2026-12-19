@@ -47,6 +47,13 @@ public sealed class CidConfig
     public bool FixMinorFindings { get; set; } = true;
 
     /// <summary>
+    /// Whether a second reviewer looks at every round of the whole change for failure paths, races
+    /// and stale state, beside the general one. Its findings join the round's, each with the
+    /// scenario that proves it. A repository whose changes have nothing of the kind can turn it off.
+    /// </summary>
+    public bool FailureReview { get; set; } = true;
+
+    /// <summary>
     /// The language the agents write in for the user: questions, the plan, what goes into the
     /// journal, and the pull request text. A name such as "German" or "Deutsch". Empty leaves it
     /// to the settings of Claude Code and, for the pull request, to the commit history. Commit

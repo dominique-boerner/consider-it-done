@@ -54,7 +54,7 @@ public sealed class PipelineCatchUpTests : PipelineTestBase
         Assert.Equal(RunStatus.Done, state.Status);
 
         // The implementer is told what came in, builds and tests it with its change, and the review comes after.
-        var names = agent.Calls.Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        var names = agent.Calls.Where(c => c.Name != "review-failures").Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
         Assert.Equal(["analysis", "analysis", "implementation", "catch-up", "review", "fix", "review", "fix", "report"], names);
         var catchUp = agent.Calls.Single(c => c.Prompt.Contains("## What came in on"));
         Assert.Contains("Add another file", catchUp.Prompt);
@@ -146,7 +146,7 @@ public sealed class PipelineCatchUpTests : PipelineTestBase
         // Asked once: the change came back to the review and the report, and would then be pushed as the user said.
         Assert.Equal(RunStatus.Aborted, state.Status);
         Assert.Equal(1, ui.Publishes);
-        var names = agent.Calls.Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        var names = agent.Calls.Where(c => c.Name != "review-failures").Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
         Assert.Equal(["report", "catch-up", "review"], names.Skip(names.IndexOf("report")).Take(3));
         Assert.Equal(2, names.Count(name => name == "report"));
         Assert.Single(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Decided, Text: "Push and open the pull request." });

@@ -170,7 +170,7 @@ public sealed class WidgetTests : IDisposable
         // What the user decided at a card stands out from what they wrote.
         Assert.Contains(said.OfType<DecisionMessage>(), decision => decision is { IsYours: true, Text: "Approved the plan.", Label: "DECISION" });
         Assert.DoesNotContain(said.OfType<YourMessage>(), message => message.Text == "Approved the plan.");
-        Assert.Equal(["Analyst", "Implementer", "Reviewer", "Implementer", "Reporter"], said.OfType<AgentMessage>().Select(message => message.Name));
+        Assert.Equal(["Analyst", "Implementer", "Reviewer", "Reviewer of failure paths", "Implementer", "Reporter"], said.OfType<AgentMessage>().Select(message => message.Name));
         Assert.Contains("The pull request is written: Add greeting", said.OfType<AgentMessage>().Last().Text);
         Assert.True(page.Selected.ShowsInput);
         Assert.Equal("Or ask for a change before anything is pushed …", page.Selected.Placeholder);
@@ -188,7 +188,7 @@ public sealed class WidgetTests : IDisposable
         // The widget hears of the end a moment after the page does.
         await Headless.Until(() => page.Selected?.Kind == RunKind.Done && widget.Status is null, "the end of the run");
         Assert.Empty(widget.Alerts);
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "report"], _agent.Calls);
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "review-failures", "fix", "report"], _agent.Calls);
 
         // Nobody had the panel open when it ended, so the card says that it did, until somebody looks.
         Assert.Equal("Done: Add a greeting", widget.StatusCard!.Title);
@@ -1093,7 +1093,7 @@ public sealed class WidgetTests : IDisposable
         Assert.False(run.WaitsForLimit);
         ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
         await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
-        Assert.Equal(["analysis", "analysis", "implementation", "implementation", "review", "fix", "report"], _agent.Calls);
+        Assert.Equal(["analysis", "analysis", "implementation", "implementation", "review", "review-failures", "fix", "report"], _agent.Calls);
         Assert.Contains(run.Conversation.Items.OfType<NoteMessage>(), note => note.Text.StartsWith("Stopped by the session limit of the plan at ", StringComparison.Ordinal) && note.Text.Contains("; went on at "));
     });
 
@@ -1150,7 +1150,7 @@ public sealed class WidgetTests : IDisposable
         ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
         await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
         Assert.Equal(id, run.Id);
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "report"], _agent.Calls);
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "review-failures", "fix", "report"], _agent.Calls);
         Assert.Single(page.Runs);
 
         // One whose process died without a word is at the top as well. Aborted, it ends for good and
@@ -2521,7 +2521,7 @@ public sealed class WidgetTests : IDisposable
 
         // What the agents are told can be opened too. A copy nobody changed is no text of the user's.
         var analyst = repositories.Instructions[0];
-        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer, from the second round", "Implementer, after a review", "Reviewer, of the fixes after the review", "Implementer, at your word", "Implementer, catching up", "Reporter"],
+        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer of failure paths", "Reviewer, from the second round", "Implementer, after a review", "Reviewer, of the fixes after the review", "Implementer, at your word", "Implementer, catching up", "Reporter"],
             repositories.Instructions.Select(instruction => instruction.Name));
         Assert.Equal("built in", analyst.State);
         var copy = analyst.Ensure();

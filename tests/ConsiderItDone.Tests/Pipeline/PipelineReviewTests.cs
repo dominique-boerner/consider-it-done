@@ -28,7 +28,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
         Assert.Equal(["Which greeting?"], ui.Asked);
 
         // The reviewer sent the change back once; the implementer fixed it in its own session.
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Names());
         var implementation = agent.Calls.Single(c => c.Name == "implementation");
         var fix = agent.Calls.First(c => c.Name == "fix");
 
@@ -156,7 +156,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
 
         Assert.Null(state.Error);
         Assert.Equal(RunStatus.Done, state.Status);
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "report"], agent.Calls.Names());
 
         // The implementer is told that a last reviewer follows, and to run the whole suite.
         var fix = agent.Calls.Single(c => c.Name == "fix").Prompt;
@@ -213,7 +213,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.Equal(
             ["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "review", "report"],
-            agent.Calls.Select(c => c.Name));
+            agent.Calls.Names());
 
         // It goes back as the findings of any round do, and the whole suite is asked for again.
         var back = agent.Calls.Where(c => c.Name == "fix").Last();
@@ -254,7 +254,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
         // The one round was the one that passed: what the review of the fixes finds that blocks goes to the user.
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.Equal(1, ui.Escalations);
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "report"], agent.Calls.Names());
         Assert.Contains(_store.ReadJournal(state.Id), e => e is { Kind: JournalKind.Human, Text: "Accepted the change with blocking findings open: R2-1." });
         Assert.Equal((StageStatus.Done, "1 finding left open"), (state.Stage(StageId.Review).Status, state.Stage(StageId.Review).Detail));
     }
@@ -269,7 +269,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
         await new Pipeline(_store, config, agent, new ScriptedUser(), state).RunAsync(_ct);
 
         Assert.Equal(RunStatus.Done, state.Status);
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "report"], agent.Calls.Names());
         Assert.DoesNotContain(_store.ReadJournal(state.Id), e => e.Text.Contains("after the review"));
         Assert.Equal(
             (StageStatus.Done, "1 minor finding", 1),
@@ -300,7 +300,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.Equal(
             ["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "review", "fix", "review", "report"],
-            agent.Calls.Select(c => c.Name));
+            agent.Calls.Names());
         var reviews = agent.Calls.Where(c => c.Name == "review").ToList();
         Assert.Equal([false, true, false, true], reviews.Select(review => review.Prompt.Contains(FakeAgent.ReviewOfTheFixes)));
         Assert.Contains("## Earlier rounds", reviews[2].Prompt);
@@ -368,5 +368,81 @@ public sealed class PipelineReviewTests : PipelineTestBase
         Assert.Equal(RunStatus.Failed, state.Status);
         Assert.Contains("boom", state.Error);
         Assert.Equal(StageStatus.Failed, state.Stage(StageId.Implementation).Status);
+    }
+
+    [Fact]
+    public async Task The_reviewer_of_failure_paths_reviews_each_round_beside_the_other_and_its_findings_reach_the_implementer_with_their_scenario()
+    {
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+            FailureFindings =
+            [
+                new Finding
+                {
+                    Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Written before it is checked", Detail = "Check the word first.",
+                    Scenario = "The write fails half way. The file is left empty. The next run reads an empty greeting.",
+                },
+                new Finding { Severity = "minor", File = "greeting.txt", Title = "Could race", Detail = "Two could write it.", Scenario = " " },
+            ],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+
+        // After the general reviewer, in each round of the whole change, read only and in a session of its own.
+        var names = agent.Calls.Select(call => call.Name).ToList();
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "review-failures", "fix", "review", "review-failures", "fix", "report"], names);
+        var first = agent.Calls.First(call => call.Name == "review-failures");
+        Assert.DoesNotContain("Edit", first.Tools!);
+        Assert.NotEqual(agent.Calls.First(call => call.Name == "review").SessionId, first.SessionId);
+        Assert.Contains("You ask only", first.Prompt);
+        Assert.Contains("review-1.diff", first.Prompt);
+        Assert.Contains("Which greeting?", first.Prompt);
+        Assert.Contains("\"scenario\"", first.JsonSchema);
+        Assert.EndsWith(Path.Combine("logs", "review-1-failures.jsonl"), first.LogPath);
+
+        // Its finding goes on with the round's, numbered after them and with its scenario; the one without one is a guess, and dropped.
+        var fix = agent.Calls.First(call => call.Name == "fix");
+        Assert.Contains("- R1-2 [blocking] greeting.txt:1: Written before it is checked", fix.Prompt);
+        Assert.Contains("  Scenario: The write fails half way. The file is left empty. The next run reads an empty greeting.", fix.Prompt);
+        Assert.DoesNotContain("Could race", fix.Prompt);
+        var kept = JsonSerializer.Deserialize<ReviewResult>(File.ReadAllText(_store.FilePath(state.Id, "review-1.json")), Json.Indented)!;
+        Assert.Equal(["R1-1", "R1-2"], kept.Findings.Select(finding => finding.Id));
+        var journal = _store.ReadJournal(state.Id).Select(entry => entry.Text).ToList();
+        Assert.Contains(journal, text => text.StartsWith("[blocking] greeting.txt:1: Written before it is checked. Check the word first. Scenario: The write fails", StringComparison.Ordinal));
+        Assert.Contains("The reviewer of failure paths, races and stale state named 1 finding without a scenario; left out as a guess.", journal);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Agent == "review-failures" && entry.Text.StartsWith("A write that fails half way.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_repository_that_turns_the_reviewer_of_failure_paths_off_is_reviewed_by_the_other_alone()
+    {
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), "{ \"failure_review\": false }");
+        await new Git(_repo).RunAsync(_ct, "add", ".cid.json");
+        await new Git(_repo).RunAsync(_ct, "commit", "-q", "-m", "No failure review");
+        var config = CidConfig.Load(_store, _repo);
+        Assert.False(config.FailureReview);
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.DoesNotContain(agent.Calls, call => call.Name == "review-failures");
+        Assert.True(new CidConfig().FailureReview);
+    }
+
+    [Fact]
+    public void The_reviewer_of_failure_paths_asks_for_a_scenario_and_says_quickly_where_there_is_nothing_of_the_kind()
+    {
+        var prompt = Regex.Replace(Prompts.BuiltIn("review-failures"), @"\s+", " ");
+        foreach (var asked in new[] { "fails half way", "Two at once", "go stale", "which one wins", "Retries, timeouts and cancellation" })
+            Assert.Contains(asked, prompt);
+        Assert.Contains("say \"Nothing of this kind here.\" and return no findings", prompt);
+        Assert.Contains("A finding without a scenario you can write down is a guess: leave it out.", prompt);
+        Assert.Contains("review-failures", Prompts.Names);
     }
 }

@@ -34,7 +34,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
 
         // The implementer resolved the conflicts in its session; as that changed the change, it was
         // reviewed and written up again, and nobody was asked before the push: the pull request is open.
-        var names = agent.Calls.Skip(before).Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        var names = agent.Calls.Skip(before).Where(c => c.Name != "review-failures").Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
         Assert.Equal(["catch-up", "review", "fix", "report"], names);
         Assert.Contains("- greeting.txt", agent.Calls[before].Prompt);
         Assert.Equal((published.ImplementerSession, true), (agent.Calls[before].SessionId, agent.Calls[before].Resume));
@@ -89,7 +89,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
         // The implementer built and tested the two together and changed nothing: the change is the one reviewed.
         Assert.Null(run.Error);
         Assert.Equal(RunStatus.Done, run.Status);
-        Assert.Equal(["catch-up"], agent.Calls.Skip(before).Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name));
+        Assert.Equal(["catch-up"], agent.Calls.Skip(before).Where(c => c.Name != "review-failures").Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name));
         Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", tip, run.Branch)).Code);
 
         // What was pushed before stays: the branch of a pull request is merged into, not rebased.
@@ -134,7 +134,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
         // The first merge fit as it was; the second did not, so the change was reviewed and written up before it went out.
         Assert.Null(run.Error);
         Assert.Equal(RunStatus.Done, run.Status);
-        var names = agent.Calls.Skip(before).Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        var names = agent.Calls.Skip(before).Where(c => c.Name != "review-failures").Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
         Assert.Equal(["catch-up", "catch-up", "review", "fix", "report"], names);
         Assert.All(run.Stages, stage => Assert.Equal(StageStatus.Done, stage.Status));
         Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", later!, run.Branch)).Code);

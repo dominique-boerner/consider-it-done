@@ -410,6 +410,7 @@ public sealed class InstructionEntry : Observable
         ("implementation", "Implementer", "Builds what the requirements say."),
         ("mutation", "Mutation tester", "Proposes faults in the changed code that the tests should notice. Only where mutation testing is on."),
         ("review", "Reviewer", "Checks the change against the requirements."),
+        ("review-failures", "Reviewer of failure paths", "Asks what happens when something fails half way, when two do it at once, and when something waits. Beside the reviewer, in every round."),
         ("review-previous", "Reviewer, from the second round", "What it is told about the rounds before."),
         ("fix", "Implementer, after a review", "Fixes what the reviewer found, or says why not."),
         ("review-fixes", "Reviewer, of the fixes after the review", "Checks what the implementer changed for the findings after the review passed."),

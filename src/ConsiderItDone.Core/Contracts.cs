@@ -172,6 +172,12 @@ public sealed class Finding
     /// <summary>The rule of the repository or of the user that the change breaks, word for word; empty for every other finding.</summary>
     public string Rule { get; set; } = "";
 
+    /// <summary>
+    /// What happens, in which order, and what comes out wrong: what the reviewer of failure paths,
+    /// races and stale state proves a finding by. Empty for a finding of any other reviewer.
+    /// </summary>
+    public string Scenario { get; set; } = "";
+
     public bool IsBlocking => string.Equals(Severity, "blocking", StringComparison.OrdinalIgnoreCase);
 
     public string Location => string.IsNullOrEmpty(File) ? "" : Line is { } line ? $"{File}:{line}" : File;
@@ -268,6 +274,22 @@ public static class Schemas
             "detail":{"type":"string"},
             "rule":{"type":"string"}},
             "required":["severity","file","title","detail"]}}},
+         "required":["summary","findings"]}
+        """;
+
+    /// <summary>What the reviewer of failure paths, races and stale state returns: a finding has its scenario.</summary>
+    public const string FailureReview = """
+        {"type":"object","properties":{
+          "summary":{"type":"string"},
+          "findings":{"type":"array","items":{"type":"object","properties":{
+            "previous_id":{"type":["string","null"]},
+            "severity":{"type":"string","enum":["blocking","minor"]},
+            "file":{"type":"string"},
+            "line":{"type":["integer","null"]},
+            "title":{"type":"string"},
+            "detail":{"type":"string"},
+            "scenario":{"type":"string"}},
+            "required":["severity","file","title","detail","scenario"]}}},
          "required":["summary","findings"]}
         """;
 

@@ -43,7 +43,7 @@ public sealed class AgentMessage : ChatItem
             "analysis" => StageMark.Search,
             "implementation" or "fix" => StageMark.Code,
             "mutation" => StageMark.Flask,
-            "review" => StageMark.Bubble,
+            "review" or "review-failures" => StageMark.Bubble,
             "report" => StageMark.Doc,
             _ => StageMark.Dot,
         };
@@ -149,6 +149,7 @@ public sealed class AgentMessage : ChatItem
         "implementation" or "fix" => "Implementer",
         "mutation" => "Mutation",
         "review" => "Reviewer",
+        "review-failures" => "Reviewer of failure paths",
         "report" => "Reporter",
         _ => agent,
     };

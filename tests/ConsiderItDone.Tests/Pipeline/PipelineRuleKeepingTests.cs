@@ -32,7 +32,7 @@ public sealed class PipelineRuleKeepingTests : PipelineTestBase
         Assert.Equal(RunStatus.Interrupted, saved.Status);
         Assert.Equal((StageStatus.Waiting, AskKind.Rule), (saved.Stage(StageId.Implementation).Status, saved.Stage(StageId.Implementation).Asking));
         Assert.Equal([Lesson, other], JsonSerializer.Deserialize<List<ProposedRule>>(File.ReadAllText(_store.FilePath(state.Id, "lessons.json")), Json.Indented)!.Select(lesson => lesson.Text));
-        Assert.Equal(["fix"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix"], agent.Calls.Skip(before).Names());
 
         // Taken up again: the same lessons, asked again one after the other, kept, and then the fix and the rules are reviewed and written up.
         var again = new ScriptedUser { Rule = _ => new RuleDecision(true) };
@@ -41,7 +41,7 @@ public sealed class PipelineRuleKeepingTests : PipelineTestBase
         Assert.Null(saved.Error);
         Assert.Equal(RunStatus.Done, saved.Status);
         Assert.Equal([Lesson, other], again.Proposed);
-        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Names());
         Assert.EndsWith($"- {Lesson}\n- {other}\n", await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:.cid/rules.md"));
         Assert.Contains(Lesson, agent.Calls.Last(c => c.Name == "review").Prompt);
         Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
@@ -103,7 +103,7 @@ public sealed class PipelineRuleKeepingTests : PipelineTestBase
         Assert.Null(saved.Error);
         Assert.Equal(RunStatus.Done, saved.Status);
         Assert.Equal([Lesson, other], again.Proposed);
-        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Names());
         Assert.Equal(
             Rules.Heading + "\n" + (keptAgain ? $"- {Lesson}\n" : "") + $"- {other}\n",
             await git.RunAsync(_ct, "show", $"{saved.Branch}:.cid/rules.md"));

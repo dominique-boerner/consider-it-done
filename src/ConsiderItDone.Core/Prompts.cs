@@ -26,7 +26,7 @@ public sealed partial class Prompts(RunStore store, string repoRoot)
     private static partial Regex Placeholder();
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
-    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "review-fixes", "requests", "catch-up", "report"];
+    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-failures", "review-previous", "fix", "review-fixes", "requests", "catch-up", "report"];
 
     /// <summary>Where the user's own text for an instruction lies, if there is one; it holds for every repository.</summary>
     public static string HomePath(RunStore store, string name) => Path.Combine(store.Home, "prompts", name + ".md");
@@ -400,6 +400,7 @@ public static partial class Texts
             if (finding.Location.Length > 0) text.Append($" {finding.Location}");
             text.AppendLine($": {finding.Title}");
             text.AppendLine($"  {finding.Detail.ReplaceLineEndings("\n  ")}");
+            if (finding.Scenario.Trim() is { Length: > 0 } scenario) text.AppendLine($"  Scenario: {scenario.ReplaceLineEndings("\n  ")}");
             if (BrokenRule(finding) is { Length: > 0 } rule) text.AppendLine($"  {rule}");
         }
 
@@ -410,7 +411,8 @@ public static partial class Texts
     {
         var location = finding.Location.Length > 0 ? $" {finding.Location}" : "";
         var rule = BrokenRule(finding) is { Length: > 0 } broken ? $" {broken}" : "";
-        return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}{rule}";
+        var scenario = finding.Scenario.Trim() is { Length: > 0 } happens ? $" Scenario: {happens}" : "";
+        return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}{scenario}{rule}";
     }
 
     /// <summary>"Breaks the rule: …", for a finding that names a rule of the repository or of the user; empty for any other.</summary>
