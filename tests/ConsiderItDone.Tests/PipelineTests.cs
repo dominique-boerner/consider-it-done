@@ -2556,6 +2556,41 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task A_run_whose_task_was_removed_from_the_queue_meanwhile_ends_as_it_ended_and_says_so()
+    {
+        const string gone = "SHOP-1 is no longer in the queue: it was removed meanwhile. The queue was left as it is.";
+
+        // Removed by force while the run of Alex worked it; the run is then done, with its pull request.
+        var queue = new FakeQueue { Gone = true };
+        var done = await QueuedAsync();
+        var pipeline = new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), done, queue: Client(queue));
+        await pipeline.RunAsync(_ct);
+
+        Assert.Equal((RunStatus.Done, (string?)null), (done.Status, done.Error));
+        Assert.Equal(RunStatus.Done, _store.Load(done.Id)!.Status);
+        Assert.Equal(("POST", "/tasks/t1/done"), (Assert.Single(queue.Told).Method, queue.Told[0].Path));
+        Assert.Contains(_store.ReadChat(done.Id), entry => entry is { Kind: ChatKind.Note, Text: gone });
+        Assert.Contains(_store.ReadJournal(done.Id), entry => entry is { Kind: JournalKind.Note, Text: gone });
+        Assert.Equal(gone, pipeline.QueueTold);
+        Assert.DoesNotContain(_store.ReadJournal(done.Id), entry => entry.Text.StartsWith("The queue could not be told", StringComparison.Ordinal));
+
+        // Aborted, it has nothing left to give back, and stays aborted.
+        var removed = new FakeQueue { Gone = true };
+        var aborted = await QueuedAsync();
+        var stopped = new Pipeline(
+            _store, new CidConfig(), new FakeAgent(), new ScriptedUser { Plan = new PlanDecision(PlanChoice.Abort) }, aborted, queue: Client(removed));
+        await stopped.RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Aborted, aborted.Status);
+        Assert.Equal(RunStatus.Aborted, _store.Load(aborted.Id)!.Status);
+        Assert.Equal("/tasks/t1/release", Assert.Single(removed.Told).Path);
+        Assert.Contains(_store.ReadChat(aborted.Id), entry => entry is { Kind: ChatKind.Note, Text: gone });
+        Assert.Contains(_store.ReadJournal(aborted.Id), entry => entry is { Kind: JournalKind.Note, Text: gone });
+        Assert.Equal(gone, stopped.QueueTold);
+        Assert.DoesNotContain(_store.ReadJournal(aborted.Id), entry => entry.Text.StartsWith("The queue could not be told", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task A_queue_that_cannot_be_reached_leaves_the_run_done_and_says_so_in_the_journal()
     {
         var state = await QueuedAsync();
@@ -2668,6 +2703,9 @@ public sealed class PipelineTests : IDisposable
         /// <summary>Where set, it answers only once this is through, as a queue that is slow.</summary>
         public TaskCompletionSource? Holds { get; init; }
 
+        /// <summary>The task is no longer in the queue: it was removed meanwhile.</summary>
+        public bool Gone { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (Unreachable) throw new HttpRequestException("No such host is known.");
@@ -2676,6 +2714,8 @@ public sealed class PipelineTests : IDisposable
             var path = request.RequestUri!.AbsolutePath;
             lock (Told) Told.Add((request.Method.Method, path, body));
             if (Holds is { } held) await held.Task.WaitAsync(ct);
+            if (Gone)
+                return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("""{"error": "There is no task t1."}""") };
             if (Meanwhile is not null)
                 return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(JsonSerializer.Serialize(Meanwhile, Json.Line)) };
 

@@ -2,12 +2,20 @@ using ConsiderItDone.Core;
 
 namespace ConsiderItDone.Meerkat.ViewModels;
 
-/// <summary>An open task of the queue, as the section lists it, in the repository it is for.</summary>
+/// <summary>
+/// An open task of the queue, as the section lists it, in the repository it is for. Its menu takes
+/// it out of the queue, after asking.
+/// </summary>
 public sealed class QueueEntry : Observable
 {
     private bool _taking;
+    private bool _menuOpen;
+    private bool _askingRemove;
+    private bool _removing;
 
-    public QueueEntry(QueueTask task, RepositoryChoice repository, Action<QueueEntry> take, Func<bool> canTake, Action<Uri> openUrl)
+    /// <param name="canTake">Whether the section takes or removes anything now: one at a time.</param>
+    public QueueEntry(
+        QueueTask task, RepositoryChoice repository, Action<QueueEntry> take, Func<bool> canTake, Action<Uri> openUrl, Action<QueueEntry> remove)
     {
         Task = task;
         Repository = repository;
@@ -18,6 +26,13 @@ public sealed class QueueEntry : Observable
         var link = Uri.TryCreate(task.Link, UriKind.Absolute, out var address) && address.Scheme is "http" or "https" ? address : null;
         HasLink = link is not null;
         OpenLink = new Command(() => openUrl(link!), () => HasLink);
+        AskRemove = new Command(() =>
+        {
+            IsMenuOpen = false;
+            IsAskingRemove = true;
+        }, canTake);
+        Keep = new Command(() => IsAskingRemove = false);
+        Remove = new Command(() => remove(this), canTake);
     }
 
     public QueueTask Task { get; }
@@ -48,14 +63,52 @@ public sealed class QueueEntry : Observable
         get => _taking;
         set => Set(ref _taking, value);
     }
+
+    /// <summary>Whether its menu is open; the button that opens it and the menu itself both set it.</summary>
+    public bool IsMenuOpen
+    {
+        get => _menuOpen;
+        set => Set(ref _menuOpen, value);
+    }
+
+    /// <summary>Asks first: taking a task out of the queue is said twice, as it cannot be brought back.</summary>
+    public Command AskRemove { get; }
+
+    public Command Keep { get; }
+
+    /// <summary>Takes it out of the queue for good.</summary>
+    public Command Remove { get; }
+
+    /// <summary>While it is asked whether the task is to go.</summary>
+    public bool IsAskingRemove
+    {
+        get => _askingRemove;
+        private set => Set(ref _askingRemove, value);
+    }
+
+    /// <summary>While this one is being taken out of the queue.</summary>
+    public bool IsRemoving
+    {
+        get => _removing;
+        set => Set(ref _removing, value);
+    }
+
+    /// <summary>Whether Take and Remove can be pressed: not while the section takes or removes another one.</summary>
+    internal void RefreshCommands()
+    {
+        Take.Refresh();
+        AskRemove.Refresh();
+        Remove.Refresh();
+    }
 }
 
 /// <summary>
 /// The section "In the queue" below the runs: the open tasks of the queue of the user's
 /// configuration for the repositories in the settings, matched by the address of their remote.
 /// Nothing is taken until the user presses Take; then the task is taken, one at a time, and its run
-/// joins the list as every other run does. Asked when the widget starts, when its repositories
-/// change, and every half minute while the page is watched. Everything here is called on the UI thread.
+/// joins the list as every other run does. A task that should not be worked is taken out of the
+/// queue from its menu, after asking. Asked when the widget starts, when its repositories change,
+/// and every half minute while the page is watched. Everything here is called on the UI thread.
 /// </summary>
 public sealed class QueueViewModel : Observable
 {
@@ -70,7 +123,7 @@ public sealed class QueueViewModel : Observable
     private IReadOnlyList<RepositoryChoice> _repositories = [];
     private IReadOnlyList<QueueEntry> _tasks = [];
     private bool _set;
-    private bool _taking;
+    private bool _busy;
     private bool _refreshing;
     private bool _again;
     private string _problem = "";
@@ -126,7 +179,10 @@ public sealed class QueueViewModel : Observable
 
     public bool HasProblem => Problem.Length > 0;
 
-    /// <summary>What came of the last Take where it did not start a run: someone else was faster, or the run could not be set up.</summary>
+    /// <summary>
+    /// What came of the last Take where it did not start a run, or of the last Remove where the task
+    /// stayed: someone else was faster, the run could not be set up, or the queue could not be reached.
+    /// </summary>
     public string Message
     {
         get => _message;
@@ -138,14 +194,14 @@ public sealed class QueueViewModel : Observable
 
     public bool HasMessage => Message.Length > 0;
 
-    /// <summary>While a task is being taken. One at a time: the others wait meanwhile.</summary>
-    public bool IsTaking
+    /// <summary>While a task is being taken or taken out of the queue. One at a time: the others wait meanwhile.</summary>
+    public bool IsBusy
     {
-        get => _taking;
+        get => _busy;
         private set
         {
-            if (!Set(ref _taking, value)) return;
-            foreach (var entry in Tasks) entry.Take.Refresh();
+            if (!Set(ref _busy, value)) return;
+            foreach (var entry in Tasks) entry.RefreshCommands();
         }
     }
 
@@ -185,7 +241,8 @@ public sealed class QueueViewModel : Observable
                 if (!read.Tasks.Select(found => Shown(found.Task, found.Repository)).SequenceEqual(Tasks.Select(entry => Shown(entry.Task, entry.Repository))))
                 {
                     Tasks = read.Tasks
-                        .Select(found => new QueueEntry(found.Task, found.Repository, entry => _ = TakeAsync(entry), () => !IsTaking, _openUrl))
+                        .Select(found => new QueueEntry(
+                            found.Task, found.Repository, entry => _ = TakeAsync(entry), () => !IsBusy, _openUrl, entry => _ = RemoveAsync(entry)))
                         .ToList();
                 }
             }
@@ -266,8 +323,8 @@ public sealed class QueueViewModel : Observable
     /// </summary>
     internal async Task TakeAsync(QueueEntry entry)
     {
-        if (IsTaking) return;
-        IsTaking = true;
+        if (IsBusy) return;
+        IsBusy = true;
         entry.IsTaking = true;
         Message = "";
         var name = entry.Task.Name;
@@ -310,7 +367,39 @@ public sealed class QueueViewModel : Observable
         finally
         {
             entry.IsTaking = false;
-            IsTaking = false;
+            IsBusy = false;
+            await RefreshAsync();
+        }
+    }
+
+    /// <summary>
+    /// Takes a task out of the queue on the user's word, after they were asked. The section lists
+    /// only open tasks, so it never takes out one that someone has: taken meanwhile, it stays, and
+    /// who has it is said. Gone already, it leaves the section all the same.
+    /// </summary>
+    internal async Task RemoveAsync(QueueEntry entry)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        entry.IsRemoving = true;
+        Message = "";
+        var name = entry.Task.Name;
+        try
+        {
+            var queue = await Task.Run(() => QueueClient.From(CidConfig.Load(_store, entry.Repository.Path), _http));
+            if (queue is null) return;
+
+            if (await queue.RemoveAsync(entry.Task.Id, force: false, CancellationToken.None) is { Accepted: false } kept)
+                Message = $"{kept.Task.TakenBy} took {name} meanwhile; it stays in the queue.";
+        }
+        catch (PipelineException e)
+        {
+            Message = e.Message;
+        }
+        finally
+        {
+            entry.IsRemoving = false;
+            IsBusy = false;
             await RefreshAsync();
         }
     }

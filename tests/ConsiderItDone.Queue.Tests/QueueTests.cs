@@ -238,7 +238,7 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
-    public async Task A_task_posted_with_a_key_and_a_link_is_worked_under_them_and_each_post_is_a_task_of_its_own()
+    public async Task A_task_posted_with_a_key_and_a_link_is_worked_under_them_and_posted_again_is_the_same_task()
     {
         // As a rule of an issue tracker posts it, with what it knows of the issue; the queue knows no tracker.
         var posted = $$"""
@@ -258,12 +258,113 @@ public sealed class QueueTests : IDisposable
         Assert.Equal("# SHOP-123: Pay by invoice\n\nCustomers ask for it.\n\nhttps://issues.example.com/SHOP-123", task.RunTask());
         Assert.StartsWith("shop-123-pay-by-invoice", Pipeline.Slug(task.RunTask()));
 
-        // Posted again, it is a task of its own: one POST takes one task.
-        Assert.Equal(HttpStatusCode.Created, (await _http.PostAsync("/tasks", Body(posted))).StatusCode);
-        Assert.Equal(2, (await Read<List<QueueTask>>(await _http.GetAsync("/tasks?status=open"))).Count);
+        // Posted again, as a rule does for an issue that comes by twice, it is the same task: one key is one task.
+        var again = await _http.PostAsync("/tasks", Body(posted));
+        Assert.Equal((HttpStatusCode.OK, task.Id), (again.StatusCode, (await Read<QueueTask>(again)).Id));
+        Assert.Equal(task.Id, Assert.Single(await Read<List<QueueTask>>(await _http.GetAsync("/tasks?status=open"))).Id);
 
         // There is no other way in.
         Assert.Equal(HttpStatusCode.NotFound, (await _http.PostAsync($"/jira?repository={Uri.EscapeDataString(Shop)}", Body(posted))).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_key_whose_task_is_open_or_taken_is_one_task_and_comes_again_once_it_is_done()
+    {
+        async Task<(HttpStatusCode Status, QueueTask Task)> PostAsync(string repository, string key, string title = "Pay by invoice")
+        {
+            var answer = await _http.PostAsync("/tasks", Body($$"""{ "repository": "{{repository}}", "title": "{{title}}", "key": "{{key}}" }"""));
+            return (answer.StatusCode, await Read<QueueTask>(answer));
+        }
+
+        var (created, task) = await PostAsync(Shop, "SHOP-123");
+        Assert.Equal(HttpStatusCode.Created, created);
+
+        // The same key, in other letters or from the SSH address of the same repository: the task there is, as it is.
+        var (again, same) = await PostAsync(Shop, "SHOP-123", "Pay by invoice, once more");
+        Assert.Equal((HttpStatusCode.OK, task.Id, "Pay by invoice"), (again, same.Id, same.Title));
+        Assert.Equal((HttpStatusCode.OK, task.Id), ((await PostAsync(Shop, " shop-123 ")).Status, (await PostAsync(Shop, "shop-123")).Task.Id));
+        Assert.Equal((HttpStatusCode.OK, task.Id), ((await PostAsync("git@github.com:team/shop.git", "SHOP-123")).Status, (await PostAsync("ssh://git@github.com/Team/Shop", "SHOP-123")).Task.Id));
+
+        // Another repository may have a key of the same name: a task of its own.
+        var (elsewhere, theirs) = await PostAsync("https://github.com/team/web.git", "SHOP-123");
+        Assert.Equal(HttpStatusCode.Created, elsewhere);
+        Assert.NotEqual(task.Id, theirs.Id);
+
+        // Taken, it is still the one task of its key.
+        await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Alex" }"""));
+        var (taken, held) = await PostAsync(Shop, "SHOP-123");
+        Assert.Equal((HttpStatusCode.OK, task.Id, QueueTaskStatus.Taken, "Alex"), (taken, held.Id, held.Status, held.TakenBy));
+
+        // Done, the key comes again as a new task, as for an issue that was opened again.
+        await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "by": "Alex" }"""));
+        var (reopened, anew) = await PostAsync(Shop, "SHOP-123");
+        Assert.Equal((HttpStatusCode.Created, QueueTaskStatus.Open), (reopened, anew.Status));
+        Assert.NotEqual(task.Id, anew.Id);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(Shop, "SHOP-123")).Status);
+
+        // Without a key, every POST is a task of its own.
+        Assert.Equal(HttpStatusCode.Created, (await PostAsync(Shop, "", "Add a dark theme")).Status);
+        Assert.Equal(HttpStatusCode.Created, (await PostAsync(Shop, "", "Add a dark theme")).Status);
+        Assert.Equal(4, (await Read<List<QueueTask>>(await _http.GetAsync("/tasks?status=open"))).Count);
+    }
+
+    [Fact]
+    public async Task Of_many_who_post_the_same_key_at_the_same_moment_on_two_servers_of_one_folder_one_makes_the_task()
+    {
+        var folder = Path.Combine(_root, "shared");
+        QueueStore[] stores = [new(folder), new(folder)];
+
+        const int senders = 8;
+        using var ready = new Barrier(senders);
+        var answers = await Task.WhenAll(Enumerable.Range(0, senders).Select(i => Task.Factory.StartNew(() =>
+        {
+            ready.SignalAndWait();
+            return stores[i % 2].Add(Shop, $"Pay by invoice ({i})", "", "SHOP-123", null);
+        }, TaskCreationOptions.LongRunning)));
+
+        // One made it, and everyone is answered with that one.
+        var made = Assert.Single(answers, answer => answer.Accepted);
+        Assert.All(answers, answer => Assert.Equal(made.Task.Id, answer.Task.Id));
+        Assert.Equal(made.Task.Id, Assert.Single(new QueueStore(folder).List()).Id);
+    }
+
+    [Fact]
+    public async Task An_open_or_a_done_task_is_removed_and_a_taken_one_only_with_force()
+    {
+        // Sent by mistake: gone, from the list and by its id.
+        var mistake = await AddAsync("Sent by mistake");
+        var removed = await _http.DeleteAsync($"/tasks/{mistake.Id}");
+        Assert.Equal((HttpStatusCode.OK, mistake.Id), (removed.StatusCode, (await Read<QueueTask>(removed)).Id));
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.GetAsync($"/tasks/{mistake.Id}")).StatusCode);
+        Assert.Empty(await Read<List<QueueTask>>(await _http.GetAsync("/tasks")));
+
+        // Done long ago: it no longer stands in the list either.
+        var done = await AddAsync("Export as CSV");
+        await _http.PostAsync($"/tasks/{done.Id}/done", Body("{}"));
+        Assert.Equal(HttpStatusCode.OK, (await _http.DeleteAsync($"/tasks/{done.Id}")).StatusCode);
+
+        // Taken: a run works on it, so it stays, and who has it is said; only by force does it go.
+        var taken = await AddAsync("Add a dark theme");
+        await _http.PostAsync($"/tasks/{taken.Id}/take", Body("""{ "by": "Alex" }"""));
+        var refused = await _http.DeleteAsync($"/tasks/{taken.Id}");
+        Assert.Equal((HttpStatusCode.Conflict, "Alex"), (refused.StatusCode, (await Read<QueueTask>(refused)).TakenBy));
+        Assert.Equal(HttpStatusCode.Conflict, (await _http.DeleteAsync($"/tasks/{taken.Id}?force=false")).StatusCode);
+        Assert.Equal(QueueTaskStatus.Taken, (await Read<QueueTask>(await _http.GetAsync($"/tasks/{taken.Id}"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.DeleteAsync($"/tasks/{taken.Id}?force=maybe")).StatusCode);
+
+        var forced = await _http.DeleteAsync($"/tasks/{taken.Id}?force=true");
+        Assert.Equal((HttpStatusCode.OK, "Alex"), (forced.StatusCode, (await Read<QueueTask>(forced)).TakenBy));
+        Assert.Empty(await Read<List<QueueTask>>(await _http.GetAsync("/tasks")));
+
+        // What is not there cannot go: once more, or never there.
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.DeleteAsync($"/tasks/{taken.Id}?force=true")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.DeleteAsync("/tasks/nothing")).StatusCode);
+
+        // And the token is needed for it, as for everything else.
+        var bare = _servers[0].CreateClient();
+        var kept = await AddAsync("Pay by invoice");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await bare.DeleteAsync($"/tasks/{kept.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync($"/tasks/{kept.Id}")).StatusCode);
     }
 
     [Fact]
@@ -288,7 +389,7 @@ public sealed class QueueTests : IDisposable
     public void A_change_that_cannot_be_written_is_not_held_either()
     {
         var store = new QueueStore(Path.Combine(_root, "held"), wait: TimeSpan.FromSeconds(1));
-        var task = store.Add(Shop, "Add a dark theme", "", "", null);
+        var task = store.Add(Shop, "Add a dark theme", "", "", null).Task;
 
         // While someone reads the file for longer than the queue waits, as a backup may, taking it is
         // made but cannot be written at its end; it fails, and the task stays open for anyone.
@@ -383,7 +484,7 @@ public sealed class QueueTests : IDisposable
         // Two stores on one folder, as two servers would be: nothing in the process keeps them apart, only the file.
         var folder = Path.Combine(_root, "shared");
         QueueStore[] stores = [new(folder), new(folder)];
-        var task = stores[0].Add(Shop, "Add a dark theme", "", "", null);
+        var task = stores[0].Add(Shop, "Add a dark theme", "", "", null).Task;
 
         const int takers = 8;
         using var ready = new Barrier(takers);
@@ -545,7 +646,7 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
-    public async Task The_client_of_cid_lists_takes_gives_back_and_says_done()
+    public async Task The_client_of_cid_lists_takes_gives_back_says_done_and_removes()
     {
         var task = await AddAsync("Add a dark theme");
         var queue = new QueueClient(_servers[0].CreateClient(), "http://localhost/", Token);
@@ -558,13 +659,26 @@ public sealed class QueueTests : IDisposable
         Assert.False(theirs.Accepted);
         Assert.Equal("Alex", theirs.Task.TakenBy);
 
-        Assert.False((await queue.ReleaseAsync(task.Id, "Kim", default)).Accepted);
-        Assert.True((await queue.ReleaseAsync(task.Id, "Alex", default)).Accepted);
+        Assert.False((await queue.ReleaseAsync(task.Id, "Kim", default))!.Accepted);
+        Assert.True((await queue.ReleaseAsync(task.Id, "Alex", default))!.Accepted);
         await queue.TakeAsync(task.Id, "Kim", default);
-        Assert.False((await queue.DoneAsync(task.Id, "Alex", "20261219-0900-add", null, default)).Accepted);
+        Assert.False((await queue.DoneAsync(task.Id, "Alex", "20261219-0900-add", null, default))!.Accepted);
         var done = await queue.DoneAsync(task.Id, "Kim", "20261219-0900-add", null, default);
-        Assert.True(done.Accepted);
+        Assert.True(done!.Accepted);
         Assert.Equal((QueueTaskStatus.Done, "Kim", (string?)null), (done.Task.Status, done.Task.TakenBy, done.Task.PrUrl));
+
+        // Taken out of the queue: one that someone has only by force, and then it is gone for whoever tells the queue about it.
+        var other = await AddAsync("Export as CSV");
+        await queue.TakeAsync(other.Id, "Alex", default);
+        var kept = await queue.RemoveAsync(other.Id, force: false, default);
+        Assert.Equal((false, QueueTaskStatus.Taken, "Alex"), (kept!.Accepted, kept.Task.Status, kept.Task.TakenBy));
+        var removed = await queue.RemoveAsync(other.Id, force: true, default);
+        Assert.Equal((true, other.Id), (removed!.Accepted, removed.Task.Id));
+        Assert.Null(await queue.RemoveAsync(other.Id, force: true, default));
+        Assert.Null(await queue.DoneAsync(other.Id, "Alex", "20261219-1000-export", null, default));
+        Assert.Null(await queue.ReleaseAsync(other.Id, "Alex", default));
+        Assert.True((await queue.RemoveAsync(task.Id, force: false, default))!.Accepted);
+        Assert.Empty(await queue.ListAsync(default));
 
         // What goes wrong is said in a sentence for the user.
         var refused = await Assert.ThrowsAsync<PipelineException>(() => new QueueClient(_servers[0].CreateClient(), "http://localhost", "guessed").ListAsync(default));

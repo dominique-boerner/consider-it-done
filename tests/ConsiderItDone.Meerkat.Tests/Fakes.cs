@@ -69,17 +69,17 @@ internal sealed class FakeApp : IMeerkatApp, IMeerkatNotes, IContributions<NoteC
 }
 
 /// <summary>
-/// Plays the queue of a team: holds tasks, lists those asked for, and takes, gives back and marks
-/// done as the queue does. Notes everything it was told.
+/// Plays the queue of a team: holds tasks, lists those asked for, and takes, gives back, marks
+/// done and removes as the queue does. Notes everything it was told.
 /// </summary>
 internal sealed class FakeQueue : HttpMessageHandler
 {
     public List<QueueTask> Tasks { get; } = [];
 
-    /// <summary>What was asked of it, as "POST /tasks/t1/take by Test".</summary>
+    /// <summary>What was asked of it, as "POST /tasks/t1/take by Test" or "DELETE /tasks/t1?force=true".</summary>
     public List<string> Told { get; } = [];
 
-    /// <summary>Someone took every task meanwhile, as another developer who was a moment faster.</summary>
+    /// <summary>Someone took every task meanwhile, as another developer who was a moment faster: before it is taken, or removed.</summary>
     public string? TakenMeanwhileBy { get; set; }
 
     /// <summary>Where set, being told that a task is done is answered only once this is through, as by a queue that is slow.</summary>
@@ -94,7 +94,8 @@ internal sealed class FakeQueue : HttpMessageHandler
         var path = request.RequestUri!.AbsolutePath;
         var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken)) as JsonObject;
         var by = body?["by"]?.GetValue<string>();
-        lock (Tasks) Told.Add($"{request.Method} {path}{(by is null ? "" : $" by {by}")}");
+        var removing = request.Method == HttpMethod.Delete;
+        lock (Tasks) Told.Add($"{request.Method} {path}{(removing ? request.RequestUri.Query : "")}{(by is null ? "" : $" by {by}")}");
         if (path.EndsWith("/done", StringComparison.Ordinal) && HoldsDone is { } hold) await hold.Task.WaitAsync(cancellationToken);
         if (path.EndsWith("/release", StringComparison.Ordinal) && HoldsRelease is { } held) await held.Task.WaitAsync(cancellationToken);
 
@@ -104,6 +105,24 @@ internal sealed class FakeQueue : HttpMessageHandler
             {
                 var status = request.RequestUri.Query.Contains("status=open", StringComparison.Ordinal) ? QueueTaskStatus.Open : (QueueTaskStatus?)null;
                 return Answer(HttpStatusCode.OK, Tasks.Where(task => status is null || task.Status == status).ToList());
+            }
+
+            // Removed by its id: an open or a done one, and a taken one only by force.
+            if (removing)
+            {
+                var id = Uri.UnescapeDataString(path["/tasks/".Length..]);
+                if (Tasks.SingleOrDefault(task => task.Id == id) is not { } found)
+                    return Answer(HttpStatusCode.NotFound, new { Error = $"There is no task {id}." });
+                if (TakenMeanwhileBy is { } other && found.Status == QueueTaskStatus.Open)
+                {
+                    found.Status = QueueTaskStatus.Taken;
+                    found.TakenBy = other;
+                }
+
+                if (found.Status == QueueTaskStatus.Taken && !request.RequestUri.Query.Contains("force=true", StringComparison.Ordinal))
+                    return Answer(HttpStatusCode.Conflict, found);
+                Tasks.Remove(found);
+                return Answer(HttpStatusCode.OK, found);
             }
 
             var task = Tasks.Single(task => path.StartsWith($"/tasks/{task.Id}/", StringComparison.Ordinal));
