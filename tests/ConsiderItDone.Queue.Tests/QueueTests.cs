@@ -315,6 +315,40 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
+    public void The_image_keeps_the_tasks_in_its_volume_in_a_folder_the_queue_may_write_to()
+    {
+        // The image itself is built and tried by the job "Image of the queue" in CI; the tests run where
+        // there is no Docker. So here the Dockerfile is held to what that try needs: the queue keeps the
+        // tasks in the folder that is the volume, so that they outlive an update, and that folder belongs
+        // to the user the queue runs as, since a new volume takes its owner from it.
+        var dockerfile = File.ReadAllLines(Path.Combine(Root(), "src", "ConsiderItDone.Queue", "Dockerfile"))
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0 && !line.StartsWith('#'))
+            .ToList();
+        var image = dockerfile[dockerfile.FindLastIndex(line => line.StartsWith("FROM ", StringComparison.Ordinal))..];
+        string Of(string instruction) => Assert.Single(image, line => line.StartsWith(instruction + " ", StringComparison.Ordinal))[(instruction.Length + 1)..].Trim();
+        var environment = image
+            .Where(line => line.StartsWith("ENV ", StringComparison.Ordinal))
+            .Select(line => line["ENV ".Length..].Split('=', 2))
+            .ToDictionary(pair => pair[0].Trim(), pair => pair.Length > 1 ? pair[1].Trim() : "");
+
+        var volume = Of("VOLUME");
+        Assert.Equal("/data", volume);
+        Assert.Equal(volume, environment.GetValueOrDefault("CID_QUEUE_DATA"));
+
+        var copied = Assert.Single(image, line => line.StartsWith("COPY ", StringComparison.Ordinal) && line.EndsWith(" " + volume, StringComparison.Ordinal));
+        Assert.Contains($"--chown={Of("USER")}:", copied);
+    }
+
+    /// <summary>The root of the repository the tests were built in.</summary>
+    private static string Root()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+            if (File.Exists(Path.Combine(folder.FullName, "ConsiderItDone.slnx"))) return folder.FullName;
+        throw new InvalidOperationException("The tests do not run inside the repository.");
+    }
+
+    [Fact]
     public async Task The_client_of_cid_lists_takes_gives_back_and_says_done()
     {
         var task = await AddAsync("Add a dark theme");

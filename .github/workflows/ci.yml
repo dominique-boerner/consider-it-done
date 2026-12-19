@@ -112,13 +112,24 @@ jobs:
 
       # For both platforms on every run, so that a change that breaks the image for arm64 shows
       # before it is merged; arm64 is compiled on the runner and needs no emulation. From main it is
-      # published as latest, which docker compose pull fetches, and as sha- with its commit.
+      # published as latest, which docker compose pull fetches, and as sha- with its commit. For an
+      # image of several platforms, the page of the package shows the description and the source the
+      # index names, not the labels of the images in it: those of the Dockerfile, taken from there.
       - name: Build for amd64 and arm64, and publish from main
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          label() { sed -n "s/^LABEL org\.opencontainers\.image\.$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" src/ConsiderItDone.Queue/Dockerfile; }
+          source=$(label source)
+          description=$(label description)
+          if [ -z "$source" ] || [ -z "$description" ]; then
+            echo "::error::The Dockerfile has no label org.opencontainers.image.source or .description to name in the index."
+            exit 1
+          fi
           push=""
           if [ "$EVENT_NAME" = "push" ]; then push="--push"; fi
           docker buildx build --platform linux/amd64,linux/arm64 $push \
+            --annotation "index:org.opencontainers.image.source=$source" \
+            --annotation "index:org.opencontainers.image.description=$description" \
             -f src/ConsiderItDone.Queue/Dockerfile \
             -t "$IMAGE:latest" -t "$IMAGE:sha-${GITHUB_SHA::7}" .
