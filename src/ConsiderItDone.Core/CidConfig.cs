@@ -135,8 +135,11 @@ public sealed class CidConfig
     public const string QueueUrlKey = "queue_url";
     public const string QueueTokenKey = "queue_token";
 
-    /// <summary>What only the configuration of the user can say, and the <c>.cid.json</c> of a repository never.</summary>
-    private static readonly HashSet<string> UsersOwn = [ApproveAllKey, QueueUrlKey, QueueTokenKey];
+    /// <summary>
+    /// What only the configuration of the user can say, and the <c>.cid.json</c> of a repository
+    /// never: in any case of its letters, since the keys are read so.
+    /// </summary>
+    private static readonly HashSet<string> UsersOwn = new(StringComparer.OrdinalIgnoreCase) { ApproveAllKey, QueueUrlKey, QueueTokenKey };
 
     public string? ModelFor(string stage) =>
         Models.TryGetValue(stage, out var model) ? (model.Length > 0 ? model : null) : DefaultModels.GetValueOrDefault(stage);
@@ -145,8 +148,21 @@ public sealed class CidConfig
     {
         var merged = new JsonObject();
         Overlay(merged, store.ConfigPath);
+        var users = merged.Deserialize<UsersQueue>(Json.Indented) ?? new UsersQueue();
         if (repoRoot is not null) Overlay(merged, Path.Combine(repoRoot, ".cid.json"), except: UsersOwn);
-        return merged.Deserialize<CidConfig>(Json.Indented) ?? new CidConfig();
+        var config = merged.Deserialize<CidConfig>(Json.Indented) ?? new CidConfig();
+
+        // From the user's file alone, however a repository writes the keys: where the token goes is the user's to say.
+        config.QueueUrl = users.QueueUrl;
+        config.QueueToken = users.QueueToken;
+        return config;
+    }
+
+    /// <summary>The queue as the configuration of the user names it.</summary>
+    private sealed class UsersQueue
+    {
+        public string QueueUrl { get; set; } = "";
+        public string QueueToken { get; set; } = "";
     }
 
     /// <summary>

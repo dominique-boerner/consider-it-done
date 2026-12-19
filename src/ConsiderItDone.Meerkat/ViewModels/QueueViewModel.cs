@@ -273,11 +273,7 @@ public sealed class QueueViewModel : Observable
         try
         {
             var (queue, by) = await Task.Run(async () =>
-            {
-                var config = CidConfig.Load(_store, entry.Repository.Path);
-                var user = await new Git(entry.Repository.Path).TryLineAsync(CancellationToken.None, "config", "user.name");
-                return (QueueClient.From(config, _http), user is { Length: > 0 } ? user : Environment.UserName);
-            });
+                (QueueClient.From(CidConfig.Load(_store, entry.Repository.Path), _http), await WhoAsync(entry.Repository.Path)));
             if (queue is null) return;
 
             var take = await queue.TakeAsync(entry.Task.Id, by, CancellationToken.None);
@@ -316,5 +312,12 @@ public sealed class QueueViewModel : Observable
             IsTaking = false;
             await RefreshAsync();
         }
+    }
+
+    /// <summary>Who takes a task, as the queue names them: by user.name of git in the repository, or else by the user of the system.</summary>
+    internal static async Task<string> WhoAsync(string repository)
+    {
+        var user = await new Git(repository).TryLineAsync(CancellationToken.None, "config", "user.name");
+        return user is { Length: > 0 } ? user : Environment.UserName;
     }
 }

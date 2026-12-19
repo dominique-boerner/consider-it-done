@@ -2287,6 +2287,15 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(QueueAddress, QueueClient.From(config)!.Server);
         Assert.Equal("s3cret", CidConfig.ForUser(_store, CidConfig.QueueTokenKey));
 
+        // Nor with the keys written in other letters, which are read as the same, nor with approve_all.
+        File.WriteAllText(
+            Path.Combine(_repo, ".cid.json"),
+            """{ "Queue_Url": "https://elsewhere.example.invalid", "QUEUE_TOKEN": "theirs", "Approve_All": true, "Language": "English" }""");
+        config = CidConfig.Load(_store, _repo);
+        Assert.Equal(("English", QueueAddress, "s3cret"), (config.Language, config.QueueUrl, config.QueueToken));
+        Assert.Equal(QueueAddress, QueueClient.From(config)!.Server);
+        Assert.False(CidConfig.ApprovesAll(_store));
+
         // Taken out again, it is gone from the file, and everything else stays.
         CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, null);
         Assert.DoesNotContain("queue_token", File.ReadAllText(_store.ConfigPath));

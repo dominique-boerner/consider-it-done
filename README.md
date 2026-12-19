@@ -79,11 +79,13 @@ publish stay with them.
 When the run ends, cid tells the queue how it went: done, with the link to the pull request where
 it opened one, or given back, open for anyone, where it was aborted. A run that failed or was
 interrupted keeps its task, since it can be taken up again; started anew with Retry in Meerkat,
-the task goes on with the new run. A run kept local and published later tells the queue its pull
-request then, and one taken up again after its end says it is done once more. A task given back
-by hand meanwhile is no longer the run's: the queue stays as it is, and the run says so. Where the
-queue cannot be reached at that moment, the run says so in its journal and stays as it ended. The
-queue keeps who took which task and what came of it. Nothing is written back to JIRA.
+the task goes on with the new run. One that was aborted gave its task back, so Retry takes it
+again first, and starts nothing where someone else took it since. A run kept local and published
+later tells the queue its pull request then, and one taken up again after its end says it is done
+once more. A task given back by hand meanwhile is no longer the run's: the queue stays as it is,
+and the run says so. Where the queue cannot be reached at that moment, the run says so in its
+journal and stays as it ended. The queue keeps who took which task and what came of it. Nothing is
+written back to JIRA.
 
 ### Starting it
 

@@ -645,17 +645,26 @@ public sealed class PageViewModel : Observable
     /// Starts a new run in the repository of the one given: its own task again where no task is
     /// given, with its images, or what it left open. A task of the queue started again goes on with
     /// the new run, which tells the queue how it ended; the old one, aborted or resumed later, no
-    /// longer does. Once it is set up, the page goes back to the list, where the new run is at work;
-    /// it is not brought into view. A start that fails leaves the run in view, which says why.
+    /// longer does. One whose run was aborted went back to the queue then, and is taken again first,
+    /// as Take does: taken by someone else since, nothing starts. Once it is set up, the page goes
+    /// back to the list, where the new run is at work; it is not brought into view. A start that
+    /// fails leaves the run in view, which says why.
     /// </summary>
     private async Task StartFromAsync(RunViewModel run, string? task, IReadOnlyList<string>? images)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
         if (IsStarting) return;
         IsStarting = true;
+        (QueueClient Queue, QueueLink Link)? taken = null;
         try
         {
             var queue = task is null ? run.State.Queue : null;
+            if (queue is not null && run.State.Status == RunStatus.Aborted)
+            {
+                taken = await TakeAgainAsync(run.State.RepoPath, queue);
+                queue = taken.Value.Link;
+            }
+
             await StartAsync(run.State.RepoPath, task ?? run.State.Task, images, queue);
             if (queue is not null) Unlink(run);
 
@@ -665,11 +674,46 @@ public sealed class PageViewModel : Observable
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
             run.PublishError = e.Message;
+
+            // Taken again for a run that did not begin: nobody works it, so it goes back once more.
+            if (taken is { } again)
+            {
+                try
+                {
+                    await again.Queue.ReleaseAsync(again.Link.TaskId, again.Link.TakenBy, CancellationToken.None);
+                }
+                catch (PipelineException)
+                {
+                    run.PublishError += $" {again.Link.Name} stays taken in the queue; give it back by hand.";
+                }
+            }
         }
         finally
         {
             IsStarting = false;
+
+            // What was taken again, or given back once more, is so in the section below the runs as well.
+            if (taken is not null) _ = Queue.RefreshAsync();
         }
+    }
+
+    /// <summary>
+    /// Takes the task of the queue an aborted run gave back, for the run that starts it anew.
+    /// </summary>
+    /// <exception cref="PipelineException">Someone else took it since, it is done, or the queue cannot be reached.</exception>
+    private async Task<(QueueClient Queue, QueueLink Link)> TakeAgainAsync(string repository, QueueLink link)
+    {
+        var (queue, by) = await Task.Run(async () =>
+            (QueueClient.To(link.Server, CidConfig.Load(_store, repository), _http), await QueueViewModel.WhoAsync(repository)));
+        var take = await queue.TakeAsync(link.TaskId, by, CancellationToken.None);
+        if (!take.Accepted)
+        {
+            throw new PipelineException(take.Task.Status == QueueTaskStatus.Done
+                ? $"{link.Name} is done already."
+                : $"{take.Task.TakenBy} took {link.Name} after this run gave it back; it was not started again.");
+        }
+
+        return (queue, new QueueLink { Server = link.Server, TaskId = link.TaskId, Key = link.Key, Link = link.Link, TakenBy = by });
     }
 
     /// <summary>Takes the task of the queue from a run whose task another run works now.</summary>
