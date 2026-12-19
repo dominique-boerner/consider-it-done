@@ -305,7 +305,18 @@ public static class Views
             new Padder(new Text(finding.Detail.Trim()), new Padding(2, 0, 0, 1)));
     }
 
-    public static IRenderable Task(string task) => Box("Task", new Text(task.Trim()));
+    /// <param name="images">The images that come with the task: their names stand below it.</param>
+    public static IRenderable Task(string task, IReadOnlyList<string> images) =>
+        images.Count == 0
+            ? Box("Task", new Text(task.Trim()))
+            : Box(
+                "Task",
+                new Rows(
+                    new Text(task.Trim()),
+                    Text.Empty,
+                    new Markup(
+                        $"[grey]{(images.Count == 1 ? "1 image" : $"{images.Count} images")}:[/] "
+                        + Markup.Escape(string.Join(", ", images.Select(Path.GetFileName))))));
 
     public static IRenderable PullRequest(string title, string body) =>
         Box("Pull request", new Rows(new Markup($"[bold]{Markup.Escape(title)}[/]"), Text.Empty, new Text(body.Trim())));

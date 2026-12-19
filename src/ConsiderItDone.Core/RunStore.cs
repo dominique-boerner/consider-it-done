@@ -26,6 +26,13 @@ public sealed class RunStore
     public string RunDir(string id) => Path.Combine(RunsDir, id);
     public string FilePath(string id, string name) => Path.Combine(RunDir(id), name);
 
+    /// <summary>Where the images the user handed a run with its task are kept: input to the run, not part of the change.</summary>
+    public string AttachmentsDir(string id) => Path.Combine(RunDir(id), "attachments");
+
+    /// <summary>The full paths of the images of a run that are there, in the order they were handed over.</summary>
+    public IReadOnlyList<string> Attachments(RunState state) =>
+        state.Attachments.Select(name => Path.Combine(AttachmentsDir(state.Id), name)).Where(File.Exists).ToList();
+
     public void Save(RunState state)
     {
         lock (_gate)
@@ -85,6 +92,20 @@ public sealed class RunStore
     public void AppendJournal(string id, JournalEntry entry) => Append(id, "journal.jsonl", JsonSerializer.Serialize(entry, Json.Line));
 
     public void AppendChat(string id, ChatEntry entry) => Append(id, "chat.jsonl", JsonSerializer.Serialize(entry, Json.Line));
+
+    /// <summary>
+    /// Begins the conversation of a run at its first start, before anything is said in it. A run
+    /// without it is one older than the chat, whose conversation is made from its journal; a run that
+    /// wrote to its journal before anybody spoke would be taken for one.
+    /// </summary>
+    public void BeginChat(string id)
+    {
+        lock (_gate)
+        {
+            Directory.CreateDirectory(RunDir(id));
+            using var stream = new FileStream(FilePath(id, "chat.jsonl"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        }
+    }
 
     private void Append(string id, string name, string line)
     {

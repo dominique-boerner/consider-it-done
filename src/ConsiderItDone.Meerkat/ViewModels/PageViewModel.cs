@@ -22,6 +22,21 @@ public sealed class RepositoryChoice(string path) : Observable
     public override string ToString() => Name;
 }
 
+/// <summary>An image that comes with the next task, such as a mockup: a chip below the field, which × takes away again.</summary>
+public sealed class AttachedImage
+{
+    public AttachedImage(string path, Action<AttachedImage> remove)
+    {
+        Path = path;
+        Name = System.IO.Path.GetFileName(path);
+        Remove = new Command(() => remove(this));
+    }
+
+    public string Path { get; }
+    public string Name { get; }
+    public Command Remove { get; }
+}
+
 /// <summary>
 /// The runs at work in one repository, a part of the list of runs. Where the runs in the list work
 /// in more than one repository, each part is under a heading with the name of its repository.
@@ -111,6 +126,7 @@ public sealed class PageViewModel : Observable
         _host = host;
         _openUrl = openUrl;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
+        Images.CollectionChanged += (_, _) => Raise(nameof(HasImages));
         _host.Changed += Merge;
     }
 
@@ -364,6 +380,46 @@ public sealed class PageViewModel : Observable
     public bool HasStartMessage => StartMessage.Length > 0;
 
     /// <summary>
+    /// The images that come with the next task, such as mockups: chosen with the button of the field,
+    /// dropped on it or pasted into it. The agents look at them; the run keeps copies of them.
+    /// </summary>
+    public ObservableCollection<AttachedImage> Images { get; } = [];
+
+    public bool HasImages => Images.Count > 0;
+
+    /// <summary>
+    /// Adds images for the next task. A file that is there already is not added twice. One the agents
+    /// cannot look at as an image is refused, and the field says why. Nothing changes while a run is
+    /// set up: what is sent is sent.
+    /// </summary>
+    public void Attach(IEnumerable<string> paths)
+    {
+        if (IsStarting) return;
+        var refused = new List<string>();
+        var added = false;
+        foreach (var path in paths)
+        {
+            if (!Attachments.IsImage(path))
+            {
+                refused.Add(path);
+                continue;
+            }
+
+            if (Images.Any(image => Same(image.Path, path))) continue;
+            Images.Add(new AttachedImage(path, image => Images.Remove(image)));
+            added = true;
+        }
+
+        if (refused.Count == 1) StartMessage = Attachments.NotAnImage(refused[0]);
+        else if (refused.Count > 1)
+            StartMessage = $"{string.Join(", ", refused.Select(path => $"'{Path.GetFileName(path)}'"))} are not images the agents can look at: {Attachments.Kinds}.";
+        else if (added) StartMessage = "";
+    }
+
+    /// <summary>Opens an image of a run with what the system opens such a file with.</summary>
+    public void OpenImage(string path) => _openUrl(new Uri(Path.GetFullPath(path)));
+
+    /// <summary>
     /// While a run is set up: the repository is read and a worktree added, which takes a moment
     /// before the run is in the list. The field says meanwhile that something happens.
     /// </summary>
@@ -413,9 +469,10 @@ public sealed class PageViewModel : Observable
     /// Starts a run in this Meerkat. It joins the list like every other run and is not brought into
     /// view: the user opens it from its row. Throws with a reason for the user when it cannot.
     /// </summary>
-    public async Task<RunViewModel> StartAsync(string repository, string task)
+    /// <param name="images">Images that come with the task, such as mockups.</param>
+    public async Task<RunViewModel> StartAsync(string repository, string task, IReadOnlyList<string>? images = null)
     {
-        var state = await _host.StartAsync(repository, task);
+        var state = await _host.StartAsync(repository, task, images);
         Merge();
         return Runs.First(r => r.Id == state.Id);
     }
@@ -460,7 +517,8 @@ public sealed class PageViewModel : Observable
             if (run is null)
             {
                 run = new RunViewModel(
-                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, (r, task) => _ = StartFromAsync(r, task), NewRun,
+                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl,
+                    (r, task, images) => _ = StartFromAsync(r, task, images), NewRun,
                     (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
@@ -505,8 +563,10 @@ public sealed class PageViewModel : Observable
         StartMessage = "";
         try
         {
-            await StartAsync(Repository.Path, TaskText);
+            // The field is the task and its images: both are sent, and both are empty for the next one; a start that fails keeps them.
+            await StartAsync(Repository.Path, TaskText, Images.Select(image => image.Path).ToList());
             TaskText = "";
+            Images.Clear();
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
@@ -519,18 +579,18 @@ public sealed class PageViewModel : Observable
     }
 
     /// <summary>
-    /// Starts a new run in the repository of the one given: its own task again, or what it left open.
-    /// Once it is set up, the page goes back to the list, where the new run is at work; it is not
-    /// brought into view. A start that fails leaves the run in view, which says why.
+    /// Starts a new run in the repository of the one given: its own task again, with its images, or
+    /// what it left open. Once it is set up, the page goes back to the list, where the new run is at
+    /// work; it is not brought into view. A start that fails leaves the run in view, which says why.
     /// </summary>
-    private async Task StartFromAsync(RunViewModel run, string task)
+    private async Task StartFromAsync(RunViewModel run, string task, IReadOnlyList<string>? images)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
         if (IsStarting) return;
         IsStarting = true;
         try
         {
-            await StartAsync(run.State.RepoPath, task);
+            await StartAsync(run.State.RepoPath, task, images);
 
             // Whoever turned to another run meanwhile stays with it.
             if (Selected == run) NewRun();
