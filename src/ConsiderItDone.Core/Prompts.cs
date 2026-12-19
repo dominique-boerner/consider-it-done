@@ -7,14 +7,22 @@ namespace ConsiderItDone.Core;
 /// The instructions of the agents. They ship inside the assembly; a file of the same name in
 /// <c>.cid/prompts/</c> of the repository or in <c>prompts/</c> of the home folder replaces one.
 /// </summary>
-public sealed class Prompts(RunStore store, string repoRoot)
+public sealed partial class Prompts(RunStore store, string repoRoot)
 {
+    /// <summary>
+    /// The instruction with each <c>{{key}}</c> given replaced by its value, all in one pass: what is
+    /// filled in is never searched again, so requirements or a history that quote a placeholder,
+    /// as tasks on cid itself do, come through as they were written. A placeholder without a value stays.
+    /// </summary>
     public string Fill(string name, params (string Key, object Value)[] values)
     {
-        var text = new StringBuilder(Load(name));
-        foreach (var (key, value) in values) text.Replace("{{" + key + "}}", value.ToString());
-        return text.ToString().Trim();
+        var lookup = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in values) lookup.TryAdd(key, value.ToString() ?? "");
+        return Placeholder().Replace(Load(name), match => lookup.TryGetValue(match.Groups[1].Value, out var value) ? value : match.Value).Trim();
     }
+
+    [GeneratedRegex(@"\{\{(\w+)\}\}")]
+    private static partial Regex Placeholder();
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
     public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "requests", "catch-up", "report"];

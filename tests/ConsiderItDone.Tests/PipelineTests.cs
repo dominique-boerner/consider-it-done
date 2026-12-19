@@ -1896,6 +1896,39 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Requirements_that_quote_a_placeholder_reach_the_agents_as_they_were_written()
+    {
+        // A task on cid itself talks about its placeholders; what is filled in is not filled again.
+        const string task = "Say in the README where {{rules}} and {{lesson}} go.";
+        const string rule = "- Check the word before it is written.";
+        Directory.CreateDirectory(Path.Combine(_repo, ".cid"));
+        File.WriteAllText(Rules.RepositoryPath(_repo), $"# Rules\n\n{rule}\n");
+        await new Git(_repo).CommitAllAsync("Keep a rule", _ct);
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, task, _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // The implementer and the reviewer read the task as it was written, and the rules once, where they belong.
+        Assert.Equal(RunStatus.Done, state.Status);
+        foreach (var prompt in new[] { agent.Calls.Single(c => c.Name == "implementation").Prompt, agent.Calls.First(c => c.Name == "review").Prompt })
+        {
+            Assert.Contains(task, prompt);
+            Assert.Single(Regex.Matches(prompt, Regex.Escape(rule)));
+        }
+
+        // A new session after the end is told the requirements once, with the task as it was written.
+        agent.Forgotten.Add(state.ImplementerSession!);
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), _store.Load(state.Id)!);
+        again.Say("Trim the empty lines.");
+        await again.ContinueAsync(_ct);
+        var fresh = agent.Calls.Last(c => c is { Name: "fix", Resume: false } && c.Prompt.Contains("## What the user asks")).Prompt;
+        Assert.Contains(task, fresh);
+        Assert.Single(Regex.Matches(fresh, "## Requirements"));
+        Assert.Single(Regex.Matches(fresh, Regex.Escape(rule)));
+        Assert.Single(Regex.Matches(fresh, "## The lesson in it"));
+    }
+
+    [Fact]
     public async Task A_finding_that_breaks_a_rule_names_it()
     {
         const string rule = "Check the word before it is written.";
