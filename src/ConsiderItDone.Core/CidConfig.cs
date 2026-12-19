@@ -39,7 +39,10 @@ public sealed class CidConfig
     /// <summary>
     /// Whether findings that do not block still go to the implementer, once, when the review has
     /// passed. A finding with a remedy is cheaper fixed than handed to the user in the pull
-    /// request. What the implementer changes then is not reviewed again, and the report says so.
+    /// request. What the implementer changes then is reviewed once more, narrowly: only that
+    /// diff, against the findings it answers. Blocking findings of that review go back to the
+    /// implementer as in any round, and count against <see cref="MaxReviewRounds"/>; its minor
+    /// ones go to the pull request.
     /// </summary>
     public bool FixMinorFindings { get; set; } = true;
 

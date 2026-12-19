@@ -86,6 +86,10 @@ public sealed class Git(string directory)
     {
         if (!await IsDirtyAsync(ct)) return false;
         await RunAsync(ct, "add", "-A");
+
+        // What status calls changed can be the same once it is added, as a file written anew with
+        // other line endings is where git converts them.
+        if ((await TryRunAsync(ct, "diff", "--cached", "--quiet")).Code == 0) return false;
         await RunAsync(ct, "commit", "-m", message);
         return true;
     }
