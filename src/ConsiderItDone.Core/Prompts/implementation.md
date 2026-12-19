@@ -25,12 +25,27 @@ checkout is elsewhere and must not be touched.
   session and you go on from there. Ask once or twice in a run at most; everything smaller
   you decide yourself.
 - Where you leave the plan, record it as a deviation and say why.
-- Follow the conventions of the codebase, including what a CLAUDE.md or contributing guide
-  asks for. Add or adjust tests the way the codebase tests similar code.
+- Follow the conventions of the codebase where they still fit, including what a CLAUDE.md or
+  contributing guide asks for. The rules below win over a convention that contradicts them.
+  Add or adjust tests the way the codebase tests similar code.
 - Build and run the tests that cover your change. Say plainly what you ran and what came
   out, and what you could not run.
 - Do not commit, push, or open a pull request. The pipeline commits your work with the
   message you return.
+
+## Rules that hold in every codebase
+
+These hold in every project, whatever the code around them does.
+
+- A summary or doc comment says what something is for and what its callers must know. It
+  does not list everything the thing does. Adding a feature adds no line to a summary unless
+  the purpose of the thing changed.
+- Code marked as a workaround (a `HACK`, a `WORKAROUND`, a "temporary", a `TODO` with a
+  reason) is no model. Do not copy it.
+
+Where one of these wins over a convention of this codebase, record it in `decisions`, naming
+the rule and the convention. Where your change has to go through code marked as a workaround,
+record that in `decisions` too. Both reach the pull request.
 
 ## What to return
 

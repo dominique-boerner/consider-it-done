@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -85,6 +86,8 @@ public static partial class Texts
             text.AppendLine();
         }
 
+        Section(text, "Patterns the plan follows, as the analyst judged them", analysis.Patterns);
+        Section(text, "Code that has outgrown its place, and what the analyst proposes", analysis.Structure);
         Section(text, "Where to look (read by the analyst)", analysis.Files);
         Section(text, "Other runs at work that change the same code", analysis.Overlaps);
         Section(text, "Assumptions", analysis.Assumptions);
@@ -130,8 +133,16 @@ public static partial class Texts
         var text = new StringBuilder(analysis.Understanding.Trim());
         if (analysis.Plan.Count > 0) text.Append("\n\n");
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
-        if (analysis.Overlaps.Count > 0)
-            text.Append("\nMeets other runs at work:\n").Append(string.Join("", analysis.Overlaps.Select(overlap => $"- {overlap.Trim()}\n")));
+        foreach (var (title, items) in new[]
+                 {
+                     ("Follows these patterns", analysis.Patterns),
+                     ("Code that has outgrown its place", analysis.Structure),
+                     ("Meets other runs at work", analysis.Overlaps),
+                 })
+        {
+            if (items.Count > 0) text.Append($"\n{title}:\n").Append(string.Join("", items.Select(item => $"- {item.Trim()}\n")));
+        }
+
         return text.ToString().Trim();
     }
 
@@ -231,6 +242,57 @@ public static partial class Texts
 
         return text.ToString().ReplaceLineEndings("\n").TrimEnd() + "\n";
     }
+
+    /// <summary>
+    /// How files grew, as the analyst or the reviewer reads it, under a heading of its own. Empty where
+    /// there is nothing to show.
+    /// </summary>
+    /// <param name="files">Counted up to the commit the run starts from.</param>
+    /// <param name="withChange">
+    /// For the reviewer: the lines of each file of the change with the change, by path. A file here that
+    /// <paramref name="files"/> lacks is new in the change; one in <paramref name="files"/> that is not here
+    /// is deleted by it. Without it, the files are the ones that grew most.
+    /// </param>
+    public static string Grown(IReadOnlyList<FileGrowth> files, IReadOnlyDictionary<string, int>? withChange = null)
+    {
+        var text = new StringBuilder();
+        if (withChange is null)
+        {
+            if (files.Count == 0) return "";
+            text.AppendLine($"## The files that grew most in the last {Growth.Days} days").AppendLine();
+            text.AppendLine(
+                $"Each with its lines now, its lines {Growth.Days} days before the commit this run starts from or when it was added "
+                + "where that was later, and the commits to it since, merges left out.").AppendLine();
+            foreach (var file in files) text.AppendLine($"- {file.Path}: {Counted(file.Lines, "line")}; {Since(file)}");
+        }
+        else
+        {
+            var before = files.DistinctBy(file => file.Path).ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var paths = before.Keys.Union(withChange.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+            if (paths.Count == 0) return "";
+            text.AppendLine("## How the files of the change grew").AppendLine();
+            text.AppendLine(
+                $"Each with its lines with the change and before it, its lines {Growth.Days} days before the commit the change "
+                + "starts from or when it was added where that was later, and the commits to it from then until the change, "
+                + "merges left out.").AppendLine();
+            foreach (var path in paths)
+            {
+                text.AppendLine(
+                    !before.TryGetValue(path, out var file) ? $"- {path}: new in this change, {Counted(withChange[path], "line")}"
+                    : !withChange.TryGetValue(path, out var lines) ? $"- {path}: deleted by this change"
+                    : $"- {path}: {Counted(lines, "line")} with the change, {file.Lines} before it; {Since(file)}");
+            }
+        }
+
+        return text.ToString().ReplaceLineEndings("\n").TrimEnd() + "\n";
+    }
+
+    private static string Since(FileGrowth file) =>
+        file.AddedAt is { } added
+            ? $"{Counted(file.Before, "line")} when it was added on {added.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}; {Counted(file.Commits, "commit")} since"
+            : $"{Counted(file.Before, "line")} {Growth.Days} days ago; {Counted(file.Commits, "commit")} in those {Growth.Days} days";
+
+    private static string Counted(int count, string thing) => count == 1 ? $"1 {thing}" : $"{count} {thing}s";
 
     public static string Requests(IEnumerable<Finding> requests) =>
         string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));

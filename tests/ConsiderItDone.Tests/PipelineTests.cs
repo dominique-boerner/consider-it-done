@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -635,6 +636,163 @@ public sealed class PipelineTests : IDisposable
         var second = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
         await new Pipeline(_store, new CidConfig(), alone, new ScriptedUser(), second).RunAsync(_ct);
         Assert.DoesNotContain("Other runs at work", alone.Calls.First(c => c.Name == "analysis").Prompt);
+    }
+
+    [Fact]
+    public async Task Growth_names_the_files_that_grew_most_in_the_30_days_before_a_commit()
+    {
+        // Later than the first commit, which git dated now; git keeps whole seconds.
+        var t0 = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        // Before the window: what the window starts from.
+        WriteLines("old.cs", 10);
+        WriteLines("shrinks.cs", 20);
+        WriteLines("gone.cs", 5);
+        File.WriteAllBytes(Path.Combine(_repo, "picture.png"), [0, 1, 2, 0]);
+        CommitAt(t0.AddDays(1), "Before the window");
+
+        // Within it: one file grows, one is added and grows, one shrinks, one goes, a binary and a lock file change.
+        WriteLines("old.cs", 25);
+        WriteLines("new.cs", 5);
+        WriteLines("shrinks.cs", 12);
+        File.WriteAllBytes(Path.Combine(_repo, "picture.png"), [0, 1, 2, 3, 4, 0]);
+        CommitAt(t0.AddDays(35), "Add new.cs");
+        WriteLines("old.cs", 40);
+        WriteLines("new.cs", 30);
+        WriteLines("yarn.lock", 100);
+        File.Delete(Path.Combine(_repo, "gone.cs"));
+        CommitAt(t0.AddDays(40), "Grow both");
+        WriteLines("new.cs", 50);
+        CommitAt(t0.AddDays(45), "Grow new.cs");
+
+        var git = new Git(_repo);
+        var head = await git.LineAsync(_ct, "rev-parse", "HEAD");
+        var most = await Growth.MostAsync(git, head, 10, _ct);
+
+        // Most growth first, and only what grew: neither the binary file, the lock file, what shrank, nor what is gone.
+        Assert.Equal(
+            [new FileGrowth("new.cs", 50, 5, t0.AddDays(35), 3), new FileGrowth("old.cs", 40, 10, null, 2)],
+            most);
+        Assert.Equal(["new.cs"], (await Growth.MostAsync(git, head, 1, _ct)).Select(file => file.Path));
+
+        // Given files keep their order; one not there or binary is left out, and one the window did not touch has no commits in it.
+        Assert.Equal(
+            [new FileGrowth("old.cs", 40, 10, null, 2), new FileGrowth("README.md", 1, 1, null, 0)],
+            await Growth.OfAsync(git, head, ["old.cs", "README.md", "picture.png", "gone.cs", "missing.cs", "old.cs"], _ct));
+        var lines = await Growth.LinesAsync(git, head, ["new.cs", "picture.png", "gone.cs"], _ct);
+        Assert.Equal(["new.cs"], lines.Keys);
+        Assert.Equal(50, lines["new.cs"]);
+
+        // As the analyst reads it.
+        var text = Texts.Grown(most);
+        Assert.StartsWith("## The files that grew most in the last 30 days\n", text);
+        Assert.Contains($"- new.cs: 50 lines; 5 lines when it was added on {t0.AddDays(35):yyyy-MM-dd}; 3 commits since\n", text);
+        Assert.Contains("- old.cs: 40 lines; 10 lines 30 days ago; 2 commits in those 30 days\n", text);
+        Assert.Equal("", Texts.Grown([]));
+        Assert.Equal("", Texts.Grown([], new Dictionary<string, int>()));
+
+        // In a shallow clone nobody can tell what came within the window, and nothing is said.
+        var shallow = Path.Combine(_root, "shallow");
+        await git.RunAsync(_ct, "clone", "-q", "--depth", "1", new Uri(_repo).AbsoluteUri, shallow);
+        Assert.Empty(await Growth.MostAsync(new Git(shallow), "HEAD", 10, _ct));
+    }
+
+    private void WriteLines(string name, int count) =>
+        File.WriteAllText(Path.Combine(_repo, name), string.Concat(Enumerable.Range(1, count).Select(i => $"line {i}\n")));
+
+    /// <summary>Commits everything at the given time. <see cref="Git"/> cannot date a commit, and git log --since goes by that date.</summary>
+    private void CommitAt(DateTimeOffset when, string message)
+    {
+        new Git(_repo).RunAsync(_ct, "add", "-A").Wait();
+        var info = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = _repo,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in new[] { "commit", "-q", "-m", message }) info.ArgumentList.Add(arg);
+        info.Environment["GIT_AUTHOR_DATE"] = info.Environment["GIT_COMMITTER_DATE"] = $"{when.ToUnixTimeSeconds()} +0000";
+        using var process = Process.Start(info)!;
+        var said = process.StandardError.ReadToEndAsync();
+        process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, said.Result);
+    }
+
+    [Fact]
+    public async Task The_analyst_and_the_reviewer_see_how_the_files_grew_and_the_plan_says_which_patterns_it_follows()
+    {
+        // The README grew after it was added, and a file is there for the change to delete.
+        File.WriteAllText(Path.Combine(_repo, "README.md"), "# Test\n\nGreetings go into greeting.txt.\n");
+        File.WriteAllText(Path.Combine(_repo, "old.txt"), "old\n");
+        await new Git(_repo).CommitAllAsync("Say where greetings go", _ct);
+
+        var agent = new FakeAgent
+        {
+            Patterns = ["One file per greeting, as README.md says: it still fits."],
+            Structure = ["README.md lists every file: a task of its own to stop that."],
+            AlsoChanges = worktree =>
+            {
+                File.AppendAllText(Path.Combine(worktree, "README.md"), "Farewells too.\n");
+                File.Delete(Path.Combine(worktree, "old.txt"));
+            },
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Null(state.Error);
+
+        // The analyst sees the files that grew most when it starts; what it is told later in its session adds none.
+        var analyses = agent.Calls.Where(c => c.Name == "analysis").ToList();
+        Assert.Contains("## The files that grew most in the last 30 days", analyses[0].Prompt);
+        Assert.Matches(@"\n- README\.md: 3 lines; 1 line when it was added on \d{4}-\d{2}-\d{2}; 2 commits since\n", analyses[0].Prompt);
+        Assert.DoesNotContain("old.txt", analyses[0].Prompt);
+        Assert.All(analyses.Skip(1), call => Assert.DoesNotContain("grew most", call.Prompt));
+
+        // The reviewer sees every file of the diff: one that grew before and with the change, one it adds, one it deletes.
+        var review = agent.Calls.First(c => c.Name == "review").Prompt;
+        Assert.Contains("## How the files of the change grew", review);
+        Assert.Matches(@"\n- README\.md: 4 lines with the change, 3 before it; 1 line when it was added on \d{4}-\d{2}-\d{2}; 2 commits since\n", review);
+        Assert.Contains("\n- greeting.txt: new in this change, 1 line\n", review);
+        Assert.Contains("\n- old.txt: deleted by this change", review);
+
+        // What the analyst says of patterns and structure goes into the requirements, the plan in the conversation and the journal.
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
+        Assert.Contains("### Patterns the plan follows, as the analyst judged them\n\n- One file per greeting, as README.md says: it still fits.", requirements);
+        Assert.Contains("### Code that has outgrown its place, and what the analyst proposes\n\n- README.md lists every file: a task of its own to stop that.", requirements);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result
+            && entry.Text.Contains("Follows these patterns:\n- One file per greeting")
+            && entry.Text.Contains("Code that has outgrown its place:\n- README.md lists every file"));
+        var journal = _store.ReadJournal(state.Id);
+        Assert.Contains(journal, entry => entry is { Kind: JournalKind.Note, Text: "Follows a pattern: One file per greeting, as README.md says: it still fits." });
+        Assert.Contains(journal, entry => entry is { Kind: JournalKind.Note, Text: "Code that has outgrown its place: README.md lists every file: a task of its own to stop that." });
+
+        // In the plan they stand after the steps and before the other runs at work.
+        Assert.Equal(
+            "A file.\n\n1. Read\n\nFollows these patterns:\n- P\n\nCode that has outgrown its place:\n- S\n\nMeets other runs at work:\n- O",
+            Texts.Plan(new AnalysisResult { Understanding = "A file.", Plan = ["Read"], Patterns = ["P"], Structure = ["S"], Overlaps = ["O"] }));
+    }
+
+    [Fact]
+    public void The_implementer_and_the_reviewer_are_given_the_same_rules_that_hold_in_every_codebase()
+    {
+        static string Rules(string prompt)
+        {
+            var start = prompt.IndexOf("## Rules that hold in every codebase", StringComparison.Ordinal);
+            Assert.True(start >= 0, "The rules are missing.");
+            return Regex.Replace(prompt[start..prompt.IndexOf("Do not copy it.", start, StringComparison.Ordinal)], @"\s+", " ");
+        }
+
+        var implementation = Rules(Prompts.BuiltIn("implementation"));
+        Assert.Contains(
+            "A summary or doc comment says what something is for and what its callers must know. It does not list everything the thing does. "
+            + "Adding a feature adds no line to a summary unless the purpose of the thing changed.",
+            implementation);
+        Assert.Contains("Code marked as a workaround (a `HACK`, a `WORKAROUND`, a \"temporary\", a `TODO` with a reason) is no model.", implementation);
+        Assert.Equal(implementation, Rules(Prompts.BuiltIn("review")));
     }
 
     [Fact]
@@ -2963,6 +3121,15 @@ public sealed class PipelineTests : IDisposable
         /// <summary>Where the analyst says the task meets another run at work.</summary>
         public List<string> Overlaps { get; init; } = [];
 
+        /// <summary>The patterns the analyst says the plan follows.</summary>
+        public List<string> Patterns { get; init; } = [];
+
+        /// <summary>Where the analyst says the plan extends code that has outgrown its place.</summary>
+        public List<string> Structure { get; init; } = [];
+
+        /// <summary>What the implementer changes besides greeting.txt, given its worktree.</summary>
+        public Action<string>? AlsoChanges { get; init; }
+
         /// <summary>Whether the implementer changes something for what the user asks, or only answers.</summary>
         public bool DoesWhatIsAsked { get; init; } = true;
         public bool AlwaysBlocking { get; init; }
@@ -3050,6 +3217,8 @@ public sealed class PipelineTests : IDisposable
                         Assumptions = ["Lower case"],
                         Files = ["README.md: says where such files go"],
                         Overlaps = Overlaps,
+                        Patterns = Patterns,
+                        Structure = Structure,
                     };
                     break;
                 case "implementation" when StopsToAsk && !request.Resume:
@@ -3067,6 +3236,7 @@ public sealed class PipelineTests : IDisposable
                     break;
                 case "implementation":
                     File.WriteAllText(greeting, "helo\n");
+                    AlsoChanges?.Invoke(request.WorkingDirectory);
                     if (WritesCode)
                     {
                         File.WriteAllText(Path.Combine(request.WorkingDirectory, "greeting.cs"), "return \"helo\";\nreturn word.Trim();\n");

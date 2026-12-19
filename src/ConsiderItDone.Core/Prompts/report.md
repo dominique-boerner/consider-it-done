@@ -76,6 +76,9 @@ Rules:
 
 - Short. The whole text fits on one screen. No section for assumptions, decisions or the
   course of the review: they are in the journal that follows your text.
+- One exception: where the journal says that a rule that holds in every codebase won over a
+  convention of this codebase, or that the change goes through code marked as a workaround,
+  one bullet of `## Changes` says so, so that it is seen without unfolding the journal.
 - State only what the journal, the implementer or the code supports. If nothing says a test
   was run, do not say it was. Do not smooth over what is open.
 - You did none of the work you report. Where the journal or the implementer says "I", write

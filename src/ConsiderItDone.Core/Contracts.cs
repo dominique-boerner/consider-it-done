@@ -27,6 +27,18 @@ public sealed class AnalysisResult
     /// </summary>
     public List<string> Overlaps { get; set; } = [];
 
+    /// <summary>
+    /// The existing patterns the plan follows: each with where it is taken from and whether it still fits,
+    /// so that following one is a decision the user sees and can veto.
+    /// </summary>
+    public List<string> Patterns { get; set; } = [];
+
+    /// <summary>
+    /// Where the plan extends code that has outgrown its place, and what the analyst proposes: a small split
+    /// in this change, which is then a step of the plan, or a task of its own afterwards. Empty as a rule.
+    /// </summary>
+    public List<string> Structure { get; set; } = [];
+
     /// <summary>Why the task should not be worked in this run at all, such as a checkout that lacks what the task builds on. Empty as a rule.</summary>
     public string Blocker { get; set; } = "";
 
@@ -125,6 +137,8 @@ public static class Schemas
           "assumptions":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
           "overlaps":{{{Strings}}} ,
+          "patterns":{{{Strings}}} ,
+          "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
          "required":["understanding","questions","plan","assumptions"]}
         """;

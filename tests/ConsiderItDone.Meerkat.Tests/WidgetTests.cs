@@ -150,6 +150,10 @@ public sealed class WidgetTests : IDisposable
         // The plan is shown and nothing is implemented before it is approved.
         await Headless.Until(() => page.Selected?.Prompt is PlanPrompt, "the plan");
         Assert.Contains("Write greeting.txt with the word hello", window.Texts());
+
+        // With the patterns it follows and the code that has outgrown its place, each under its header.
+        Assert.Contains("PATTERNS IT FOLLOWS\nOne file per greeting, as README.md has it: it still fits.", window.Texts());
+        Assert.Contains("CODE THAT HAS OUTGROWN ITS PLACE\nREADME.md lists every file: a task of its own afterwards.", window.Texts());
         Assert.DoesNotContain("implementation", _agent.Calls);
         Headless.Picture(window, "plan");
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);

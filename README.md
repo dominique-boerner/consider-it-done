@@ -37,7 +37,12 @@ the next is a document, never a memory.
    and what you then ask for is built as in a run that was done. This agent cannot change files.
    Where other runs are at work in the same repository, it is shown what they plan and what
    they changed so far, and says next to its plan where this task changes the same code, and
-   which of the two should go first.
+   which of the two should go first. It also sees the ten files that grew most in the last 30
+   days, with their lines then and now and their commits, because what grows by a little with
+   every run shows in no single run. Next to its plan it says which patterns of the codebase
+   the plan follows and whether they still fit, and where the plan extends code that has
+   outgrown its place, proposing a small split as part of this change or a task of its own
+   afterwards. Approving or revising the plan decides both.
 2. **Implementation.** Builds what was agreed, in a git worktree on its own branch, so your
    checkout stays as it is. Where the requirements are silent it decides and writes the
    decision down instead of stopping. Only where the code and the task contradict each other
@@ -45,7 +50,9 @@ the next is a document, never a memory.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. Blocking findings go back to the implementer, who fixes each one or rejects it
    with a reason; a new reviewer, again without history of its own, checks the result. After
-   three rounds (configurable) the open findings come to you.
+   three rounds (configurable) the open findings come to you. The reviewer also sees the size
+   and the last 30 days of history of every file in the diff, and reports code added where it
+   does not belong, such as one more line in a list that grows with every change.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open.
@@ -483,6 +490,14 @@ the nearest folder above the test with a project or build file. Set it per repos
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.
+
+The prompts of the implementer and the reviewer carry a few rules that hold in every codebase,
+under "Rules that hold in every codebase": a summary or doc comment says what something is for
+and what its callers must know, not everything it does, and code marked as a workaround (a
+`HACK`, a `TODO` with a reason) is no model to copy. Where a convention of the codebase
+contradicts one, the rule wins, and the pull request says so. The list stays short on purpose:
+a rule belongs there only if it holds in every project. A copy of your own of one of these
+prompts keeps the rules it had when you made it.
 
 ## What to know
 

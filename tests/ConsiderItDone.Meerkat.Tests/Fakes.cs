@@ -216,6 +216,8 @@ internal sealed class FakeAgent : IAgentRunner
                     Understanding = "A file greeting.txt that says hello.",
                     Plan = ["Write greeting.txt with the word hello"],
                     Assumptions = ["Lower case"],
+                    Patterns = ["One file per greeting, as README.md has it: it still fits."],
+                    Structure = ["README.md lists every file: a task of its own afterwards."],
                 };
                 break;
             case "implementation":
