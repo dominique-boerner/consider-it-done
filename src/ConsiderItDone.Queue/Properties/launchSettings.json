@@ -1,0 +1,15 @@
+{
+  "profiles": {
+    "development": {
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "CID_QUEUE_TOKEN": "dev",
+        "CID_OIDC_AUTHORITY": "http://localhost:8180/realms/cid",
+        "CID_OIDC_CLIENT_ID": "cid-web",
+        "CID_OIDC_CLIENT_SECRET": "cid-web-development"
+      }
+    }
+  }
+}

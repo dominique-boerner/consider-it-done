@@ -264,7 +264,8 @@ public sealed class QueueTests : IDisposable
         Assert.Equal(task.Id, Assert.Single(await Read<List<QueueTask>>(await _http.GetAsync("/tasks?status=open"))).Id);
 
         // There is no other way in.
-        Assert.Equal(HttpStatusCode.NotFound, (await _http.PostAsync($"/jira?repository={Uri.EscapeDataString(Shop)}", Body(posted))).StatusCode);
+        // Nothing takes a POST there; beside the pages of the server that is "not allowed" as well as "not found".
+        Assert.Contains((await _http.PostAsync($"/jira?repository={Uri.EscapeDataString(Shop)}", Body(posted))).StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
     }
 
     [Fact]

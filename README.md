@@ -293,6 +293,37 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
 | `DELETE /tasks/<id>[?force=true]` | takes an open or a done task out for good, 200 with it as it was; a taken one only with `force=true`, else 409 with who has it; 404 where there is none |
 
+### Signing in
+
+The server has pages as well, for the people of a team: they sign in with **OpenID Connect**, at
+any identity provider that speaks it (Keycloak, Microsoft Entra ID, Okta, GitLab). The server keeps
+no passwords, and of a person only what the provider says: their `sub`, their name, and whether
+they have the role `cid-admin`, which makes them an admin. The API keeps its token, whoever is
+signed in.
+
+| Setting | |
+|---|---|
+| `CID_OIDC_AUTHORITY` | The address of the provider, such as `https://sso.example.com/realms/cid`. |
+| `CID_OIDC_CLIENT_ID` | The client the server is there. It sends the browser back to `/signin-oidc`, and after signing out to `/signout-callback-oidc`. |
+| `CID_OIDC_CLIENT_SECRET` | Its secret. |
+| `CID_OIDC_ROLES_CLAIM` | The claim the roles of a person are in: `roles` unless set. What Keycloak puts into `realm_access` is read as well. |
+
+Without the first two, the pages say that signing in is not set up, and the API works as before.
+
+**For development** there is a Keycloak with nothing to set up:
+
+```
+docker compose -f docker-compose.dev.yml up -d
+dotnet run --project src/ConsiderItDone.Queue
+```
+
+Then `http://localhost:5080` asks to sign in: as `alex`, an admin, or as `kim`, each with their
+name as password. The Keycloak runs in its development mode on `localhost:8180` and imports
+`keycloak/realm-cid.dev.json`: the realm `cid`, the client `cid-web`, the role `cid-admin` and the
+two users. `dotnet run` takes its settings from `Properties/launchSettings.json`, the token `dev`
+among them. None of it is for a real server. The automated tests need no Keycloak: they sign in by
+a header of the request (`TestSignIn`).
+
 ### Backing it up
 
 `cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies

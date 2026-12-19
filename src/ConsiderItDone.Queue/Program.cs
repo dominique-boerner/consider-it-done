@@ -25,6 +25,10 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
 
+// The pages of the server, for whoever signed in with OpenID Connect. The API below stays with its token.
+builder.Services.AddRazorComponents().AddInteractiveServerComponents();
+SignIn.Add(builder);
+
 // Behind a proxy, the request is the proxy's: it says in X-Forwarded-Proto and -For that it came
 // over HTTPS, and from whom. Its address is not known in advance, as it is another container or
 // another machine, so the headers are trusted from anyone. The queue decides nothing on the scheme
@@ -58,8 +62,9 @@ if (store.TakenOver > 0)
 
 foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", problem);
 
-// Every request brings the token: as a header, or in the address, for a tool that cannot set headers.
-app.Use(async (context, next) =>
+// Every request to the API brings the token: as a header, or in the address, for a tool that cannot
+// set headers. The pages ask for a person who signed in instead.
+app.UseWhen(context => Program.IsApi(context.Request.Path), api => api.Use(async (context, next) =>
 {
     if (!Program.Authorized(context.Request, token))
     {
@@ -69,7 +74,14 @@ app.Use(async (context, next) =>
     }
 
     await next(context);
-});
+}));
+
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseAntiforgery();
+app.MapStaticAssets();
+app.MapRazorComponents<ConsiderItDone.Queue.Components.App>().AddInteractiveServerRenderMode();
+SignIn.Map(app);
 
 app.MapGet("/tasks", (HttpRequest request) =>
 {
@@ -149,6 +161,9 @@ return 0;
 /// <summary>The queue; partial so that its tests can start it.</summary>
 public partial class Program
 {
+    /// <summary>Whether a path is of the API, which asks for the token, and not of the pages.</summary>
+    internal static bool IsApi(PathString path) => path.StartsWithSegments("/tasks");
+
     /// <summary>The folder of the file the tasks are kept in: CID_QUEUE_DATA, or a folder of the user the queue runs as.</summary>
     internal static string DataFolder(IConfiguration configuration) =>
         configuration["CID_QUEUE_DATA"]?.Trim() is { Length: > 0 } folder
