@@ -26,7 +26,7 @@ you need cannot be made without it, and do not read the change through.
 
 {{summary}}
 
-## How the implementer says it can be tried
+## What the implementer says only a person can try, and why
 
 {{how_to_test}}
 
@@ -52,25 +52,33 @@ would say them to a colleague.
   every detail of that change. Put what belongs together into one
   bullet instead of listing files. Leave out what a reader of the diff sees at once and
   nobody would ask about.
-- `## Retest required`: what a person has to try by hand before this is merged, as
-  numbered steps: where to go, what to do, and what they should see. Build them from what
-  the implementer says can be tried, and from the requirements. Keep to what this change
-  touches: a step is here because the change could have broken or made what it tries.
-  End the section with one line that says what was checked automatically (build, tests) and
-  with what result, and what was not run. Where the journal has an entry on mutation testing,
-  that line also says how many faults were tried and how many the tests noticed, and whether
-  that was measured or estimated: an estimate is no result of a test run, so call it one.
+- `## Retest required`: only what a person has to try by hand before this is merged, because
+  the agents could not, as numbered steps: where to go, what to do, what they should see,
+  and why it needs a person (a real Claude Code, a real tracker or remote service, an app on
+  a display, a command the user did not give the implementer leave for). Build them from what
+  the implementer says only a person can try, and from the requirements. Keep to what this
+  change touches: a step is here because the change could have broken or made what it tries.
+  What the journal's `Tried in the worktree:` notes show as tried is not a step.
+  End the section with a closing line, two or three sentences where needed, that says what
+  was checked automatically (build, tests) and with what result, what the implementer tried
+  in the worktree and what it saw, and what was not run. Where the journal has an entry on
+  mutation testing, that line also says how many faults were tried and how many the tests
+  noticed, and whether that was measured or estimated: an estimate is no result of a test
+  run, so call it one.
   Where the journal shows that the faults the implementer says it fixed were tried again
   after its answer, the line also says how many of them the tests notice now; where the
   journal says that its answer was not checked, the line says that.
-  If nothing can be tried by hand, as with a change
-  no user sees, say so in a sentence and say what stands in for it.
+  Where nothing is left for a person, because the agents tried it all or because no user sees
+  the change, say so in a sentence instead of steps, and say what stands in for them.
 - `## Known issues`: only if there are any: a finding of the reviewer that was not fixed or that the
   implementer refused, a fault the tests do not notice that was refused or never handed on,
   a fault the implementer says it fixed that the tests still do not notice when tried again or
   that could not be tried again,
   a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product. Leave the section
   out when there is nothing; most runs have nothing.
+
+`retest_steps`: the number of numbered steps you wrote under Retest required; 0 where there
+are none.
 
 Rules:
 

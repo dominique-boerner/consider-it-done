@@ -42,13 +42,19 @@ the next is a document, never a memory.
    checkout stays as it is. Where the requirements are silent it decides and writes the
    decision down instead of stopping. Only where the code and the task contradict each other
    in a way it should not settle alone does it stop and ask you, with what it would suggest.
+   Once it builds and its tests pass, it tries the change as its user would, wherever that can
+   be done in the worktree: a server on a free port called over HTTP, the commands of a program
+   against a temporary folder, a page rendered headless and looked at. The commands for that
+   ask leave like any other.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. Blocking findings go back to the implementer, who fixes each one or rejects it
    with a reason; a new reviewer, again without history of its own, checks the result. After
    three rounds (configurable) the open findings come to you.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
-   verified, what is open.
+   verified, what is open. Retest required keeps only the steps that need a person, each
+   saying why (a real Claude Code, a real tracker or remote service, an app on a display), and
+   names what the agents tried themselves and what they saw.
 
 Then you are shown the pull request and asked. Only on your word is the branch pushed and the
 pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`.
@@ -260,9 +266,10 @@ working on a task.
 
 Everything a human should know about how the result came to be is kept in a journal:
 questions and your answers, assumptions, decisions, deviations from the plan, every review
-finding and whether it was fixed or rejected, and what you decided on the way. The pipeline
-writes it from the structured results of the agents, so it does not depend on an agent
-remembering to. `cid show` prints it; the reporter builds the pull request from it.
+finding and whether it was fixed or rejected, what the implementer tried in the worktree and
+what it saw, and what you decided on the way. The pipeline writes it from the structured
+results of the agents, so it does not depend on an agent remembering to. `cid show` prints it;
+the reporter builds the pull request from it.
 
 ## Install
 
@@ -345,7 +352,10 @@ Nothing is written into your repository except the branch.
 
 `run.json` and `journal.jsonl` are the interface for other surfaces: anything that can read
 them can show a run. Its status is `running`, `waiting`, `done`, `failed`, `aborted`, or
-`interrupted`, for a run whose program ended while it worked. `CID_HOME` moves the folder.
+`interrupted`, for a run whose program ended while it worked. `retest_steps` is how many steps
+its pull request leaves for a person to try by hand, as the reporter last wrote it: 0 where the
+agents tried everything, and null before the report, in a run that answered its task, and in
+runs older than that field. `CID_HOME` moves the folder.
 
 ## Configuration
 
@@ -487,8 +497,10 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 ## What to know
 
 - The implementer has to build and test, so it runs commands: those your Claude Code settings
-  allow, and those you allow when it asks. It works in a worktree, but that is a convention and
-  not a sandbox.
+  allow, and those you allow when it asks. It also starts servers and runs the program to try
+  the change, in temporary folders and on free ports; those commands ask leave like any other,
+  and are allowed without asking only with `approve_all`. It works in a worktree, but that is a
+  convention and not a sandbox.
 - What a run costs is mostly context that is read again with every step an agent takes. The
   implementer therefore gets a short list of tools (`implementer_tools`; an empty list gives
   it all of Claude Code's, at about twice the context per step), the analyst hands it the
@@ -628,6 +640,30 @@ it up again where it stopped.
 ```
 dotnet test
 ```
+
+### Trying a change by hand
+
+What the implementer of a run tries in this repository, and anyone can try without touching
+their own runs or the queue of their team:
+
+- The queue: with a token of its own, its file in a temporary folder, and on a free port. Then
+  call it with curl as [above](#putting-a-task-there), with the token and without it, which it
+  answers with 401.
+
+  ```
+  CID_QUEUE_TOKEN=s3cret CID_QUEUE_DATA=<temporary folder> dotnet run --project src/ConsiderItDone.Queue -- --urls http://127.0.0.1:<free port>
+  ```
+
+- The commands of cid: `CID_HOME` set to another temporary folder, with a `config.json` there
+  that names that queue: `{"queue_url": "http://127.0.0.1:<free port>", "queue_token": "s3cret"}`.
+  Then `dotnet run --project <clone>/src/ConsiderItDone.Cli -- queue`, from a folder outside any
+  repository, where it lists all tasks. `runs` and `show` read the runs in that folder.
+- The page in Meerkat: `CID_PICTURES` set to a folder, then
+  `dotnet test tests/ConsiderItDone.Meerkat.Tests --filter <name of a test>`. The tests that take
+  pictures save them there as PNG files, to be looked at.
+
+Only a person can try what needs a real Claude Code, such as `cid take` past "Work this task?" or
+a run, and the real Meerkat app.
 
 ## Releases
 

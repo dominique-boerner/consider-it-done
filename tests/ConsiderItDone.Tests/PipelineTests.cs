@@ -111,9 +111,17 @@ public sealed class PipelineTests : IDisposable
         // It writes from that and from what the implementer said it did, not from reading the change.
         Assert.Contains(FakeAgent.Reasoning, report.Prompt);
 
-        // The steps for a retest come from the one who built it. The report itself stays short:
-        // the pipeline folds the journal in below it, word for word.
-        Assert.Contains("1. Open greeting.txt: it says hello.", report.Prompt);
+        // What the implementer tried itself is in the journal, one note each, and so in what the
+        // reporter reads: it is what the steps for a person leave out.
+        var tried = Assert.Single(journal, e => e.Text.StartsWith("Tried in the worktree:", StringComparison.Ordinal));
+        Assert.Equal((StageId.Implementation, JournalKind.Note), (tried.Stage, tried.Kind));
+        Assert.Equal("Tried in the worktree: Ran greeting.txt through cat: it says helo.", tried.Text);
+        Assert.Contains("Implementation / Note: Tried in the worktree: Ran greeting.txt through cat: it says helo.", report.Prompt);
+
+        // The steps for a retest come from the one who built it, and only those it could not try
+        // itself. The report itself stays short: the pipeline folds the journal in below it, word for word.
+        Assert.Contains("1. Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display.", report.Prompt);
+        Assert.Contains("only a person can try", report.Prompt);
         var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
         Assert.StartsWith("## Summary", text);
         Assert.Contains(Texts.RunDetailsStart, text);
@@ -131,10 +139,14 @@ public sealed class PipelineTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_repo, "greeting.txt")));
         Assert.Equal("main", await git.LineAsync(_ct, "branch", "--show-current"));
 
-        // What is on disk is what another surface would read.
+        // What is on disk is what another surface would read, with how many steps the pull request
+        // leaves for a person, so that it can be followed from run to run.
         var saved = _store.Load(state.Id)!;
         Assert.Equal(RunStatus.Done, saved.Status);
         Assert.Equal(2, saved.Stage(StageId.Review).Round);
+        Assert.Equal(1, state.RetestSteps);
+        Assert.Equal(1, saved.RetestSteps);
+        Assert.Contains("\"retest_steps\": 1", File.ReadAllText(_store.FilePath(state.Id, "run.json")));
     }
 
     [Fact]
@@ -678,6 +690,9 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "analysis" } && entry.Text == agent.Answer);
         Assert.Contains("### Answer, as the analyst gave it", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
 
+        // Without a pull request, nothing is left for a person to try, nor is it counted.
+        Assert.Null(_store.Load(state.Id)!.RetestSteps);
+
         // What the user wants done with it goes to an implementer that is told nothing was built yet.
         var loaded = _store.Load(state.Id)!;
         var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
@@ -692,6 +707,7 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(agent.Answer!, request.Prompt);
         Assert.Contains("review", agent.Calls.Select(call => call.Name));
         Assert.Contains("report", agent.Calls.Select(call => call.Name));
+        Assert.Equal(1, _store.Load(state.Id)!.RetestSteps);
     }
 
     [Fact]
@@ -3081,7 +3097,8 @@ public sealed class PipelineTests : IDisposable
                         CommitMessage = "Add greeting",
                         Assumptions = ["A trailing newline is wanted"],
                         Verification = "Nothing to build.",
-                        HowToTest = ["Open greeting.txt: it says hello."],
+                        Tried = ["Ran greeting.txt through cat: it says helo.", " "],
+                        HowToTest = ["Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display."],
                     };
                     break;
                 case "review":
@@ -3148,7 +3165,7 @@ public sealed class PipelineTests : IDisposable
                     };
                     break;
                 case "report":
-                    result = new PrDraft { Title = " Add greeting ", Body = "## Summary\n\nAdds a greeting." };
+                    result = new PrDraft { Title = " Add greeting ", Body = "## Summary\n\nAdds a greeting.", RetestSteps = 1 };
                     break;
                 default:
                     throw new InvalidOperationException(request.Name);
