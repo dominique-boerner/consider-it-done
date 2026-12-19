@@ -2014,6 +2014,14 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal((1, 0, true, false), (figures.Corrections, figures.Wishes, figures.IsCorrected, figures.IsLeftOut));
         var stats = RunStats.Read(_store, DateTimeOffset.Now, state.RepoPath);
         Assert.Equal("0 of 1 run needed no correction in the last 30 days", stats.Sentence);
+
+        // That stays on the machine: neither the reporter nor the pull request written again after it is told.
+        var report = agent.Calls.Last(call => call.Name == "report").Prompt;
+        Assert.Contains("(U1)", report);
+        Assert.DoesNotContain("Correction (U1)", report);
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
+        Assert.Contains("U1:*", text);
+        Assert.DoesNotContain("*correction U1:*", text);
     }
 
     [Fact]

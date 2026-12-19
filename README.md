@@ -315,7 +315,8 @@ request to the implementer, which also says what it was: a
 the plan asked for and the run left out, or a **wish**, where it asks for more than was agreed,
 changes your mind, or asks a question that turns up nothing wrong. It decides by what the run
 owed, not by how you put it, and where in doubt it is a correction. The journal keeps which it
-was; only corrections count against a run. What you write while a run works, or when it asks
+was, on your machine: the details of the pull request leave it out. Only corrections count
+against a run. What you write while a run works, or when it asks
 whether to push, is no correction. What you write after the end while an agent of that round
 is at work, that agent reads as it works, as in any run; it becomes no request, and nobody says
 what it was.

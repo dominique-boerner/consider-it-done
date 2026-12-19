@@ -337,11 +337,17 @@ public static partial class Texts
 
     internal static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
+    /// <summary>
+    /// Whether an entry stays on the machine and out of the pull request: what the implementer said
+    /// a request after the end was is for cid stats. The user's words are in the journal already.
+    /// </summary>
+    private static bool StaysLocal(JournalEntry entry) => entry.Kind is JournalKind.Correction or JournalKind.Wish;
+
     /// <summary>The journal as the reporter reads it.</summary>
     public static string Journal(IEnumerable<JournalEntry> entries)
     {
         var text = new StringBuilder();
-        foreach (var entry in entries)
+        foreach (var entry in entries.Where(entry => !StaysLocal(entry)))
         {
             var reference = entry.Ref is null ? "" : $" ({entry.Ref})";
             text.AppendLine($"- {entry.Stage} / {entry.Kind}{reference}: {entry.Text.ReplaceLineEndings(" ")}");
@@ -357,7 +363,7 @@ public static partial class Texts
     public static string RunDetails(IReadOnlyList<JournalEntry> entries)
     {
         var text = new StringBuilder(RunDetailsStart).AppendLine().AppendLine();
-        foreach (var stage in entries.GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
+        foreach (var stage in entries.Where(entry => !StaysLocal(entry)).GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
         {
             text.AppendLine($"**{(stage.Key == StageId.Publish ? "Pull request" : stage.Key.ToString())}**").AppendLine();
             foreach (var entry in stage)
