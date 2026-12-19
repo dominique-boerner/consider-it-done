@@ -32,7 +32,7 @@
                         </p>
                     </div>
                     <div class="badges">
-                        <span class="chip @RunLines.Group(run).ToString().ToLowerInvariant() @state.Status.ToString().ToLowerInvariant()" id="run-state">@RunLines.Line(run)</span>
+                        <span class="chip @RunLines.Group(run).ToString().ToLowerInvariant() status-@state.Status.ToString().ToLowerInvariant()" id="run-state">@RunLines.Line(run)</span>
                         @if (RunLines.Link(state.PrUrl) is { } pr)
                         {
                             <a class="button" id="open-pr" href="@pr" target="_blank" rel="noopener noreferrer">

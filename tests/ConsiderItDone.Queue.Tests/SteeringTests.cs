@@ -234,6 +234,8 @@ public sealed class SteeringTests : IAsyncDisposable
         // Aborted: started anew, and nothing to write to.
         await runner.RunAsync("run-1", RunStatus.Aborted);
         page.WaitForAssertion(() => Assert.Equal(["Retry"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
+        // And it does not look like one that is done.
+        Assert.DoesNotContain("status-done", page.Find("#run-state").ClassList);
         Assert.True(page.Find("#say").HasAttribute("disabled"));
 
         // Interrupted, as after the runner was stopped: resumed, started anew or ended.
@@ -245,6 +247,7 @@ public sealed class SteeringTests : IAsyncDisposable
         // Done and kept local: pushed from here. A message takes it up again.
         await runner.RunAsync("run-1", RunStatus.Done);
         page.WaitForAssertion(() => Assert.Equal(["Push and open pull request"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
+        Assert.Contains("status-done", page.Find("#run-state").ClassList);
         Assert.Contains("Kept local", page.Find("#ended").TextContent);
         page.Find("#say").Input("Are empty lines trimmed?");
         page.Find("#say").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true });
