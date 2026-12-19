@@ -95,6 +95,13 @@ public static partial class Texts
             text.AppendLine();
         }
 
+        if (analysis.Acceptance.Count > 0)
+        {
+            text.AppendLine("### Acceptance criteria").AppendLine();
+            foreach (var criterion in Criteria(analysis)) text.AppendLine(criterion);
+            text.AppendLine();
+        }
+
         Section(text, "How to go about it (the analyst's notes for you)", analysis.Notes);
         Section(text, "Patterns the plan follows, as the analyst judged them", analysis.Patterns);
         Section(text, "Code that has outgrown its place, and what the analyst proposes", analysis.Structure);
@@ -147,6 +154,7 @@ public static partial class Texts
         if (analysis.Decisions.Count > 0) text.Append("\n\nDecisions:\n").Append(string.Join("", analysis.Decisions.Select(item => $"- {item.Trim()}\n")));
         if (analysis.Plan.Count > 0) text.Append(analysis.Decisions.Count > 0 ? "\n" : "\n\n");
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
+        if (analysis.Acceptance.Count > 0) text.Append("\nAcceptance criteria:\n").Append(string.Join("", Criteria(analysis).Select(line => line + "\n")));
         foreach (var (title, items) in new[]
                  {
                      ("Follows these patterns", analysis.Patterns),
@@ -158,6 +166,40 @@ public static partial class Texts
         }
 
         return text.ToString().Trim();
+    }
+
+    /// <summary>The acceptance criteria with their names, "A1. When …, then …", as the implementer, the reviewer and the user read them.</summary>
+    public static IReadOnlyList<string> Criteria(AnalysisResult analysis) =>
+        analysis.Acceptance.Where(criterion => criterion.Trim().Length > 0).Select((criterion, i) => $"A{i + 1}. {criterion.Trim()}").ToList();
+
+    /// <summary>The note the journal keeps of how an acceptance criterion is proven: what the reviewer and the reporter go by.</summary>
+    public static string AcceptanceNote(AcceptanceTest test) =>
+        test.Test.Trim().Length > 0
+            ? $"{AcceptancePrefix}{test.Criterion.Trim()} is tested by {test.Test.Trim()}"
+            : $"{AcceptancePrefix}{test.Criterion.Trim()} has no test: {(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
+
+    public const string AcceptancePrefix = "Acceptance criterion ";
+
+    /// <summary>
+    /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
+    /// of the journal on each, as a later round may have added a test. Empty where the requirements
+    /// have no criteria.
+    /// </summary>
+    public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
+    {
+        if (analysis is null || analysis.Acceptance.Count == 0) return "";
+        var latest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(AcceptancePrefix, StringComparison.Ordinal)))
+        {
+            var rest = entry.Text[AcceptancePrefix.Length..];
+            var name = rest.Split(' ', 2)[0];
+            latest[name] = rest;
+        }
+
+        var text = new StringBuilder("## How the implementer says each acceptance criterion is tested\n\n");
+        for (var i = 0; i < analysis.Acceptance.Count; i++)
+            text.AppendLine(latest.TryGetValue($"A{i + 1}", out var said) ? $"- {said}" : $"- A{i + 1}: the implementer named no test, and gave no reason.");
+        return text.ToString().TrimEnd();
     }
 
     /// <summary>

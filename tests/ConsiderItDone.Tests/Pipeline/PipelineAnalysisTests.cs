@@ -315,4 +315,69 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("\"decisions\"", Schemas.Analysis);
         Assert.Contains("\"notes\"", Schemas.Analysis);
     }
+
+    [Fact]
+    public async Task Each_acceptance_criterion_goes_to_the_user_the_implementer_and_the_reviewer_with_the_test_that_proves_it()
+    {
+        var agent = new FakeAgent
+        {
+            Acceptance = ["When the run is done, then greeting.txt says hello", "When greeting.txt is opened in an editor, then it shows one line"],
+            AcceptanceTests = [new AcceptanceTest { Criterion = "A1", Test = "tests/GreetingTests.cs: Says_hello" }],
+            FixedAcceptanceTests = [new AcceptanceTest { Criterion = "A2", Untested = "needs an editor on a display" }],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // Named A1 and A2: in the plan the user approves, and in the requirements.
+        var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
+        Assert.Contains("Acceptance criteria:\nA1. When the run is done, then greeting.txt says hello\nA2. When greeting.txt is opened in an editor, then it shows one line", plan);
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
+        Assert.Contains("### Acceptance criteria\n\nA1. When the run is done, then greeting.txt says hello\nA2. When greeting.txt is opened", requirements);
+
+        // The first reviewer reads which test proves which, and that one has none; the second reads what the fix round said of it.
+        var reviews = agent.Calls.Where(call => call.Name == "review").Select(call => call.Prompt.ReplaceLineEndings("\n")).ToList();
+        Assert.Contains("## How the implementer says each acceptance criterion is tested\n\n- A1 is tested by tests/GreetingTests.cs: Says_hello\n- A2: the implementer named no test, and gave no reason.", reviews[0]);
+        Assert.Contains("- A1 is tested by tests/GreetingTests.cs: Says_hello\n- A2 has no test: needs an editor on a display", reviews[1]);
+        Assert.Contains("An acceptance criterion of the requirements without a test that would fail without the", reviews[0]);
+
+        // The journal keeps both, for the pull request.
+        var journal = _store.ReadJournal(state.Id).Select(entry => entry.Text).ToList();
+        Assert.Contains("Acceptance criterion A1 is tested by tests/GreetingTests.cs: Says_hello", journal);
+        Assert.Contains("Acceptance criterion A2 has no test: needs an editor on a display", journal);
+        Assert.Contains("Acceptance criterion A2 has no test: needs an editor on a display", agent.Calls.Single(call => call.Name == "report").Prompt);
+    }
+
+    [Fact]
+    public async Task Without_acceptance_criteria_the_reviewer_is_told_nothing_of_them()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.All(agent.Calls.Where(call => call.Name == "review"), call => Assert.DoesNotContain("## How the implementer says each acceptance criterion is tested", call.Prompt));
+        Assert.DoesNotContain("{{acceptance_tests}}", agent.Calls.First(call => call.Name == "review").Prompt);
+        Assert.DoesNotContain("### Acceptance criteria", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+    }
+
+    [Fact]
+    public void The_agents_are_asked_to_prove_each_criterion_through_the_outermost_layer_and_to_report_only_the_untested_ones_for_a_person()
+    {
+        static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
+        Assert.Contains("`acceptance`: the requirements as criteria that can be checked from outside, one line each: \"When …, then …\"", Flat("analysis"));
+        var implementation = Flat("implementation");
+        Assert.Contains("Prove each acceptance criterion of the requirements (A1, A2, …) with a test through the outermost layer", implementation);
+        Assert.Contains("add a property-based test", implementation);
+        Assert.Contains("In .NET use CsCheck, or FsCheck where the repository has it", implementation);
+        Assert.Contains("`acceptance_tests`: one per acceptance criterion", implementation);
+        Assert.Contains("`acceptance_tests`: where you added or changed the test that proves an acceptance criterion", Flat("fix"));
+        Assert.Contains("Such a finding is `blocking`, and names the criterion.", Flat("review"));
+        var report = Flat("report");
+        Assert.Contains("`## Acceptance criteria`: only where the requirements have them", report);
+        Assert.Contains("Where the requirements have acceptance criteria, that is the criteria without a test, each with why it needs a person, and nothing else.", report);
+        Assert.Contains("\"acceptance\"", Schemas.Analysis);
+        Assert.Contains("\"acceptance_tests\"", Schemas.Implementation);
+        Assert.Contains("\"acceptance_tests\"", Schemas.Fix);
+    }
 }

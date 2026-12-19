@@ -25,8 +25,13 @@ broken by it.
 
 {{previous}}
 
+{{acceptance_tests}}
+
 ## What to look for
 
+- An acceptance criterion of the requirements without a test that would fail without the
+  change, going through the outermost layer the tests reach, unless the implementer says above
+  why none can. Read each test it names. Such a finding is `blocking`, and names the criterion.
 - A requirement that is not met, or only met in the common case.
 - Bugs: wrong conditions, unhandled errors, edge cases, things that break existing callers.
 - Tests that are missing for behaviour the change adds, or that would pass without it.

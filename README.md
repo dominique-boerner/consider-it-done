@@ -32,8 +32,9 @@ the next is a document, never a memory.
 
 1. **Analysis.** Takes the task apart, reads the code, and asks you what the code cannot
    answer. Then it says what it would do, in two parts. Yours is short: what it understood, the
-   choices it made where another way was possible, a plan of three to seven steps, and the
-   assumptions that change what you get. The implementer's is as detailed as the task needs:
+   choices it made where another way was possible, a plan of three to seven steps, the
+   acceptance criteria ("When …, then …", named A1, A2, …) that the change is proven by, and
+   the assumptions that change what you get. The implementer's is as detailed as the task needs:
    files, types and how to go about each step. It is folded away under "Details for the
    implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
    implemented before you approve the plan; you can also send it back with what should change,
@@ -53,13 +54,17 @@ the next is a document, never a memory.
    decision down instead of stopping. Only where the code and the task contradict each other
    in a way it should not settle alone does it stop and ask you, with what it would suggest.
    It gets the [rules](#rules) of the repository and your own with its task, and follows them.
-   Once it builds and its tests pass, it tries the change as its user would, wherever that can
+   It proves each acceptance criterion with a test through the outermost layer the tests
+   reach (an HTTP API, a command, a page rendered headless), or says why none can. Where the
+   change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
+   that tries many sequences and shrinks a failing one to the shortest. Once it builds and its tests pass, it tries the change as its user would, wherever that can
    be done in the worktree: a server on a free port called over HTTP, the commands of a program
    against a temporary folder, a page rendered headless and looked at. The commands for that
    ask leave like any other.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
-   one is a blocking finding that names the rule. Blocking findings go back to the implementer,
+   one is a blocking finding that names the rule. So is an acceptance criterion without a test
+   that would fail without the change, unless the implementer said why none can be written. Blocking findings go back to the implementer,
    who fixes each one or rejects it with a reason; a new reviewer, again without history of its
    own, checks the result. After three rounds (configurable) the open findings come to you. The
    reviewer also sees the size and the last 30 days of history of every file in the diff, and
@@ -73,7 +78,8 @@ the next is a document, never a memory.
    is nothing to review again.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
-   verified, what is open. Retest required keeps only the steps that need a person, each
+   verified, what is open. It lists the acceptance criteria with the test of each. Retest
+   required keeps only the steps that need a person, the criteria without a test, each
    saying why (a real Claude Code, a real tracker or remote service, an app on a display), and
    names what the agents tried themselves and what they saw.
 

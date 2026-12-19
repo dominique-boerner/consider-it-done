@@ -501,6 +501,11 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>Where set, the message it gives for the commit that keeps a lesson, made from the lesson.</summary>
         public Func<string, string>? LessonMessage { get; init; }
 
+        /// <summary>The acceptance criteria of the analysis, the tests the implementer names for them, and those the first fix round adds.</summary>
+        public List<string> Acceptance { get; init; } = [];
+        public List<AcceptanceTest> AcceptanceTests { get; init; } = [];
+        public List<AcceptanceTest> FixedAcceptanceTests { get; init; } = [];
+
         /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
         public HashSet<string> Rejects { get; init; } = [];
 
@@ -561,6 +566,7 @@ public abstract class PipelineTestBase : IDisposable
                         Plan = ["Write greeting.txt with the word hello"],
                         Assumptions = ["Lower case"],
                         Notes = ["Write greeting.txt in the root with File.WriteAllText", "No test: the file is data"],
+                        Acceptance = Acceptance,
                         Files = ["README.md: says where such files go"],
                         Overlaps = Overlaps,
                         Patterns = Patterns,
@@ -599,6 +605,7 @@ public abstract class PipelineTestBase : IDisposable
                         Verification = "Nothing to build.",
                         Tried = ["Ran greeting.txt through cat: it says helo.", " ", "Ran wc -l on greeting.txt: 1 line."],
                         HowToTest = ["Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display."],
+                        AcceptanceTests = AcceptanceTests,
                     };
                     break;
                 case "review" when BreaksRule is not null && _reviews == 0:
@@ -682,6 +689,7 @@ public abstract class PipelineTestBase : IDisposable
                             }),
                         ],
                         Verification = "Read the file.",
+                        AcceptanceTests = FixedAcceptanceTests,
                     };
                     break;
                 case "report":

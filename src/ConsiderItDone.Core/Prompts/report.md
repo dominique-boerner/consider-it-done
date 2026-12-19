@@ -52,8 +52,12 @@ would say them to a colleague.
   every detail of that change. Put what belongs together into one
   bullet instead of listing files. Leave out what a reader of the diff sees at once and
   nobody would ask about.
+- `## Acceptance criteria`: only where the requirements have them: each criterion with its name
+  (A1, A2, …), and the test that proves it, or that it has none, as the journal's `Acceptance
+  criterion` notes say. One line each.
 - `## Retest required`: only what a person has to try by hand before this is merged, because
-  the agents could not, as numbered steps: where to go, what to do, what they should see,
+  the agents could not. Where the requirements have acceptance criteria, that is the criteria
+  without a test, each with why it needs a person, and nothing else. Write them as numbered steps: where to go, what to do, what they should see,
   and why it needs a person (a real Claude Code, a real tracker or remote service, an app on
   a display, a command the user did not give the implementer leave for). Build them from what
   the implementer says only a person can try, and from the requirements. Keep to what this
