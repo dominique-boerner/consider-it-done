@@ -517,6 +517,8 @@ it up again where it stopped.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
 - `tests/ConsiderItDone.Queue.Tests`: the queue, started in the process of the tests and spoken to
   as JIRA and cid speak to it.
+- `tools/IconFont`: builds the font with the icons of the page in Meerkat. When an icon is added,
+  add a line to its `ICONS` and a constant to `Icons.cs`, run it and commit what it writes.
 
 ```
 dotnet test
