@@ -252,4 +252,67 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Equal("3) Write it", Texts.Step(4, "3) Write it"));
         Assert.Equal("A file.\n\n0. Nothing\n1. Read", Texts.Plan(new AnalysisResult { Understanding = "A file.", Plan = ["0. Nothing", "1. Read"] }));
     }
+
+    [Fact]
+    public async Task The_user_approves_the_understanding_the_decisions_and_the_plan_and_the_implementer_gets_the_notes_as_well()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // The plan in the conversation has the decisions, and not the notes.
+        var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
+        Assert.Contains("Decisions:\n- One file for the greeting, not a line in README.md\n\n1. Write greeting.txt with the word hello", plan);
+        Assert.DoesNotContain("File.WriteAllText", plan);
+
+        // The implementer and the reviewer work from both.
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
+        Assert.Contains("### Decisions the user approved\n\n- One file for the greeting, not a line in README.md\n", requirements);
+        Assert.Contains("### How to go about it (the analyst's notes for you)\n\n- Write greeting.txt in the root with File.WriteAllText\n- No test: the file is data\n", requirements);
+        Assert.Contains("Write greeting.txt in the root with File.WriteAllText", agent.Calls.First(call => call.Name == "implementation").Prompt);
+
+        // The journal keeps the decisions, for the pull request.
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Decision, Stage: StageId.Analysis, Text: "One file for the greeting, not a line in README.md" });
+    }
+
+    [Fact]
+    public void The_analysis_of_an_older_run_without_decisions_and_notes_is_read_and_shown_as_before()
+    {
+        const string older = """
+            {
+              "understanding": "A file.",
+              "questions": [],
+              "plan": ["Read the code in src/Greeting.cs", "Write greeting.txt"],
+              "assumptions": ["Lower case"],
+              "files": ["src/Greeting.cs: the greeting"]
+            }
+            """;
+        var analysis = JsonSerializer.Deserialize<AnalysisResult>(older, Json.Indented)!;
+
+        Assert.Empty(analysis.Decisions);
+        Assert.Empty(analysis.Notes);
+        Assert.Equal("A file.\n\n1. Read the code in src/Greeting.cs\n2. Write greeting.txt", Texts.Plan(analysis));
+        var requirements = Texts.Requirements("Add a greeting", analysis, [], []);
+        Assert.DoesNotContain("### Decisions", requirements);
+        Assert.DoesNotContain("### How to go about it", requirements);
+        Assert.Contains("### Plan\n\n1. Read the code in src/Greeting.cs\n2. Write greeting.txt\n", requirements.ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public void The_analyst_is_asked_for_a_short_part_for_the_user_and_the_detail_in_its_notes()
+    {
+        var prompt = Regex.Replace(Prompts.BuiltIn("analysis"), @"\s+", " ");
+        Assert.Contains("about 200 words for a task of about 100 words", prompt);
+        Assert.Contains("`understanding`: the task in your own words, precise enough that the user notices a misunderstanding. At most three sentences.", prompt);
+        Assert.Contains("`plan`: three to seven steps, one sentence each", prompt);
+        Assert.Contains("`notes`: for the implementer, how to go about each step", prompt);
+        Assert.Contains("`decisions`: the three to five choices where another way was possible", prompt);
+        Assert.DoesNotContain("in concrete steps that name files and types", prompt);
+
+        // Both parts are written anew when the user asks for a change.
+        Assert.Contains("both parts: what the user approves and your notes for the implementer", Texts.PlanFeedback("Smaller steps."));
+        Assert.Contains("\"decisions\"", Schemas.Analysis);
+        Assert.Contains("\"notes\"", Schemas.Analysis);
+    }
 }

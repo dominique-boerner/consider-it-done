@@ -136,8 +136,23 @@ public sealed class WidgetTests : IDisposable
         // With the patterns it follows and the code that has outgrown its place, each under its header.
         Assert.Contains("PATTERNS IT FOLLOWS\nOne file per greeting, as README.md has it: it still fits.", window.Texts());
         Assert.Contains("CODE THAT HAS OUTGROWN ITS PLACE\nREADME.md lists every file: a task of its own afterwards.", window.Texts());
+        Assert.Contains("DECISIONS\nOne file for the greeting, not a line in README.md.", window.Texts());
         Assert.DoesNotContain("implementation", _agent.Calls);
+
+        // The notes for the implementer are folded away, and open on a click.
+        var plan = (PlanPrompt)page.Selected!.Prompt!;
+        Assert.Equal("Details for the implementer · 2 notes, 1 file", plan.DetailsHeading);
+        Assert.Contains("Details for the implementer · 2 notes, 1 file", window.Texts());
+        Assert.DoesNotContain("File.WriteAllText", window.Texts());
         Headless.Picture(window, "plan");
+        var toggle = window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "PlanDetailsToggle");
+        toggle.Command!.Execute(null);
+        Headless.Settle();
+        Assert.True(window.GetVisualDescendants().OfType<Control>().Single(control => control.Name == "PlanDetailsText").IsEffectivelyVisible);
+        Assert.Contains("Write greeting.txt in the root with File.WriteAllText.", window.Texts());
+        Assert.Contains("No test: the file is data.", window.Texts());
+        Assert.Contains("README.md: says where such files go", window.Texts());
+        Headless.Picture(window, "plan-details");
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
 
         // The pull request is written; nothing is pushed without a word.
@@ -2131,6 +2146,8 @@ public sealed class WidgetTests : IDisposable
         _agent.Asks = true;
         _agent.Patterns = [];
         _agent.Structure = [];
+        _agent.Decisions = [];
+        _agent.Notes = [];
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
         var widget = Widget();
         await widget.StartAsync(default);
@@ -2147,6 +2164,11 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Write greeting.txt with the word hello", window.Texts());
         Assert.DoesNotContain("PATTERNS IT FOLLOWS", window.Texts());
         Assert.DoesNotContain("CODE THAT HAS OUTGROWN ITS PLACE", window.Texts());
+
+        // Nor for decisions or details it does not have, as in the analysis of a run older than they are.
+        Assert.DoesNotContain("DECISIONS", window.Texts());
+        Assert.DoesNotContain("Details for the implementer", window.Texts());
+        Assert.False(window.GetVisualDescendants().OfType<Control>().Single(control => control.Name == "PlanDetails").IsEffectivelyVisible);
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
 
         // The implementer wants to write a file. The run waits, and says for what.

@@ -10,13 +10,37 @@ public sealed class AnalysisQuestion
     public List<string> Options { get; set; } = [];
 }
 
+/// <summary>
+/// What the analyst returns. One part is for the user, who approves it: the understanding, the
+/// decisions, the plan and the assumptions that change what they get, a few lines each. The other is
+/// for the implementer: the notes and the files, as detailed as the task needs, shown to the user
+/// only when they open it.
+/// </summary>
 public sealed class AnalysisResult
 {
     public string Understanding { get; set; } = "";
     public List<AnalysisQuestion> Questions { get; set; } = [];
+
+    /// <summary>
+    /// The choices where another way was possible and the user might want it, each with the
+    /// alternative, such as "Keeps the tasks in one SQLite file, not one JSON file per task".
+    /// Empty in the analysis of an older run.
+    /// </summary>
+    public List<string> Decisions { get; set; } = [];
+
+    /// <summary>What changes for the user or the system, a sentence a step; the detail is in <see cref="Notes"/>.</summary>
     public List<string> Plan { get; set; } = [];
+
+    /// <summary>What the analyst takes for granted that changes what the user gets; the others are in <see cref="Notes"/>.</summary>
     public List<string> Assumptions { get; set; } = [];
     public List<string> OutOfScope { get; set; } = [];
+
+    /// <summary>
+    /// For the implementer: files, types, methods and how to go about each step, and what the analyst
+    /// takes for granted beyond <see cref="Assumptions"/>. Empty in the analysis of an older run, whose
+    /// plan holds that detail.
+    /// </summary>
+    public List<string> Notes { get; set; } = [];
 
     /// <summary>The files the analyst read that the work turns on, each with what is found there, so that the implementer does not search again.</summary>
     public List<string> Files { get; set; } = [];
@@ -180,14 +204,16 @@ public static class Schemas
             "required":["question","why"]}},
           "blocker":{"type":"string"},
           "answer":{"type":"string"},
+          "decisions":{{{Strings}}} ,
           "plan":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
+          "notes":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
           "overlaps":{{{Strings}}} ,
           "patterns":{{{Strings}}} ,
           "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
-         "required":["understanding","questions","plan","assumptions"]}
+         "required":["understanding","questions","decisions","plan","assumptions","notes"]}
         """;
 
     public const string Implementation = $$$"""

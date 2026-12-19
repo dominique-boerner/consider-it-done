@@ -557,8 +557,10 @@ public abstract class PipelineTestBase : IDisposable
                     result = new AnalysisResult
                     {
                         Understanding = "A file greeting.txt that says hello.",
+                        Decisions = ["One file for the greeting, not a line in README.md"],
                         Plan = ["Write greeting.txt with the word hello"],
                         Assumptions = ["Lower case"],
+                        Notes = ["Write greeting.txt in the root with File.WriteAllText", "No test: the file is data"],
                         Files = ["README.md: says where such files go"],
                         Overlaps = Overlaps,
                         Patterns = Patterns,

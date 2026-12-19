@@ -104,12 +104,17 @@ public sealed class QuestionsPrompt
 public sealed class PlanPrompt : Observable
 {
     private string _feedback = "";
+    private bool _showsDetails;
 
     public PlanPrompt(AnalysisResult analysis, Action<PlanDecision> answer)
     {
         Blocker = analysis.Blocker.Trim();
         Understanding = analysis.Understanding.Trim();
+        Decisions = analysis.Decisions;
         Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
+        Notes = analysis.Notes.Select((note, i) => Texts.Step(i, note)).ToList();
+        Files = analysis.Files;
+        ToggleDetails = new Command(() => ShowsDetails = !ShowsDetails);
         Assumptions = analysis.Assumptions;
         OutOfScope = analysis.OutOfScope;
         Patterns = analysis.Patterns;
@@ -125,7 +130,40 @@ public sealed class PlanPrompt : Observable
     public string Blocker { get; }
     public bool HasBlocker => Blocker.Length > 0;
     public string Understanding { get; }
+
+    /// <summary>The choices where another way was possible, each with the alternative.</summary>
+    public IReadOnlyList<string> Decisions { get; }
+    public bool HasDecisions => Decisions.Count > 0;
     public IReadOnlyList<string> Plan { get; }
+
+    /// <summary>The analyst's notes for the implementer: how to go about each step. Folded away until the user opens them.</summary>
+    public IReadOnlyList<string> Notes { get; }
+
+    /// <summary>The files the analyst named for the implementer, shown with the notes.</summary>
+    public IReadOnlyList<string> Files { get; }
+    public bool HasDetails => Notes.Count > 0 || Files.Count > 0;
+    public bool HasFiles => Files.Count > 0;
+
+    /// <summary>"Details for the implementer · 9 notes, 4 files".</summary>
+    public string DetailsHeading =>
+        "Details for the implementer · " + string.Join(", ", new[] { (Notes.Count, "note"), (Files.Count, "file") }
+            .Where(part => part.Item1 > 0)
+            .Select(part => $"{part.Item1} {part.Item2}{(part.Item1 == 1 ? "" : "s")}"));
+
+    /// <summary>The notes as one numbered list, as the page shows it.</summary>
+    public string NotesText => string.Join('\n', Notes);
+
+    public bool ShowsDetails
+    {
+        get => _showsDetails;
+        private set
+        {
+            if (Set(ref _showsDetails, value)) Raise(nameof(DetailsArrow));
+        }
+    }
+
+    public string DetailsArrow => ShowsDetails ? Icons.ChevronDown : Icons.ChevronRight;
+    public Command ToggleDetails { get; }
 
     /// <summary>The steps as one numbered list, as the page shows it.</summary>
     public string PlanText => string.Join('\n', Plan);
