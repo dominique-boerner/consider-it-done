@@ -176,7 +176,7 @@ public static class Commands
     private static async Task<int> WorkRunAsync(RunStore store, CidConfig config, RunState state)
     {
         var tui = new Tui();
-        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, state);
+        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, state);
         return await tui.RunAsync(pipeline, state, pipeline.RunAsync);
     }
 
@@ -335,7 +335,7 @@ public static class Commands
 
         var config = CidConfig.Load(store, run.RepoPath);
         var tui = new Tui();
-        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, run);
+        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, run);
         return await tui.RunAsync(pipeline, run, pipeline.ResumeAsync);
     }
 
@@ -378,7 +378,7 @@ public static class Commands
 
             var config = CidConfig.Load(store, run.RepoPath);
             var tui = new Tui();
-            var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, run);
+            var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, run);
             var code = await tui.RunAsync(pipeline, run, pipeline.UpdateAsync);
             if (code != 0) return code;
         }
