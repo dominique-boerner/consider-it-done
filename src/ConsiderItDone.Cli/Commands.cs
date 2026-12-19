@@ -16,6 +16,9 @@ public static class Commands
           cid show [run]          the journal and the pull request text of a run
           cid resume [run]        take a run that was interrupted or failed up again where it stopped
           cid publish [run]       push the branch of a run and open its pull request
+          cid update [run|--all]  bring the open pull request of a run up to date with the branch
+                                  it goes to, resolving the conflicts; --all: every one here that
+                                  has conflicts
           cid clean [run|--all]   remove the worktree of a run (its branch and record stay)
 
         Ctrl+C interrupts a run: 'cid resume' takes it up there. x aborts it, and an aborted run
@@ -86,6 +89,7 @@ public static class Commands
                 ["show", .. var rest] => Show([.. rest]),
                 ["resume", .. var rest] => await ResumeAsync([.. rest]),
                 ["publish", .. var rest] => await PublishAsync([.. rest]),
+                ["update", .. var rest] => await UpdateAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
                 ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
@@ -176,6 +180,53 @@ public static class Commands
         var tui = new Tui();
         var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, run);
         return await tui.RunAsync(pipeline, run, pipeline.ResumeAsync);
+    }
+
+    /// <summary>
+    /// Brings the open pull request of a run that is done up to date with the branch it goes to, in
+    /// this terminal: what was merged there since is merged into it, and the implementer resolves
+    /// the conflicts. With --all, every run of this repository whose pull request has conflicts,
+    /// one after the other.
+    /// </summary>
+    private static async Task<int> UpdateAsync(IReadOnlyList<string> args)
+    {
+        var store = new RunStore();
+        List<RunState> runs;
+        if (args is ["--all"])
+        {
+            var root = TryRoot() ?? throw new PipelineException("--all means the runs of the repository of the current folder, and this folder is in none.");
+            var mine = store.List().Where(run => run is { Status: RunStatus.Done, PrUrl: not null } && SamePath(run.RepoPath, root)).ToList();
+            if (mine.Count == 0) return Print("No run here has a pull request open.");
+
+            var open = await AnsiConsole.Status().StartAsync("Asking GitHub how the pull requests stand…", _ => PullRequests.OpenAsync(root, default));
+            if (open is null) return Print("gh could not say how the pull requests stand. Name a run to bring it up to date anyway.", 1);
+            runs = mine.Where(run => open.TryGetValue(run.PrUrl!, out var mergeable) && mergeable == Mergeable.Conflicting).ToList();
+            if (runs.Count == 0) return Print("No pull request of a run here has conflicts.");
+        }
+        else
+        {
+            var run = Find(store, args.FirstOrDefault());
+            if (run.PrUrl is null)
+                return Print($"{run.Id} has no pull request. 'cid publish {run.Id}' opens one, from the newest state of its branch.", 1);
+            runs = [run];
+        }
+
+        foreach (var run in runs)
+        {
+            // A run that cannot be brought up to date, as one whose pull request was merged, stays as it
+            // was, and why is said before anything starts.
+            await Pipeline.CheckUpdateAsync(run, default);
+            if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected)
+                return Print("cid needs a terminal: the implementer may ask you on the way.", 2);
+
+            var config = CidConfig.Load(store, run.RepoPath);
+            var tui = new Tui();
+            var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, run);
+            var code = await tui.RunAsync(pipeline, run, pipeline.UpdateAsync);
+            if (code != 0) return code;
+        }
+
+        return 0;
     }
 
     /// <returns>Null when the user would rather not start.</returns>

@@ -28,12 +28,15 @@ public sealed class Pipeline
     private readonly Prompts _prompts;
     private readonly Git _git;
     private readonly ShellRunner _shell;
+    private readonly GhRunner _gh;
     private DateTimeOffset _lastSave;
 
     /// <param name="shell">Runs the commands of the configuration; the shell of the system where none is given.</param>
-    public Pipeline(RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null)
+    /// <param name="gh">Runs gh for a pull request that is open; gh as it is installed where none is given.</param>
+    public Pipeline(RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null, GhRunner? gh = null)
     {
         _shell = shell ?? Shell.RunAsync;
+        _gh = gh ?? PullRequests.Gh;
         _store = store;
         _config = config;
         _agent = agent;
@@ -268,6 +271,92 @@ public sealed class Pipeline
         }
 
         Publish();
+    }
+
+    // ---- Bringing an open pull request up to date --------------------------------------------
+
+    /// <summary>
+    /// Brings the pull request of a run that is done up to date with the branch it goes to, which
+    /// moved on since it was opened, as it does whenever another pull request is merged: one that
+    /// now has conflicts cannot be merged as it stands. What came in is merged as before the review,
+    /// and the implementer resolves the conflicts, builds and runs the tests. Where that changed the
+    /// change, it is reviewed and written up again. Then the new commits go to the pull request,
+    /// which the user opened, as what they ask for after the end does.
+    /// </summary>
+    /// <exception cref="PipelineException">
+    /// The run has no pull request, is not done, or its pull request was merged or closed. Nothing
+    /// of the run changes then.
+    /// </exception>
+    public async Task UpdateAsync(CancellationToken ct)
+    {
+        await CheckUpdateAsync(_state, ct, _gh);
+        await WorkAsync(() => UpdateWorkAsync(ct), ct);
+    }
+
+    /// <summary>
+    /// Says why the pull request of a run cannot be brought up to date, where it cannot: a surface
+    /// asks before it shows the run at work.
+    /// </summary>
+    /// <exception cref="PipelineException">The run has no pull request, is not done, or its pull request was merged or closed.</exception>
+    public static async Task CheckUpdateAsync(RunState state, CancellationToken ct, GhRunner? gh = null)
+    {
+        if (state.PrUrl is null) throw new PipelineException("This run has no pull request to bring up to date.");
+        if (state.Status != RunStatus.Done)
+        {
+            throw new PipelineException(state.Status switch
+            {
+                RunStatus.Aborted => "This run was aborted, and an aborted run stays ended.",
+                RunStatus.Failed or RunStatus.Interrupted => "This run stopped before its end: Resume takes it up, and it brings its branch up to date before it pushes.",
+                _ => "This run is at work: it brings its branch up to date itself before it pushes.",
+            });
+        }
+
+        // A pull request that was merged or closed is past changing. Where gh cannot tell, the push says.
+        if (await PullRequests.StatusAsync(state.PrUrl, state.RepoPath, ct, gh) is { IsOpen: false } status)
+            throw new PipelineException($"The pull request was {status.State.ToLowerInvariant()}: there is nothing to bring up to date.");
+    }
+
+    private async Task UpdateWorkAsync(CancellationToken ct)
+    {
+        _state.Status = RunStatus.Running;
+        _state.Error = null;
+        _state.OwnerPid = Environment.ProcessId;
+        Publish();
+
+        await Worktrees.RestoreAsync(_state, ct);
+        _subjects = await SubjectsAsync(ct);
+        var requirements = _requirements = ReadRequirements();
+        LoadImplementation();
+        LoadHistory();
+
+        var caughtUp = await CatchUpAsync(ct);
+
+        // What the user wrote meanwhile is done as it is after the end.
+        var asked = await RequestsAsync(ct);
+        if (caughtUp == CatchUp.Changed || asked)
+        {
+            ReopenTheEnd();
+            await FinishAsync(requirements, [], ct, FinishFrom.Review);
+        }
+        else if (caughtUp == CatchUp.Clean)
+        {
+            // What came in fit, and the implementer changed nothing for it: the change is the one
+            // reviewed, and the pull request only lacks the merge. Where more came in meanwhile that
+            // changed the change after all, it is reviewed and written up first.
+            if (!await PublishAsync(Drafted() ?? new PrDraft(), ct)) await FinishAsync(requirements, [], ct, FinishFrom.Review);
+        }
+        else
+        {
+            var target = $"{_config.Remote}/{_state.BaseBranch}";
+            Chat(
+                StageId.Publish,
+                ChatKind.Note,
+                _fetchProblem is { Length: > 0 } problem
+                    ? $"Could not ask {_config.Remote} for the newest state of {_state.BaseBranch}, so the pull request was not brought up to date: {problem}"
+                    : $"Nothing came in on {target} that the pull request lacks: it is up to date.");
+        }
+
+        await EndAsync();
     }
 
     // ---- Resuming ---------------------------------------------------------------------------
@@ -1488,7 +1577,8 @@ public sealed class Pipeline
             return CatchUp.None;
 
         var target = $"{_config.Remote}/{_state.BaseBranch}";
-        if (await FetchAsync(ct) is { } problem)
+        _fetchProblem = await FetchAsync(ct);
+        if (_fetchProblem is { } problem)
         {
             if (problem.Length > 0 && !_fetchFailedSaid)
             {
@@ -1610,6 +1700,9 @@ public sealed class Pipeline
     /// <summary>Whether the journal already says that the remote could not be asked: once a run is enough.</summary>
     private bool _fetchFailedSaid;
 
+    /// <summary>What went wrong when the remote was last asked: empty where it has no such branch, null where it answered.</summary>
+    private string? _fetchProblem;
+
     /// <summary>Whether the user said to push and open the pull request: where the change has to be reviewed again before, it is not asked again.</summary>
     private bool _publishAllowed;
 
@@ -1662,7 +1755,7 @@ public sealed class Pipeline
         {
             // The pull request was opened on the user's word before; what they asked for since belongs in it.
             if (await CatchUpAsync(ct) == CatchUp.Changed) return ReviewAgain();
-            await Publisher.UpdateAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct);
+            await Publisher.UpdateAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct, _gh);
             Journal(StageId.Publish, JournalKind.Note, $"Pushed the new commits to {_state.PrUrl} and updated its text.");
             Chat(StageId.Publish, ChatKind.Note, "Pushed the new commits to the pull request and updated its text.");
             End(StageId.Publish, StageStatus.Done, _state.PrUrl);
@@ -2285,8 +2378,9 @@ public static class Publisher
     /// Pushes what a run added to a pull request that is open already, and gives the pull request
     /// the text written for it now. The user opened it; what they asked for since belongs in it.
     /// </summary>
+    /// <param name="gh">Runs gh; gh as it is installed where none is given.</param>
     public static async Task UpdateAsync(
-        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct)
+        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct, GhRunner? gh = null)
     {
         var bodyPath = store.FilePath(state.Id, "pr.md");
         var directory = Directory.Exists(state.WorktreePath) ? state.WorktreePath : state.RepoPath;
@@ -2297,7 +2391,7 @@ public static class Publisher
 
         if (state.PrUrl is null || state.PrTitle is null || !File.Exists(bodyPath)) return;
         onActivity("gh pr edit");
-        var result = await Proc.RunAsync("gh", ["pr", "edit", state.PrUrl, "--title", state.PrTitle, "--body-file", bodyPath], directory, ct);
+        var result = await (gh ?? PullRequests.Gh)(["pr", "edit", state.PrUrl, "--title", state.PrTitle, "--body-file", bodyPath], directory, ct);
         if (result.Code != 0)
             throw new PipelineException($"The new commits are pushed, but gh pr edit failed: {result.Err.Trim()}");
     }
