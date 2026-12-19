@@ -220,6 +220,7 @@ internal sealed class FakeAgent : IAgentRunner
     public List<string> Acceptance { get; set; } = ["When the run is done, then greeting.txt says hello."];
     public List<Threat> Threats { get; set; } = [new Threat { Asset = "the machine", Entry = "the greeting", Attack = "A greeting that runs a command", Protection = "written as data", Test = "a hostile greeting runs nothing" }];
     public List<string> Accessibility { get; set; } = ["4.1.2 Name, role, value: the greeting is read out by its text"];
+    public List<string> HotPaths { get; set; } = ["Reading the greeting, on every tick"];
     public List<string> Notes { get; set; } = ["Write greeting.txt in the root with File.WriteAllText.", "No test: the file is data."];
 
     /// <summary>Where set, the implementer runs into the session limit of the plan in its first call, until this time.</summary>
@@ -289,6 +290,7 @@ internal sealed class FakeAgent : IAgentRunner
                     Acceptance = Acceptance,
                     Threats = Threats,
                     Accessibility = Accessibility,
+                    HotPaths = HotPaths,
                     Notes = Notes,
                     Files = Notes.Count > 0 ? ["README.md: says where such files go"] : [],
                 };

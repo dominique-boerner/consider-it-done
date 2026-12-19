@@ -452,6 +452,56 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
     }
 
     [Fact]
+    public async Task Each_hot_path_goes_to_the_user_the_implementer_and_the_reviewer_and_its_times_to_the_journal_and_the_reporter()
+    {
+        var agent = new FakeAgent
+        {
+            HotPaths = ["Listing the greetings, on every request, over all greetings"],
+            AcceptanceTests = [new AcceptanceTest { Criterion = "H1", Test = "tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once" }],
+            Measurements = [new Measurement { What = "listing 1000 greetings", Before = "120 ms", After = "8 ms", How = "the median of 20 calls of greet --list on 1000 files" }],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        const string hot = "H1. Listing the greetings, on every request, over all greetings";
+        var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
+        Assert.Contains("Hot paths:\n" + hot, plan);
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
+        Assert.Contains("### Hot paths, each with how often or on how much it runs\n\n" + hot, requirements);
+
+        // The implementer is told the base commit to measure before on, beside its worktree.
+        var implementation = Regex.Replace(agent.Calls.First(call => call.Name == "implementation").Prompt, @"\s+", " ");
+        Assert.Contains($"check out the base commit {state.BaseCommit} beside the worktree with `git worktree add --detach <folder> {state.BaseCommit}`", implementation);
+
+        // The reviewer reads the test that counts the work; the journal and the reporter the times.
+        var review = agent.Calls.First(call => call.Name == "review").Prompt.ReplaceLineEndings("\n");
+        Assert.Contains("## How the implementer says each acceptance criterion and each hot path is tested\n\n- H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once", review);
+        const string measured = "Measured listing 1000 greetings: 120 ms before, 8 ms after (the median of 20 calls of greet --list on 1000 files)";
+        Assert.Contains(measured, _store.ReadJournal(state.Id).Select(entry => entry.Text));
+        Assert.Contains("Hot path H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once", _store.ReadJournal(state.Id).Select(entry => entry.Text));
+        Assert.Contains(measured, agent.Calls.Single(call => call.Name == "report").Prompt);
+    }
+
+    [Fact]
+    public void The_agents_are_asked_for_the_hot_paths_a_test_that_counts_the_work_the_times_and_a_look_at_cost()
+    {
+        static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
+        Assert.Contains("`hot_paths`: empty as a rule. Only where the change touches code that runs often or on much data", Flat("analysis"));
+        var implementation = Flat("implementation");
+        Assert.Contains("For each hot path of the requirements (H1, H2, …), write a test that counts the work", implementation);
+        Assert.Contains("No test with a limit on the time", implementation);
+        Assert.Contains("`measurements`: one per hot path", implementation);
+        var review = Flat("review");
+        Assert.Contains("a hot path without a test that counts its work.", review);
+        Assert.Contains("Such a finding names the size at which it hurts", review);
+        Assert.Contains("`## Performance`: only where the requirements have hot paths", Flat("report"));
+        Assert.Contains("\"hot_paths\"", Schemas.Analysis);
+        Assert.Contains("\"measurements\"", Schemas.Implementation);
+    }
+
+    [Fact]
     public void The_agents_are_asked_for_the_criteria_of_accessibility_a_test_for_each_and_a_look_for_controls_without_a_name()
     {
         static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
@@ -464,7 +514,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("computed from the colours, not judged from a picture", implementation);
         var review = Flat("review");
         Assert.Contains("a control without a name for screen readers (a button that shows only an icon), colour as the only signal, a keyboard trap", review);
-        Assert.Contains("and a criterion of accessibility without a test, unless the implementer says why only a person can check it.", review);
+        Assert.Contains("and a criterion of accessibility without a test, unless the implementer says why only a person can check it,", review);
         Assert.Contains("Of accessibility, only a test with a real screen reader is a step (NVDA or Narrator on Windows, VoiceOver on macOS)", Flat("report"));
         Assert.Contains("\"accessibility\"", Schemas.Analysis);
     }
@@ -517,6 +567,9 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.DoesNotContain("each threat is tested", review);
         Assert.DoesNotContain("Threats", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
         Assert.DoesNotContain("Accessibility", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.DoesNotContain("Hot paths", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.DoesNotContain("each hot path is tested", review);
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith(Texts.MeasuredPrefix, StringComparison.Ordinal));
         Assert.DoesNotContain("criterion of accessibility is tested", review);
         Assert.DoesNotContain("Accessibility:", Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text);
         Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal));

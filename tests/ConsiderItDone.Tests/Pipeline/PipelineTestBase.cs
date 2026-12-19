@@ -508,6 +508,8 @@ public abstract class PipelineTestBase : IDisposable
         public List<string> Acceptance { get; init; } = [];
         public List<Threat> Threats { get; init; } = [];
         public List<string> Accessibility { get; init; } = [];
+        public List<string> HotPaths { get; init; } = [];
+        public List<Measurement> Measurements { get; init; } = [];
         public List<AcceptanceTest> AcceptanceTests { get; init; } = [];
         public List<AcceptanceTest> FixedAcceptanceTests { get; init; } = [];
 
@@ -574,6 +576,7 @@ public abstract class PipelineTestBase : IDisposable
                         Acceptance = Acceptance,
                         Threats = Threats,
                         Accessibility = Accessibility,
+                        HotPaths = HotPaths,
                         Files = ["README.md: says where such files go"],
                         Overlaps = Overlaps,
                         Patterns = Patterns,
@@ -613,6 +616,7 @@ public abstract class PipelineTestBase : IDisposable
                         Tried = ["Ran greeting.txt through cat: it says helo.", " ", "Ran wc -l on greeting.txt: 1 line."],
                         HowToTest = ["Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display."],
                         AcceptanceTests = AcceptanceTests,
+                        Measurements = Measurements,
                     };
                     break;
                 case "review" when BreaksRule is not null && _reviews == 0:

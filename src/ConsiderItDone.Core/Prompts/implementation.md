@@ -42,6 +42,13 @@ checkout is elsewhere and must not be touched.
   shows that the protection holds: a hostile text that must not run, a request without the
   token or with another one, a path that leads out of the folder it must stay in, an input
   larger than the limit.
+- For each hot path of the requirements (H1, H2, …), write a test that counts the work, which
+  is the same on any machine: queries, files read, items touched, such as "listing 1000 tasks
+  asks the database once" or "a tick with 200 runs reads no run whose files did not change".
+  No test with a limit on the time: it fails now and then on a shared machine. Then measure the
+  time before and after your change, on this machine and with the same data: for before, check
+  out the base commit {{base}} beside the worktree with `git worktree add --detach <folder>
+  {{base}}`, measure there, and remove it with `git worktree remove <folder>` when you are done.
 - For each criterion of accessibility of the requirements (W1, W2, …), write the test that checks
   what can be checked by a program. On the web: axe-core through Playwright
   (`@axe-core/playwright`) or `jest-axe` on the pages and components the change touches, with no
@@ -120,11 +127,14 @@ service, or an app on a display.
 - `deviations`: where you left the plan, and why. Empty if you did not.
 - `verification`: what you built and which tests ran when, near the change or the whole suite,
   and with what result.
-- `acceptance_tests`: one per acceptance criterion, one per threat and one per criterion of
-  accessibility, with its `criterion` (A1, A2, …, T1, T2, … or W1, W2, …) and the
+- `acceptance_tests`: one per acceptance criterion, one per threat, one per criterion of
+  accessibility and one per hot path, with its `criterion` (A1, …, T1, …, W1, … or H1, …) and the
   `test` that proves it: its file from the root of the repository and its name. Where no test
   can, leave `test` empty and say in `untested` why it needs a person. Empty where the
-  requirements have no criteria, no threats and no criteria of accessibility.
+  requirements have none of these.
+- `measurements`: one per hot path: `what` was measured, the time `before` and `after` the
+  change, and `how` (the command or the test, how often, on what data). Empty where the
+  requirements have no hot paths.
 - `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that

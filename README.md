@@ -40,7 +40,9 @@ the next is a document, never a memory.
    what is worth protecting, where untrusted input comes in, what someone could do with it,
    the protection, and the test that shows it holds. Where the change touches a user interface,
    it names the criteria of WCAG 2.1 level AA it affects (W1, W2, …), such as contrast, the
-   keyboard and names for screen readers, each with how it will be checked. The implementer's is as detailed as the task needs:
+   keyboard and names for screen readers, each with how it will be checked. Where it touches
+   code that runs often or on much data (per tick, per request, per item of a list that grows),
+   it names these hot paths (H1, H2, …) with how often or on how much. The implementer's is as detailed as the task needs:
    files, types and how to go about each step. It is folded away under "Details for the
    implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
    implemented before you approve the plan; you can also send it back with what should change,
@@ -65,7 +67,10 @@ the next is a document, never a memory.
    threat it writes a test that tries the attack. For each criterion of accessibility it writes
    the test a program can run: axe-core on a web page, or in a desktop user interface headless
    tests that every control has a name, that Tab reaches everything, and that the colours keep
-   their contrast in both looks, computed from the colours. Where the
+   their contrast in both looks, computed from the colours. For each hot path it writes a test
+   that counts the work (queries, files read, items touched), which is the same on any machine,
+   and measures the time before the change, on the base commit checked out beside the worktree,
+   and after it. Where the
    change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
    that tries many sequences and shrinks a failing one to the shortest. Once it builds and its tests pass, it tries the change as its user would, wherever that can
    be done in the worktree: a server on a free port called over HTTP, the commands of a program
@@ -79,8 +84,9 @@ the next is a document, never a memory.
    one is a blocking finding that names the rule. So is an acceptance criterion without a test
    that would fail without the change, unless the implementer said why none can be written,
    and a threat without a test that tries the attack, and a criterion of accessibility without
-   a test. It looks for controls without a name, colour as the only signal, keyboard traps and
-   a focus one cannot see. It looks for injection, secrets in logs
+   a test, and a hot path without a test that counts its work. It looks for controls without a
+   name, colour as the only signal, keyboard traps and a focus one cannot see, and for work
+   that grows with the data on a hot path, naming the size at which it hurts. It looks for injection, secrets in logs
    and errors, missing checks of who may do something, paths that lead out of their folder,
    unsafe deserialization and input without a limit, and names the input that does harm. The
    scanners a repository names in `security_commands` run in the worktree before each round,
@@ -105,7 +111,8 @@ the next is a document, never a memory.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open. It lists the acceptance criteria, the threats and the criteria of
-   accessibility with the test of each. Retest required keeps only the steps that need a
+   accessibility with the test of each; under Performance, the hot paths with the test that
+   counts their work and the times before and after. Retest required keeps only the steps that need a
    person, the criteria without a test, each saying why (a real Claude Code, a real tracker or
    remote service, an app on a display, a real screen reader and what to listen for), and
    names what the agents tried themselves and what they saw. Below it, "What the agents

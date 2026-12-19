@@ -63,6 +63,10 @@ would say them to a colleague.
   criterion of accessibility (W1, W2, …), with the test that proves it, tries the attack or
   checks it, or that it has none, as the journal's `Acceptance criterion`, `Threat` and
   `Accessibility criterion` notes say. One line each.
+- `## Performance`: only where the requirements have hot paths: each hot path (H1, H2, …) with
+  the test that counts its work, as the journal's `Hot path` notes say, and the times before
+  and after the change, as its `Measured` notes say, with how they were measured. A table where
+  there are several.
 - `## Retest required`: only what a person has to try by hand before this is merged, because
   the agents could not. Where the requirements have acceptance criteria, that is the criteria
   without a test, each with why it needs a person, and nothing else. Write them as numbered steps: where to go, what to do, what they should see,

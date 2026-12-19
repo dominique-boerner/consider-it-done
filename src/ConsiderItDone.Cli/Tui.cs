@@ -346,6 +346,13 @@ public static class Views
             foreach (var threat in Texts.Threats(analysis)) rows.Add(new Text(threat));
         }
 
+        if (Texts.HotPaths(analysis) is { Count: > 0 } hot)
+        {
+            rows.Add(Text.Empty);
+            rows.Add(new Markup("[bold]Hot paths[/]"));
+            foreach (var path in hot) rows.Add(new Text(path));
+        }
+
         if (Texts.Accessibility(analysis) is { Count: > 0 } accessibility)
         {
             rows.Add(Text.Empty);

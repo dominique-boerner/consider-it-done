@@ -109,6 +109,13 @@ public static partial class Texts
             text.AppendLine();
         }
 
+        if (HotPaths(analysis) is { Count: > 0 } hot)
+        {
+            text.AppendLine("### Hot paths, each with how often or on how much it runs").AppendLine();
+            foreach (var path in hot) text.AppendLine(path);
+            text.AppendLine();
+        }
+
         if (Accessibility(analysis) is { Count: > 0 } accessibility)
         {
             text.AppendLine("### Accessibility (WCAG 2.1 AA), each criterion with how it is checked").AppendLine();
@@ -170,6 +177,7 @@ public static partial class Texts
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
         if (analysis.Acceptance.Count > 0) text.Append("\nAcceptance criteria:\n").Append(string.Join("", Criteria(analysis).Select(line => line + "\n")));
         if (analysis.Threats.Count > 0) text.Append("\nThreats:\n").Append(string.Join("", Threats(analysis).Select(line => line + "\n")));
+        if (HotPaths(analysis) is { Count: > 0 } hot) text.Append("\nHot paths:\n").Append(string.Join("", hot.Select(line => line + "\n")));
         if (Accessibility(analysis) is { Count: > 0 } accessibility) text.Append("\nAccessibility:\n").Append(string.Join("", accessibility.Select(line => line + "\n")));
         foreach (var (title, items) in new[]
                  {
@@ -197,6 +205,17 @@ public static partial class Texts
                 + $"Protection: {OneLine(threat.Protection)}. Test: {OneLine(threat.Test)}")
             .ToList();
 
+    /// <summary>The hot paths with their names, "H1. …", each with how often or on how much it runs.</summary>
+    public static IReadOnlyList<string> HotPaths(AnalysisResult analysis) =>
+        analysis.HotPaths.Where(path => path.Trim().Length > 0).Select((path, i) => $"H{i + 1}. {OneLine(path)}").ToList();
+
+    /// <summary>The note the journal keeps of a time measured on a hot path: what the reporter puts under Performance.</summary>
+    public static string Measured(Measurement measurement) =>
+        $"{MeasuredPrefix}{OneLine(measurement.What)}: {OneLine(measurement.Before)} before, {OneLine(measurement.After)} after"
+        + (measurement.How.Trim().Length > 0 ? $" ({OneLine(measurement.How)})" : "");
+
+    public const string MeasuredPrefix = "Measured ";
+
     /// <summary>The criteria of accessibility with their names, "W1. 1.4.3 Contrast: …", each with how it is checked.</summary>
     public static IReadOnlyList<string> Accessibility(AnalysisResult analysis) =>
         analysis.Accessibility.Where(criterion => criterion.Trim().Length > 0).Select((criterion, i) => $"W{i + 1}. {OneLine(criterion)}").ToList();
@@ -209,6 +228,7 @@ public static partial class Texts
         {
             'T' => ThreatPrefix,
             'W' => AccessibilityPrefix,
+            'H' => HotPathPrefix,
             _ => AcceptancePrefix,
         };
         return test.Test.Trim().Length > 0
@@ -219,6 +239,7 @@ public static partial class Texts
     public const string AcceptancePrefix = "Acceptance criterion ";
     public const string ThreatPrefix = "Threat ";
     public const string AccessibilityPrefix = "Accessibility criterion ";
+    public const string HotPathPrefix = "Hot path ";
 
     /// <summary>
     /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
@@ -227,13 +248,14 @@ public static partial class Texts
     /// </summary>
     public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
     {
-        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0 && analysis.Accessibility.Count == 0)) return "";
+        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0 && analysis.Accessibility.Count == 0 && analysis.HotPaths.Count == 0)) return "";
         var latest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note))
         {
             var prefix = entry.Text.StartsWith(AcceptancePrefix, StringComparison.Ordinal) ? AcceptancePrefix
                 : entry.Text.StartsWith(ThreatPrefix, StringComparison.Ordinal) ? ThreatPrefix
                 : entry.Text.StartsWith(AccessibilityPrefix, StringComparison.Ordinal) ? AccessibilityPrefix
+                : entry.Text.StartsWith(HotPathPrefix, StringComparison.Ordinal) ? HotPathPrefix
                 : null;
             if (prefix is null) continue;
             var rest = entry.Text[prefix.Length..];
@@ -243,10 +265,12 @@ public static partial class Texts
         var what = new List<string> { "acceptance criterion" };
         if (analysis.Threats.Count > 0) what.Add("threat");
         if (analysis.Accessibility.Count > 0) what.Add("criterion of accessibility");
+        if (analysis.HotPaths.Count > 0) what.Add("hot path");
         var text = new StringBuilder($"## How the implementer says each {string.Join(" and each ", what)} is tested\n\n");
         var names = Enumerable.Range(1, analysis.Acceptance.Count).Select(i => $"A{i}")
             .Concat(Enumerable.Range(1, analysis.Threats.Count).Select(i => $"T{i}"))
-            .Concat(Enumerable.Range(1, Accessibility(analysis).Count).Select(i => $"W{i}"));
+            .Concat(Enumerable.Range(1, Accessibility(analysis).Count).Select(i => $"W{i}"))
+            .Concat(Enumerable.Range(1, HotPaths(analysis).Count).Select(i => $"H{i}"));
         foreach (var name in names)
             text.AppendLine(latest.TryGetValue(name, out var said) ? $"- {said}" : $"- {name}: the implementer named no test, and gave no reason.");
         return text.ToString().TrimEnd();

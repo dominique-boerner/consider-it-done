@@ -115,6 +115,7 @@ public sealed class PlanPrompt : Observable
         Acceptance = Texts.Criteria(analysis);
         Threats = Texts.Threats(analysis);
         Accessibility = Texts.Accessibility(analysis);
+        HotPaths = Texts.HotPaths(analysis);
         Notes = analysis.Notes.Select((note, i) => Texts.Step(i, note)).ToList();
         Files = analysis.Files;
         ToggleDetails = new Command(() => ShowsDetails = !ShowsDetails);
@@ -180,6 +181,11 @@ public sealed class PlanPrompt : Observable
     public IReadOnlyList<string> Accessibility { get; }
 
     public bool HasAccessibility => Accessibility.Count > 0;
+
+    /// <summary>Code the change touches that runs often or on much data, "H1. …", each with how often or on how much.</summary>
+    public IReadOnlyList<string> HotPaths { get; }
+
+    public bool HasHotPaths => HotPaths.Count > 0;
 
     /// <summary>The steps as one numbered list, as the page shows it.</summary>
     public string PlanText => string.Join('\n', Plan);

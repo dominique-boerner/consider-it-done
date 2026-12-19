@@ -46,6 +46,12 @@ public sealed class AnalysisResult
     public List<string> Accessibility { get; set; } = [];
 
     /// <summary>
+    /// Code the change touches that runs often or on much data, each with how often or on how
+    /// much: H1, H2 and so on, in this order. Empty as a rule, and in the analysis of an older run.
+    /// </summary>
+    public List<string> HotPaths { get; set; } = [];
+
+    /// <summary>
     /// The requirements as criteria that can be checked from outside, "When …, then …": A1, A2 and so
     /// on, in this order. Each is to be proven by a test through the outermost layer the tests reach.
     /// Empty in the analysis of an older run, and where the task asks for an answer.
@@ -115,7 +121,7 @@ public sealed class Threat
 /// <summary>The test that proves an acceptance criterion or guards against a threat, or why none can.</summary>
 public sealed class AcceptanceTest
 {
-    /// <summary>The criterion or the threat by its name in the requirements, such as A1, T1 or W1.</summary>
+    /// <summary>The criterion, the threat or the hot path by its name in the requirements, such as A1, T1, W1 or H1.</summary>
     public string Criterion { get; set; } = "";
 
     /// <summary>The test: its file from the root of the repository and its name. Empty where there is none.</summary>
@@ -123,6 +129,19 @@ public sealed class AcceptanceTest
 
     /// <summary>Why no test can prove it, such as that it needs a real Claude Code. Empty where there is a test.</summary>
     public string Untested { get; set; } = "";
+}
+
+/// <summary>A time measured on a hot path, on the base commit of the run and with the change, on the same machine and data.</summary>
+public sealed class Measurement
+{
+    /// <summary>What was measured, such as "listing 1000 tasks".</summary>
+    public string What { get; set; } = "";
+
+    public string Before { get; set; } = "";
+    public string After { get; set; } = "";
+
+    /// <summary>How it was measured: the command or the test, how often, on what data.</summary>
+    public string How { get; set; } = "";
 }
 
 public sealed class ImplementationResult
@@ -136,6 +155,9 @@ public sealed class ImplementationResult
 
     /// <summary>For each acceptance criterion of the requirements, the test that proves it, or why none can.</summary>
     public List<AcceptanceTest> AcceptanceTests { get; set; } = [];
+
+    /// <summary>For each hot path of the requirements, the time before and after the change.</summary>
+    public List<Measurement> Measurements { get; set; } = [];
 
     /// <summary>
     /// What the implementer tried itself in the worktree as a user of the change would, after building
@@ -210,6 +232,9 @@ public sealed class FixResult
 
     /// <summary>The tests of acceptance criteria that this round added or changed; only those.</summary>
     public List<AcceptanceTest> AcceptanceTests { get; set; } = [];
+
+    /// <summary>Where a fix changed a hot path, the time before and after it.</summary>
+    public List<Measurement> Measurements { get; set; } = [];
 }
 
 public sealed class Finding
@@ -267,6 +292,12 @@ public static class Schemas
           "required":["asset","entry","attack","protection","test"]}}
         """;
 
+    private const string Measurements = """
+        {"type":"array","items":{"type":"object","properties":{
+          "what":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"},"how":{"type":"string"}},
+          "required":["what","before","after","how"]}}
+        """;
+
     private const string AcceptanceTests = """
         {"type":"array","items":{"type":"object","properties":{
           "criterion":{"type":"string"},"test":{"type":"string"},"untested":{"type":"string"}},
@@ -286,6 +317,7 @@ public static class Schemas
           "acceptance":{{{Strings}}} ,
           "threats":{{{Threats}}} ,
           "accessibility":{{{Strings}}} ,
+          "hot_paths":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
           "notes":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
@@ -293,7 +325,7 @@ public static class Schemas
           "patterns":{{{Strings}}} ,
           "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
-         "required":["understanding","questions","decisions","plan","acceptance","threats","accessibility","assumptions","notes"]}
+         "required":["understanding","questions","decisions","plan","acceptance","threats","accessibility","hot_paths","assumptions","notes"]}
         """;
 
     public const string Implementation = $$$"""
@@ -305,13 +337,14 @@ public static class Schemas
           "deviations":{{{Strings}}} ,
           "verification":{"type":"string"},
           "acceptance_tests":{{{AcceptanceTests}}} ,
+          "measurements":{{{Measurements}}} ,
           "tried":{{{Strings}}} ,
           "how_to_test":{{{Strings}}} ,
           "open_issues":{{{Strings}}} ,
           "question":{"type":"object","properties":{
             "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
             "required":["question","why"]}},
-         "required":["summary","commit_message","assumptions","decisions","deviations","verification","acceptance_tests","tried","how_to_test"]}
+         "required":["summary","commit_message","assumptions","decisions","deviations","verification","acceptance_tests","measurements","tried","how_to_test"]}
         """;
 
     public const string Fix = $$$"""
@@ -326,7 +359,8 @@ public static class Schemas
             "required":["finding_id","action","note"]}},
           "assumptions":{{{Strings}}} ,
           "verification":{"type":"string"},
-          "acceptance_tests":{{{AcceptanceTests}}} },
+          "acceptance_tests":{{{AcceptanceTests}}} ,
+          "measurements":{{{Measurements}}} },
          "required":["commit_message","responses","verification"]}
         """;
 

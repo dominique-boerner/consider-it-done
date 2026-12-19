@@ -828,6 +828,7 @@ public sealed class Pipeline
         Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I went on from where I stopped.", "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
         JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.Measurements.Where(measurement => measurement.What.Trim().Length > 0).Select(Texts.Measured));
         if (fix.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after going on where it stopped: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, "Go on after an interruption"), ct);
@@ -1124,7 +1125,7 @@ public sealed class Pipeline
             Publish();
             result = await CallAsync<ImplementationResult>(
                 StageId.Implementation,
-                Writing("implementation", WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir())), "implementation", _state.ImplementerSession),
+                Writing("implementation", WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir()), ("base", _state.BaseCommit)), "implementation", _state.ImplementerSession),
                 ct);
         }
 
@@ -1158,6 +1159,7 @@ public sealed class Pipeline
             Journal(StageId.Implementation, JournalKind.Note, $"Verification: {result.Verification.Trim()}");
 
         JournalAll(StageId.Implementation, JournalKind.Note, result.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
+        JournalAll(StageId.Implementation, JournalKind.Note, result.Measurements.Where(measurement => measurement.What.Trim().Length > 0).Select(Texts.Measured));
 
         // What it tried as a user would is what the reporter leaves out of the steps for a person.
         JournalAll(
@@ -1201,7 +1203,7 @@ public sealed class Pipeline
 
         _state.ImplementerSession = Guid.NewGuid().ToString();
         Publish();
-        var prompt = WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir()))
+        var prompt = WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir()), ("base", _state.BaseCommit))
                      + "\n\n## An earlier attempt\n\nAn earlier session worked on this task and stopped before it was done. "
                      + "The worktree may hold what it changed, uncommitted: `git status` and `git diff` show it. "
                      + "Build on what is sound in it.";
@@ -1882,6 +1884,7 @@ public sealed class Pipeline
             "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
         JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.Measurements.Where(measurement => measurement.What.Trim().Length > 0).Select(Texts.Measured));
         if (fix.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after round {round}: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, $"Address findings of review round {round}"), ct);
@@ -1951,6 +1954,7 @@ public sealed class Pipeline
         Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I gave no answer to what you asked.", "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
         JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.Measurements.Where(measurement => measurement.What.Trim().Length > 0).Select(Texts.Measured));
         if (fix.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after what the user asked for: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, "Do what the user asked for"), ct);
@@ -2274,6 +2278,7 @@ public sealed class Pipeline
 
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
         JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.Measurements.Where(measurement => measurement.What.Trim().Length > 0).Select(Texts.Measured));
 
         // A later reviewer reads why the change grew; the first one sees it in the change itself.
         if (_state.Stage(StageId.Review).Round > 0)
