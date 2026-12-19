@@ -443,6 +443,14 @@ public abstract class PipelineTestBase : IDisposable
 
         private bool _failed;
 
+        /// <summary>The agent of this name runs into the limit of the plan in its first calls, as Claude Code reports it.</summary>
+        public string? LimitOn { get; init; }
+        public UsageLimit LimitHit { get; init; } = new("session", null);
+
+        /// <summary>In how many calls the agent of <see cref="LimitOn"/> is refused.</summary>
+        public int Limits { get; init; } = 1;
+        private int _limited;
+
         /// <summary>Sessions Claude Code no longer has: a call that takes one up again fails, as it does there.</summary>
         public HashSet<string> Forgotten { get; } = [];
         public bool ImplementsNothing { get; init; }
@@ -517,6 +525,13 @@ public abstract class PipelineTestBase : IDisposable
                 foreach (var call in AsksFor) Answers.Add(leave(call, ct).GetAwaiter().GetResult());
             if (request.Resume && Forgotten.Contains(request.SessionId))
                 return Task.FromResult(new AgentResult(false, null, "", 0, $"No conversation found with session ID: {request.SessionId}"));
+            if (request.Name == LimitOn && _limited < Limits)
+            {
+                _limited++;
+                const string said = "You've hit your 5-hour limit · resets 3:50pm (Europe/Berlin)";
+                return Task.FromResult(new AgentResult(false, null, said, 0.5, said) { Limit = LimitHit });
+            }
+
             if (request.Name == FailOn && !(FailsOnce && _failed))
             {
                 _failed = true;

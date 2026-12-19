@@ -29,7 +29,8 @@ public sealed class CidWidget : IOverlayWidget
     private readonly Dictionary<string, DateTimeOffset> _failedSince = [];
     private readonly Dictionary<string, DateTimeOffset> _conflictsSince = [];
     private readonly GhRunner? _gh;
-    private bool _checking;
+    /// <summary>The question to GitHub asked last; the next one is asked once it is answered.</summary>
+    private Task _checking = Task.CompletedTask;
     private readonly List<IDisposable> _noteMenu = [];
     private CidSettings _settings = new();
     private DispatcherTimer? _timer;
@@ -146,7 +147,7 @@ public sealed class CidWidget : IOverlayWidget
         // The clocks of the stages move every second; the disk is read less often, and GitHub once a minute.
         if (++_ticks % 3 == 0) _ = ReadAsync();
         else if (_page.Runs.Any(run => run.IsActive)) _page.Apply(_lastRead);
-        if (_ticks % PullRequestTicks == 2) _ = CheckPullRequestsAsync();
+        if (_ticks % PullRequestTicks == 2 && _checking.IsCompleted) _ = CheckPullRequestsAsync();
     }
 
     /// <summary>Every how many ticks GitHub is asked how the pull requests of the runs stand: once a minute.</summary>
@@ -158,27 +159,26 @@ public sealed class CidWidget : IOverlayWidget
     /// with the way to resolve them. One question for each repository; where gh cannot tell, as
     /// without it or a network, nothing changes.
     /// </summary>
-    internal async Task CheckPullRequestsAsync()
+    /// <remarks>
+    /// Asked while a question is still out, it asks once that is answered: what it is asked for is how
+    /// they stand now, which the answer to an earlier question need not say.
+    /// </remarks>
+    internal Task CheckPullRequestsAsync() => _checking = CheckAfterAsync(_checking);
+
+    private async Task CheckAfterAsync(Task before)
     {
+        await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         var repositories = _page.PullRequestRepositories();
-        if (_checking || repositories.Count == 0) return;
-        _checking = true;
-        try
+        if (repositories.Count == 0) return;
+        var asked = DateTimeOffset.Now;
+        var open = await Task.Run(async () =>
         {
-            var asked = DateTimeOffset.Now;
-            var open = await Task.Run(async () =>
-            {
-                var found = new Dictionary<string, IReadOnlyDictionary<string, Mergeable>>();
-                foreach (var repository in repositories)
-                    if (await PullRequests.OpenAsync(repository, CancellationToken.None, _gh) is { } pulls) found[repository] = pulls;
-                return found;
-            });
-            _page.ApplyPullRequests(open, asked);
-        }
-        finally
-        {
-            _checking = false;
-        }
+            var found = new Dictionary<string, IReadOnlyDictionary<string, Mergeable>>();
+            foreach (var repository in repositories)
+                if (await PullRequests.OpenAsync(repository, CancellationToken.None, _gh) is { } pulls) found[repository] = pulls;
+            return found;
+        });
+        _page.ApplyPullRequests(open, asked);
     }
 
     private IReadOnlyList<RunState> _lastRead = [];

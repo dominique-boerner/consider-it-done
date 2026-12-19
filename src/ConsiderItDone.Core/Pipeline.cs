@@ -23,6 +23,9 @@ public sealed class Pipeline
     private readonly RunStore _store;
     private readonly CidConfig _config;
     private readonly IAgentRunner _agent;
+
+    /// <summary>The clock a run waits by for the limit of the plan; tests set it.</summary>
+    private readonly TimeProvider _time;
     private readonly IRunInteraction _ui;
     private readonly RunState _state;
     private readonly Prompts _prompts;
@@ -40,8 +43,9 @@ public sealed class Pipeline
     /// </param>
     public Pipeline(
         RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null, GhRunner? gh = null,
-        QueueClient? queue = null)
+        QueueClient? queue = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _shell = shell ?? Shell.RunAsync;
         _gh = gh ?? PullRequests.Gh;
         _queue = queue;
@@ -173,7 +177,24 @@ public sealed class Pipeline
     {
         try
         {
-            await work();
+            while (true)
+            {
+                try
+                {
+                    await work();
+                    break;
+                }
+                catch (LimitReachedException hit) when (!ct.IsCancellationRequested)
+                {
+                    // No fault of the run: it waits for the plan to start anew, and goes on where it stopped,
+                    // as after an interruption. An agent refused after Continue now has the run wait again.
+                    _pastKnownLimit = false;
+                    _continueAsked = false;
+                    var pause = Pause(hit.Limit);
+                    await WaitForLimitAsync(pause, ct);
+                    work = () => ResumeWorkAsync(null, ct, pause);
+                }
+            }
         }
         catch (Exception e) when (_interrupting && e is not RunAbortedException && (e is OperationCanceledException || ct.IsCancellationRequested))
         {
@@ -428,17 +449,132 @@ public sealed class Pipeline
         }
 
         var reason = _state.Status == RunStatus.Failed ? _state.Error ?? "" : null;
-        await WorkAsync(() => ResumeWorkAsync(reason, ct), ct);
+        var pause = _state.Limit;
+        await WorkAsync(
+            async () =>
+            {
+                // It waited for the limit of the plan when its process ended: it waits on, where the time has not come.
+                if (pause is not null) await WaitForLimitAsync(pause, ct);
+                await ResumeWorkAsync(pause is null ? reason : null, ct, pause);
+            },
+            ct);
+    }
+
+    /// <summary>
+    /// Lets the run go on now where it waits for the limit of the plan, as for a user who changed their
+    /// plan or added credit. It asks the agent again rather than what is known of the limit; should the
+    /// agent still be refused, the run waits again. Nothing happens for a run that does not wait.
+    /// </summary>
+    public void ContinueNow()
+    {
+        _pastKnownLimit = true;
+        _continueAsked = true;
+        try
+        {
+            _continue?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private volatile CancellationTokenSource? _continue;
+
+    /// <summary>The user let the run go on past what usage.json says of the limit: only an agent's refusal stops it now.</summary>
+    private volatile bool _pastKnownLimit;
+
+    /// <summary>Continue now came while no wait could hear it yet: the next wait ends at once.</summary>
+    private volatile bool _continueAsked;
+
+    /// <summary>An agent ran into the limit of the plan, or would have: the run waits for it to start anew.</summary>
+    private sealed class LimitReachedException(UsageLimit limit) : Exception("The limit of the plan is reached.")
+    {
+        public UsageLimit Limit { get; } = limit;
+    }
+
+    /// <summary>
+    /// When a run goes on after the limit of the plan: a minute after its window starts anew, for the
+    /// clocks to agree, and a quarter of an hour on where nobody said when.
+    /// </summary>
+    private LimitPause Pause(UsageLimit limit)
+    {
+        var now = _time.GetUtcNow();
+        var goesOn = limit.ResetsAt is { } resets && resets > now ? resets.AddMinutes(1) : now.AddMinutes(15);
+        return new LimitPause(limit.Window ?? "plan", now, goesOn);
+    }
+
+    /// <summary>
+    /// Waits until the run goes on after the limit of the plan, or the user lets it go on now. The run
+    /// stays at work in this process meanwhile, and says what it waits for; its clocks stand still. Where
+    /// the process ends, the run keeps <see cref="RunState.Limit"/>, and whoever works it next waits on.
+    /// </summary>
+    private async Task WaitForLimitAsync(LimitPause pause, CancellationToken ct)
+    {
+        foreach (var stage in _state.Stages.Where(s => s.Status == StageStatus.Running)) StopClock(stage);
+        var told = _state.Limit != pause;
+        _state.Limit = pause;
+        _state.Status = RunStatus.Running;
+        _state.Error = null;
+        _state.OwnerPid = Environment.ProcessId;
+        if (told) Chat(_state.Current.Id, ChatKind.Note, Texts.WaitsForLimit(pause));
+        Publish();
+
+        var left = pause.GoesOnAt - _time.GetUtcNow();
+        if (left <= TimeSpan.Zero) return;
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _continue = wait;
+        try
+        {
+            // Asked before the wait could be cancelled, Continue now is heard here.
+            if (!_continueAsked) await Task.Delay(left, _time, wait.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // The user let it go on now.
+        }
+        finally
+        {
+            _continue = null;
+            _continueAsked = false;
+        }
+    }
+
+    /// <summary>The run goes on in the step it waited in: its clocks run again, and the journal says how long it waited.</summary>
+    private void WentOn(LimitPause pause)
+    {
+        _state.Limit = null;
+        foreach (var stage in _state.Stages.Where(s => s.Status == StageStatus.Running)) stage.ActiveSince ??= DateTimeOffset.UtcNow;
+        var note = Texts.WentOnAfterLimit(pause, _time.GetUtcNow());
+        Journal(_state.Current.Id, JournalKind.Note, note);
+        Chat(_state.Current.Id, ChatKind.Note, note);
+    }
+
+    /// <summary>
+    /// The limit an agent ran into, with when it starts anew from what is known of it where the agent did
+    /// not say, as when it was refused before it reported anything. Where it says, others learn of it.
+    /// </summary>
+    private UsageLimit Known(UsageLimit hit)
+    {
+        var now = _time.GetUtcNow();
+        if (hit is { Window: { } window, ResetsAt: { } resets })
+        {
+            var reached = new UsageWindow(1, resets) { Reached = true };
+            _store.SaveUsage(new PlanUsage(window == "session" ? reached : null, window == "week" ? reached : null, now));
+            return hit;
+        }
+
+        return hit.ResetsAt is null && _store.LoadUsage()?.ReachedAt(now) is { } known ? new UsageLimit(hit.Window ?? known.Name, known.ResetsAt) : hit;
     }
 
     /// <param name="reason">Why the run failed; null for one that was interrupted.</param>
-    private async Task ResumeWorkAsync(string? reason, CancellationToken ct)
+    /// <param name="pause">The limit of the plan it waited for; null where it did not.</param>
+    private async Task ResumeWorkAsync(string? reason, CancellationToken ct, LimitPause? pause = null)
     {
         // Where it stopped, read before anything changes: the first stage at work, waiting or failed,
         // and where there is none, the first one still ahead.
         var at = _state.Stages.FirstOrDefault(s => s.Status is StageStatus.Running or StageStatus.Waiting or StageStatus.Failed)
                  ?? _state.Stages.FirstOrDefault(s => s.Status == StageStatus.Pending);
-        var stopped = at is null ? null : new Stopped(at, at.Status == StageStatus.Waiting ? at.Asking : null, reason);
+        var stopped = at is null ? null : new Stopped(at, at.Status == StageStatus.Waiting ? at.Asking : null, pause is null ? reason : Texts.StoppedByLimit);
         foreach (var other in _state.Stages)
         {
             // A process that died left its clock running; the time since is no work. A later stage
@@ -456,10 +592,13 @@ public sealed class Pipeline
         _state.Status = RunStatus.Running;
         _state.Error = null;
         _state.OwnerPid = Environment.ProcessId;
+        _state.Limit = null;
         var where = at is null ? "" : $" at {Texts.StageName(at.Id)}";
-        var note = reason is null
-            ? $"Resumed after an interruption{where}."
-            : reason.Trim().Length > 0 ? $"Resumed after it failed{where}: {reason.Trim()}" : $"Resumed after it failed{where}.";
+        var note = pause is not null
+            ? Texts.WentOnAfterLimit(pause, _time.GetUtcNow())
+            : reason is null
+                ? $"Resumed after an interruption{where}."
+                : reason.Trim().Length > 0 ? $"Resumed after it failed{where}: {reason.Trim()}" : $"Resumed after it failed{where}.";
         var noted = at?.Id ?? _state.Current.Id;
         Journal(noted, JournalKind.Note, note);
         Chat(noted, ChatKind.Note, note);
@@ -2407,8 +2546,20 @@ public sealed class Pipeline
             Said = words => Chat(stage, ChatKind.Said, words, request.Name),
             Inbox = request.Name is "analysis" or "implementation" or "fix" ? Inbox : null,
         };
+
+        // Another run, or an agent of this one, found the limit of the plan reached: this one does not run
+        // into it again. Nothing was asked of the agent yet, so the call is made as it was, once the limit
+        // has started anew.
+        while (!_pastKnownLimit && _store.LoadUsage()?.ReachedAt(_time.GetUtcNow()) is { } known)
+        {
+            var pause = Pause(new UsageLimit(known.Name, known.ResetsAt));
+            await WaitForLimitAsync(pause, ct);
+            WentOn(pause);
+        }
+
         var result = Picked(await _agent.RunAsync(request, line => Activity(stage, line), ct), request);
         _state.CostUsd += result.CostUsd;
+        if (result.Limit is { } hit) throw new LimitReachedException(Known(hit));
 
         if (result is { Ok: true, Structured: null })
         {
@@ -2423,6 +2574,7 @@ public sealed class Pipeline
             };
             result = Picked(await _agent.RunAsync(again, line => Activity(stage, line), ct), request);
             _state.CostUsd += result.CostUsd;
+            if (result.Limit is { } refused) throw new LimitReachedException(Known(refused));
         }
 
         if (!result.Ok) throw new PipelineException($"The {request.Name} agent failed: {result.Error}");
@@ -2540,6 +2692,7 @@ public sealed class Pipeline
 
         _state.Status = status;
         _state.Error = error;
+        _state.Limit = null;
     }
 
     private static void StopClock(StageState stage)

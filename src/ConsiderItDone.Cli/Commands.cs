@@ -494,7 +494,7 @@ public static class Commands
             var task = run.Task.ReplaceLineEndings(" ");
             table.AddRow(
                 Markup.Escape(run.Id),
-                run.IsInterrupted() ? "[bold yellow]interrupted[/]" : Views.Status(run),
+                run.IsInterrupted() && run.Limit is null ? "[bold yellow]interrupted[/]" : Views.Status(run),
                 Markup.Escape(Path.GetFileName(run.RepoPath)),
                 Markup.Escape(task.Length > 60 ? task[..59] + "…" : task));
         }

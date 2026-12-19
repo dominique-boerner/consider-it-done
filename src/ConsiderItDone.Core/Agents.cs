@@ -52,7 +52,11 @@ public sealed record AgentRequest
     public required string LogPath { get; init; }
 }
 
-public sealed record AgentResult(bool Ok, JsonElement? Structured, string Text, double CostUsd, string? Error);
+public sealed record AgentResult(bool Ok, JsonElement? Structured, string Text, double CostUsd, string? Error)
+{
+    /// <summary>The limit of the plan the call failed over: it is no fault of the run, which waits for it to start anew. Null otherwise.</summary>
+    public UsageLimit? Limit { get; init; }
+}
 
 public interface IAgentRunner
 {
@@ -182,6 +186,7 @@ public sealed class ClaudeCodeRunner(CidConfig config, Action<PlanUsage>? usage 
             var cost = 0.0;
             var failed = false;
             var sawResult = false;
+            var limits = new LimitWatch();
 
             while (await process.StandardOutput.ReadLineAsync(CancellationToken.None) is { } line)
             {
@@ -199,6 +204,7 @@ public sealed class ClaudeCodeRunner(CidConfig config, Action<PlanUsage>? usage 
                     continue;
                 }
 
+                limits.Read(root);
                 switch (Text(root, "type"))
                 {
                     case "assistant" when root.TryGetProperty("message", out var message)
@@ -297,7 +303,7 @@ public sealed class ClaudeCodeRunner(CidConfig config, Action<PlanUsage>? usage 
             {
                 var error = (await stderr).Trim();
                 if (error.Length == 0) error = text.Length > 0 ? text : $"Claude Code ended with exit code {process.ExitCode}";
-                return new AgentResult(false, structured, text, cost, Shorten(error, 600));
+                return new AgentResult(false, structured, text, cost, Shorten(error, 600)) { Limit = limits.Limit(true, text.Length > 0 ? text : error) };
             }
 
             return new AgentResult(true, structured, text, cost, null);

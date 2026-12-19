@@ -272,6 +272,7 @@ public static class Views
         var current = state.Current;
         var detail = new List<IRenderable>();
         if (current.Round > 1) detail.Add(new Markup($"[grey]round {current.Round}[/]"));
+        if (state.Limit is { } waits) detail.Add(new Markup($"[yellow]{Markup.Escape(Texts.WaitsForLimit(waits))}[/]"));
         if (current.Detail is { Length: > 0 } text)
         {
             var colour = current.Status switch
@@ -442,6 +443,11 @@ public static class Views
 
     public static string Status(RunState state) => state.Status switch
     {
+        // It goes on by itself: here, or where it is taken up again after its program ended.
+        _ when state is { Limit: { } pause, IsActive: true } && !state.IsInterrupted() =>
+            $"[bold yellow]waiting for the usage limit[/] [grey]· goes on at {Texts.At(pause.GoesOnAt, DateTimeOffset.Now)}[/]",
+        _ when state is { Limit: { } pause } =>
+            $"[bold yellow]interrupted[/] [grey]· waits for the usage limit until {Texts.At(pause.GoesOnAt, DateTimeOffset.Now)}, once taken up[/]",
         RunStatus.Running => "[bold blue]running[/]",
         RunStatus.Waiting => "[bold yellow]waiting for you[/]",
         RunStatus.Done => "[bold green]done[/]",

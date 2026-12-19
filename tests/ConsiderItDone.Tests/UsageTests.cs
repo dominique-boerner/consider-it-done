@@ -225,4 +225,65 @@ public sealed class UsageTests : IDisposable
         _store.SaveUsage(usage);
         Assert.Equal(usage, _store.LoadUsage());
     }
+
+    /// <summary>What Claude Code wrote when the plan was used up, as a run kept it: in data/, with ids and paths left out.</summary>
+    private static List<JsonElement> Stream(string name) =>
+        File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "Data", name))
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+            .ToList();
+
+    [Fact]
+    public void The_limit_of_the_session_is_read_from_what_Claude_Code_wrote_when_the_plan_was_used_up()
+    {
+        var lines = Stream("usage-limit.jsonl");
+        var now = DateTimeOffset.FromUnixTimeSeconds(1797691800).AddHours(-3);
+        var resets = DateTimeOffset.FromUnixTimeSeconds(1797691800);
+
+        // A used up window while extra credit is in use stops nothing: the agent worked on after this line.
+        var overage = new LimitWatch();
+        overage.Read(lines[0]);
+        Assert.Null(overage.Limit(true, "Something else went wrong."));
+        Assert.False(PlanUsage.FromEvent(lines[0], now)!.Session!.Reached);
+
+        // Once the credit is used up as well, the window is reached until it starts anew, and the week is not.
+        var reached = PlanUsage.FromEvent(lines[1], now)!;
+        Assert.Equal((true, false), (reached.Session!.Reached, reached.Week!.Reached));
+        Assert.Equal(("session", resets), reached.ReachedAt(now));
+        Assert.Null(reached.ReachedAt(resets));
+
+        var watch = new LimitWatch();
+        foreach (var line in lines) watch.Read(line);
+        Assert.Null(watch.Limit(false, ""));
+        Assert.Equal(new UsageLimit("session", resets), watch.Limit(true, lines[3].GetProperty("result").GetString()!));
+    }
+
+    [Fact]
+    public void A_call_refused_before_it_reported_anything_is_known_by_its_result_or_its_text_alone()
+    {
+        var watch = new LimitWatch();
+        foreach (var line in Stream("usage-limit-again.jsonl")) watch.Read(line);
+        Assert.Equal(new UsageLimit(null, null), watch.Limit(true, ""));
+
+        Assert.Equal(new UsageLimit(null, null), new LimitWatch().Limit(true, "You've hit your 5-hour limit · resets 3:50pm (Europe/Berlin)"));
+        Assert.Equal(new UsageLimit(null, null), new LimitWatch().Limit(true, "Claude AI usage limit reached|1797691800"));
+        Assert.Null(new LimitWatch().Limit(true, "API Error: 500 Internal server error"));
+        Assert.Null(new LimitWatch().Limit(true, "The limit of 8 hours for this task was hit."));
+    }
+
+    [Fact]
+    public void Of_two_windows_reached_the_one_that_starts_anew_later_holds_and_a_used_up_one_is_not_reached_by_itself()
+    {
+        var now = new DateTimeOffset(2026, 12, 19, 13, 0, 0, TimeSpan.Zero);
+        var both = new PlanUsage(new UsageWindow(1, now.AddHours(2)) { Reached = true }, new UsageWindow(1, now.AddDays(2)) { Reached = true }, now);
+        Assert.Equal(("week", now.AddDays(2)), both.ReachedAt(now));
+        Assert.Null(both.ReachedAt(now.AddDays(2)));
+
+        var session = both with { Week = new UsageWindow(0.4, now.AddDays(2)) };
+        Assert.Equal(("session", now.AddHours(2)), session.ReachedAt(now));
+        Assert.Null(new PlanUsage(new UsageWindow(1, now.AddHours(2)), null, now).ReachedAt(now));
+
+        // usage.json keeps it, for the runs of other processes.
+        _store.SaveUsage(both);
+        Assert.Equal(("week", now.AddDays(2)), _store.LoadUsage()!.ReachedAt(now));
+    }
 }

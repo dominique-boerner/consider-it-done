@@ -286,7 +286,7 @@ public sealed partial class RunViewModel : Observable
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
         Action<RunViewModel, string?, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null,
-        Action<RunViewModel>? resume = null, Action<RunViewModel>? catchUp = null)
+        Action<RunViewModel>? resume = null, Action<RunViewModel>? catchUp = null, Action<RunViewModel>? continueNow = null)
     {
         _say = say;
         _startFrom = startFrom;
@@ -306,6 +306,12 @@ public sealed partial class RunViewModel : Observable
                 if (CanResume) _resume!(this);
             },
             () => CanResume);
+        ContinueNow = new Command(
+            () =>
+            {
+                if (CanContinueNow) continueNow!(this);
+            },
+            () => CanContinueNow && continueNow is not null);
         NewRun = new Command(() => newRun?.Invoke());
         ShowAll = new Command(() => Filter = ChatFilter.All);
         ShowDecisions = new Command(() => Filter = ChatFilter.Decisions);
@@ -792,6 +798,15 @@ public sealed partial class RunViewModel : Observable
     /// <summary>Takes the run up again where it stopped, as the same run.</summary>
     public Command Resume { get; }
 
+    /// <summary>Lets a run that waits for the limit of the plan go on now, as for a user who changed their plan or added credit.</summary>
+    public Command ContinueNow { get; }
+
+    /// <summary>The run waits for the limit of the user's plan to start anew, and goes on by itself then: it does not need the user.</summary>
+    public bool WaitsForLimit => _state.Limit is not null && Kind is RunKind.Running or RunKind.Interrupted;
+
+    /// <summary>Continue now is for a run this Meerkat works; one that waits in a terminal goes on there.</summary>
+    public bool CanContinueNow => WaitsForLimit && Kind == RunKind.Running && _hosted;
+
     /// <summary>Resolves the conflicts of the pull request: brings it up to date with the branch it goes to.</summary>
     public Command CatchUp { get; }
 
@@ -884,6 +899,7 @@ public sealed partial class RunViewModel : Observable
         var at = AgentMessage.AgentOf(current.Id);
         (string Speaker, string Text, StageMark Mark, string? Agent, int Badge) said = Kind switch
         {
+            _ when _state.Limit is { } pause && WaitsForLimit => ("", Texts.WaitingForLimit(pause, now), StageMark.Wait, null, 0),
             RunKind.Running => (
                 at is null ? "" : AgentMessage.NameOf(at),
                 current.Activity.LastOrDefault() is { Length: > 0 } step ? step : "At work …",
@@ -912,7 +928,8 @@ public sealed partial class RunViewModel : Observable
 
         // One that was interrupted waits for the user to resume or abort it, seen or not.
         // So does a pull request with conflicts, until they are resolved: it cannot be merged as it stands.
-        var needsYou = IsWaiting || Kind == RunKind.Interrupted || ShowsConflicts || (IsUnseen && (IsDone || IsBad));
+        // One that waits for the limit of the plan goes on by itself.
+        var needsYou = IsWaiting || (Kind == RunKind.Interrupted && !WaitsForLimit) || ShowsConflicts || (IsUnseen && (IsDone || IsBad));
         return new Row(Kind, said.Speaker, FirstLine(said.Text), said.Mark, said.Agent, said.Badge, when, Durations.When(when, now), elapsed, needsYou);
     }
 
@@ -1171,7 +1188,8 @@ public sealed partial class RunViewModel : Observable
     {
         if (_chatLoaded is null) return;
         var current = _state.Current;
-        var agent = Kind == RunKind.Running ? AgentMessage.AgentOf(current.Id) : null;
+        // While it waits for the limit of the plan, no agent is at work.
+        var agent = Kind == RunKind.Running && _state.Limit is null ? AgentMessage.AgentOf(current.Id) : null;
         Conversation.Working(agent, agent is null ? "" : current.Activity.LastOrDefault() ?? "");
     }
 
@@ -1233,7 +1251,7 @@ public sealed partial class RunViewModel : Observable
         TotalDuration = Durations.Text(_state.Stages.Sum(stage => IsActive ? stage.Elapsed : stage.Seconds));
 
         // While the run waits, what the agent did last is no longer what is going on.
-        var lines = Kind == RunKind.Running ? current.Activity.TakeLast(6).ToArray() : [];
+        var lines = Kind == RunKind.Running && _state.Limit is null ? current.Activity.TakeLast(6).ToArray() : [];
         if (!lines.SequenceEqual(_activityLines))
         {
             _activityLines = lines;
@@ -1247,6 +1265,7 @@ public sealed partial class RunViewModel : Observable
 
         StatusLabel = Kind switch
         {
+            _ when WaitsForLimit => "Waiting for the usage limit",
             RunKind.Running => currentName,
             RunKind.Waiting => "Waits for you",
             RunKind.Done => HasPrUrl ? "Pull request open" : _state.IsAnswer ? "Answered" : "Done",
@@ -1257,6 +1276,7 @@ public sealed partial class RunViewModel : Observable
         StatusText = StatusLabel.ToLowerInvariant();
         Chip = Kind switch
         {
+            _ when _state.Limit is { } pause && WaitsForLimit => Texts.WaitingForLimit(pause, DateTimeOffset.Now),
             RunKind.Running when _state.Stages.IndexOf(current) is >= 0 and var at => Stages[at].Caption,
             RunKind.Waiting => $"Waits for you · {currentName}",
             RunKind.Done when ShowsConflicts => $"{PrName()} · conflicts",
@@ -1268,6 +1288,8 @@ public sealed partial class RunViewModel : Observable
         (Message, MessageIsBad) = Kind switch
         {
             _ when PublishError.Length > 0 => (PublishError, true),
+            // The conversation says why it waits and until when; one of a terminal goes on there.
+            _ when WaitsForLimit && Kind == RunKind.Running => (_hosted ? "" : "It waits in the terminal it was started in, and goes on there by itself.", false),
             RunKind.Failed => ($"{Sentence(_state.Error ?? "The run failed")} {ResumeTries()}", true),
             RunKind.Interrupted => ($"The program that worked this run ended at {Texts.StageName(current.Id)}. Resume takes it up there.", true),
             RunKind.Waiting when !_hosted => ($"Waits for you in the terminal it was started in: {current.Detail}", false),
@@ -1309,9 +1331,10 @@ public sealed partial class RunViewModel : Observable
 
     private void RefreshCommands()
     {
-        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry), nameof(CanResume), nameof(CanSay), nameof(ShowsInput), nameof(OpenActLabel), nameof(HasOpen), nameof(HasFilters), nameof(HasOutcome), nameof(ShowsOutcome), nameof(CanCatchUp));
+        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry), nameof(CanResume), nameof(CanSay), nameof(ShowsInput), nameof(OpenActLabel), nameof(HasOpen), nameof(HasFilters), nameof(HasOutcome), nameof(ShowsOutcome), nameof(CanCatchUp), nameof(WaitsForLimit), nameof(CanContinueNow));
         Retry.Refresh();
         Resume.Refresh();
+        ContinueNow.Refresh();
         CatchUp.Refresh();
         Send.Refresh();
         AskAbort.Refresh();

@@ -15,6 +15,12 @@ public enum StageStatus { Pending, Running, Waiting, Done, Failed, Skipped }
 /// </summary>
 public enum RunStatus { Running, Waiting, Done, Failed, Aborted, Interrupted }
 
+/// <summary>A run that waits for the limit of the user's plan to start anew, and goes on by itself then.</summary>
+/// <param name="Window">"session" for the five hours, "week" for the seven days, "plan" where Claude Code did not say which.</param>
+/// <param name="Since">When the agent ran into it.</param>
+/// <param name="GoesOnAt">When the run goes on: a minute after the window starts anew, or a quarter of an hour on where nobody said when.</param>
+public sealed record LimitPause(string Window, DateTimeOffset Since, DateTimeOffset GoesOnAt);
+
 /// <summary>What a stage that waits for the user waits for: what is asked again when the run is taken up.</summary>
 public enum AskKind
 {
@@ -128,6 +134,13 @@ public sealed class RunState
     /// its task, and in runs older than this.
     /// </summary>
     public int? RetestSteps { get; set; }
+
+    /// <summary>
+    /// Where the run waits for the limit of the user's plan to start anew. It keeps this while it waits,
+    /// also where the process that worked it ends meanwhile: whoever works it next, Meerkat or
+    /// <c>cid resume</c>, takes it up by itself once the time has come. Null otherwise.
+    /// </summary>
+    public LimitPause? Limit { get; set; }
 
     /// <summary>A run that answered its task and changed nothing: nothing to review, report or publish.</summary>
     [JsonIgnore]

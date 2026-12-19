@@ -641,7 +641,7 @@ public sealed class PageViewModel : Observable
                 run = new RunViewModel(
                     state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl,
                     (r, task, images) => _ = StartFromAsync(r, task, images), NewRun,
-                    (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r), r => _ = CatchUpAsync(r));
+                    (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r), r => _ = CatchUpAsync(r), r => _host.ContinueNow(r.Id));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
             }
@@ -660,6 +660,10 @@ public sealed class PageViewModel : Observable
 
             // What ended while nobody looked calls for the user in the list until it is looked at.
             run.IsUnseen = Unseen.Contains(run.Id);
+
+            // One whose program ended while it waited for the limit of the plan is taken up here, without the
+            // user: it waits on in this Meerkat until the time has come, and goes on by itself.
+            if (state.Limit is not null && !hosted.ContainsKey(state.Id) && !run.IsResuming && state.IsInterrupted()) _ = ResumeAsync(run);
         }
 
         foreach (var gone in Runs.Where(run => states.All(state => state.Id != run.Id)).ToList())
