@@ -1,28 +1,200 @@
 @page "/"
 @attribute [Authorize]
+@rendermode InteractiveServer
+@inherits LivePage
 
 <PageTitle>cid</PageTitle>
 
-@* The first page: who is signed in, and signing out. *@
-<main class="first">
-    <h1 class="brand">cid</h1>
-    @if (SignIn.Of(_user) is { } person)
-    {
-        <p id="who"><span class="avatar" aria-hidden="true">@person.Initials</span> @person.Described</p>
-        <form method="post" action="/signout">
-            <AntiforgeryToken />
-            <button type="submit">Sign out</button>
-        </form>
-    }
-</main>
+@if (Me is { } me)
+{
+    <Shell Me="me" View="View" Now="Time.GetUtcNow()">
+        <div class="start">
+            <h1>What should be done?</h1>
+
+            <div class="compose">
+                <textarea id="task" rows="5" placeholder="Describe a change, or paste an issue." aria-label="The task"
+                          @bind="_text" @bind:event="oninput" @onkeydown="OnKey"></textarea>
+                <div class="bar">
+                    <label class="pick">
+                        <span class="icon" aria-hidden="true">@RunLines.Folder</span>
+                        <select id="repository" aria-label="The repository the task is for" @bind="_repository" disabled="@(View.Repositories.Count == 0)">
+                            @if (View.Repositories.Count == 0)
+                            {
+                                <option value="">No repository</option>
+                            }
+                            @foreach (var repository in View.Repositories)
+                            {
+                                <option value="@repository.Remote">@repository.Name</option>
+                            }
+                        </select>
+                    </label>
+                    <span class="muted small hint">Ctrl+Enter sends</span>
+                    <button type="button" id="send" class="primary round" aria-label="Start a run for this task" title="Start a run for this task"
+                            disabled="@(!CanSend)" @onclick="SendAsync"><span class="icon" aria-hidden="true">@RunLines.Send</span></button>
+                </div>
+            </div>
+
+            @if (_said.Length > 0)
+            {
+                <p id="said" class="@(_bad ? "bad" : "muted")" role="status">@_said</p>
+            }
+
+            @if (View.Repositories.Count == 0)
+            {
+                <div class="card empty" id="no-machine">
+                    <strong>@(View.Connected ? "Your machine serves no repository yet." : "Your machine is not connected.")</strong>
+                    <p class="muted">Runs work on your own machine, in your clones. On it, once:</p>
+                    <pre><code>cid login @Server
+cid repos add &lt;path of a clone&gt;
+cid runner</code></pre>
+                </div>
+            }
+            else
+            {
+                <section class="card queue" aria-labelledby="queue-title">
+                    <header>
+                        <h2 id="queue-title">In the queue <span class="count" id="open-count">@Listed.Count(task => task.Status == QueueTaskStatus.Open)</span></h2>
+                        @if (View.Repositories.Count > 1)
+                        {
+                            <select id="only" aria-label="Which repositories" @bind="_only">
+                                <option value="">All my repositories</option>
+                                @foreach (var repository in View.Repositories)
+                                {
+                                    <option value="@repository.Remote">@repository.Name</option>
+                                }
+                            </select>
+                        }
+                    </header>
+                    @if (Listed.Count == 0)
+                    {
+                        <p class="muted none" id="queue-empty">Nothing waits in the queue for @(View.Repositories.Count == 1 ? View.Repositories[0].Name : "your repositories").</p>
+                    }
+                    @foreach (var task in Listed)
+                    {
+                        var mine = task.Person == me.Id;
+                        <article class="task" id="@($"task-{task.Id}")">
+                            <details>
+                                <summary>
+                                    <span class="key">@task.Name</span>
+                                    <span class="title">@task.Title</span>
+                                    <span class="meta">@Repository(task) · @RunLines.Ago(task.CreatedAt, Time.GetUtcNow()) in queue</span>
+                                </summary>
+                                <div class="text">@(task.Text.Trim().Length > 0 ? task.Text.Trim() : "No more than its title.")</div>
+                            </details>
+                            <div class="acts">
+                                @if (RunLines.Link(task.Link) is { } link)
+                                {
+                                    <a href="@link" target="_blank" rel="noopener noreferrer">Open link</a>
+                                }
+                                @if (task.Status == QueueTaskStatus.Open)
+                                {
+                                    <button type="button" class="primary take" aria-label="@($"Take {task.Name}")" @onclick="() => Take(task)">Take</button>
+                                }
+                                else if (task.Status == QueueTaskStatus.Assigned && mine)
+                                {
+                                    <span class="muted small who">@(View.Connected ? "Starting on your machine …" : "Starts once your machine connects")</span>
+                                    <button type="button" class="withdraw" aria-label="@($"Give {task.Name} back")" @onclick="() => Withdraw(task)">Give back</button>
+                                }
+                                else
+                                {
+                                    <span class="muted small who">@(task.TakenBy ?? "Someone") has it</span>
+                                }
+                            </div>
+                        </article>
+                    }
+                    <footer class="muted small">You take each task yourself. The run then works on your machine and asks you.</footer>
+                </section>
+            }
+        </div>
+    </Shell>
+}
 
 @code {
-    [CascadingParameter] private Task<AuthenticationState>? State { get; set; }
+    [Inject] private NavigationManager Addresses { get; set; } = default!;
 
-    private System.Security.Claims.ClaimsPrincipal? _user;
+    private IReadOnlyList<QueueTask> _tasks = [];
+    private string _text = "";
+    private string _repository = "";
+    private string _only = "";
+    private string _said = "";
+    private bool _bad;
 
-    protected override async Task OnInitializedAsync()
+    private string Server => new Uri(Addresses.BaseUri).GetLeftPart(UriPartial.Authority);
+
+    private bool CanSend => _text.Trim().Length > 0 && View.Repositories.Any(repository => repository.Remote == _repository);
+
+    private IReadOnlyList<QueueTask> Listed => _only.Length == 0 ? _tasks : [.. _tasks.Where(task => Remotes.Normal(task.Repository) == _only)];
+
+    /// <summary>The tasks of the repositories one's runner serves, the oldest first: nothing of another repository is shown.</summary>
+    protected override void Read()
     {
-        if (State is not null) _user = (await State).User;
+        base.Read();
+        var served = View.Repositories.Select(repository => repository.Remote).ToHashSet();
+        if (!served.Contains(_repository)) _repository = View.Repositories.FirstOrDefault()?.Remote ?? "";
+        if (!served.Contains(_only)) _only = "";
+        _tasks = Me is null || served.Count == 0
+            ? []
+            : [.. Store.List().Where(task => task.Status != QueueTaskStatus.Done && served.Contains(Remotes.Normal(task.Repository))
+                // What one's own machine took is a run in the list at the left.
+                && !(task.Status == QueueTaskStatus.Taken && task.Person == Me.Id))];
     }
+
+    private string Repository(QueueTask task) =>
+        View.Repositories.FirstOrDefault(repository => repository.Remote == Remotes.Normal(task.Repository))?.Name ?? task.Repository;
+
+    private Task OnKey(KeyboardEventArgs key) => key is { Key: "Enter", CtrlKey: true } or { Key: "Enter", MetaKey: true } ? SendAsync() : Task.CompletedTask;
+
+    /// <summary>Assigns a task to whoever is signed in, and to nobody else; their runner is told.</summary>
+    private void Take(QueueTask task)
+    {
+        if (Me is not { } me) return;
+        var answer = Store.Assign(task.Id, me);
+        if (answer is null) Say($"{task.Name} is no longer in the queue.", bad: true);
+        else if (!answer.Accepted) Say($"{task.Name} was taken by {answer.Task.TakenBy ?? "someone else"} meanwhile.", bad: true);
+        else
+        {
+            Runners.Assigned(me.Id);
+            Say(View.Connected ? $"{task.Name} is yours. Its run starts on {View.Machine}." : $"{task.Name} is yours. Its run starts once your machine connects: cid runner.");
+        }
+
+        Read();
+    }
+
+    private void Withdraw(QueueTask task)
+    {
+        if (Me is not { } me) return;
+        Say(Store.Unassign(task.Id, me.Id) is { Accepted: true }
+            ? $"{task.Name} is open again."
+            : $"{task.Name} was started meanwhile: abort its run to give it back.", bad: false);
+        Read();
+    }
+
+    /// <summary>A task written by hand: it goes into the queue as any other, assigned to whoever wrote it, and their runner starts it.</summary>
+    private Task SendAsync()
+    {
+        if (Me is not { } me || !CanSend) return Task.CompletedTask;
+        var text = _text.Trim();
+        var end = text.IndexOfAny(['\r', '\n']);
+        var title = (end < 0 ? text : text[..end]).TrimStart('#').Trim();
+        var rest = end < 0 ? "" : text[end..].Trim();
+        if (title.Length > 120) (title, rest) = (title[..117] + "…", text);
+
+        var added = Store.Add(_repository, title, rest, "", null);
+        var assigned = Store.Assign(added.Task.Id, me);
+        if (assigned is not { Accepted: true })
+        {
+            Say("The task is in the queue, but could not be made yours. Take it there.", bad: true);
+        }
+        else
+        {
+            Runners.Assigned(me.Id);
+            _text = "";
+            Say(View.Connected ? $"Its run starts on {View.Machine}." : "Its run starts once your machine connects: cid runner.");
+        }
+
+        Read();
+        return Task.CompletedTask;
+    }
+
+    private void Say(string text, bool bad = false) => (_said, _bad) = (text, bad);
 }

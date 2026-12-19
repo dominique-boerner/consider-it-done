@@ -90,6 +90,9 @@ public sealed class RunReport
     /// <summary>Whether it is at work in the runner at this moment.</summary>
     public bool Active { get; set; }
 
+    /// <summary>Whether whatever worked on it is gone, so that it stands still until it is resumed. Only its machine can tell.</summary>
+    public bool Interrupted { get; set; }
+
     /// <summary>What it waits for, with all that is needed to answer; null while it asks nothing.</summary>
     public RunPrompt? Prompt { get; set; }
 

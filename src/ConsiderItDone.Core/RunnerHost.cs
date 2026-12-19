@@ -243,6 +243,7 @@ public sealed class RunnerHost(
                 State = state,
                 Hosted = hosted?.Pipeline is not null,
                 Active = hosted is { Work.IsCompleted: false },
+                Interrupted = hosted is not { Work.IsCompleted: false } && state.IsInterrupted(),
                 Prompt = hosted?.Prompt?.Asked,
                 Repository = name,
             });

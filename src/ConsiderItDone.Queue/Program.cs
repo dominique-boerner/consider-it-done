@@ -133,6 +133,7 @@ app.MapPost("/tasks", async (HttpRequest request) =>
         return Program.Json(Program.Error("A task needs \"repository\", the address it is cloned from, and a \"title\"."), StatusCodes.Status400BadRequest);
 
     var answer = store.Add(repository, title, body.Text ?? "", body.Key ?? "", body.Link);
+    if (answer.Accepted) store.Tell();
     return Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status201Created : StatusCodes.Status200OK);
 });
 
@@ -144,9 +145,9 @@ app.MapDelete("/tasks/{id}", (string id, HttpRequest request) =>
     if (said.Length > 0 && !bool.TryParse(said, out force))
         return Program.Json(Program.Error("force is true or false."), StatusCodes.Status400BadRequest);
 
-    return store.Remove(id, force) is { } answer
-        ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
-        : Program.NotFound(id);
+    if (store.Remove(id, force) is not { } answer) return Program.NotFound(id);
+    if (answer.Accepted) store.Tell();
+    return Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
 });
 
 // Of two who take at the same moment, one gets it; the other is told who has it.

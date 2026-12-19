@@ -1,0 +1,88 @@
+@* The frame of every page: the runs of one's machine at the left, as the list of Meerkat, and the page beside it. *@
+<div class="shell">
+    <aside class="side" aria-label="Your runs">
+        <a class="brand" href="/">cid</a>
+        <div class="search">
+            <span class="icon" aria-hidden="true">@RunLines.Search</span>
+            <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" />
+        </div>
+        <nav class="runs">
+            @foreach (var group in Enum.GetValues<RunGroup>())
+            {
+                var runs = Shown.Where(run => RunLines.Group(run) == group).ToList();
+                if (runs.Count == 0) continue;
+                <section class="group" id="@($"group-{group.ToString().ToLowerInvariant()}")">
+                    <h2>@RunLines.Name(group) <span class="count">@runs.Count</span></h2>
+                    @foreach (var run in runs.Take(group == RunGroup.Done && !_all ? MostDone : int.MaxValue))
+                    {
+                        var stage = run.State.Stages.Count > 0 ? RunLines.Agent(run.State.Current.Id) : "analyst";
+                        <a class="run @(run.State.Id == Selected ? "selected" : "")" href="@($"/runs/{Uri.EscapeDataString(run.State.Id)}")" aria-current="@(run.State.Id == Selected ? "page" : null)">
+                            <span class="icon mark @stage @(run.State.Status == RunStatus.Running && run.Prompt is null ? "spins" : "")" aria-hidden="true">@RunLines.Icon(run)</span>
+                            <span class="what">
+                                <span class="top">
+                                    @if (RunLines.Key(run.State) is { Length: > 0 } key)
+                                    {
+                                        <span class="key">@key</span>
+                                    }
+                                    <span class="age">@RunLines.Ago(run.State.CreatedAt, Now)</span>
+                                    @if (View.Repositories.Count > 1)
+                                    {
+                                        <span class="repo">@run.Repository</span>
+                                    }
+                                </span>
+                                <span class="title">@RunLines.Title(run.State)</span>
+                                <span class="state">@RunLines.Line(run)</span>
+                            </span>
+                        </a>
+                    }
+                    @if (group == RunGroup.Done && runs.Count > MostDone)
+                    {
+                        <button type="button" class="quiet more" @onclick="() => _all = !_all">@(_all ? "Show fewer" : $"Show all {runs.Count}")</button>
+                    }
+                </section>
+            }
+            @if (View.Runs.Count == 0)
+            {
+                <p class="muted small none" id="no-runs">@(View.Connected ? "No runs yet. Take a task, or write one." : "The runs of your machine show here once it is connected.")</p>
+            }
+        </nav>
+        <footer class="me">
+            <span class="avatar" aria-hidden="true">@Me.Initials</span>
+            <span class="name">@Me.Name</span>
+            <span id="machine" class="dot @(View.Connected ? "on" : "off")" role="img"
+                  aria-label="@MachineSays" title="@MachineSays"></span>
+            <a class="gear" href="/machine" aria-label="Your machine and signing out" title="Your machine and signing out">⚙</a>
+        </footer>
+    </aside>
+    <main class="page">
+        @ChildContent
+    </main>
+</div>
+
+@code {
+    /// <summary>How many ended runs are listed until all are asked for.</summary>
+    private const int MostDone = 8;
+
+    [Parameter, EditorRequired] public Person Me { get; set; } = default!;
+    [Parameter, EditorRequired] public RunnerView View { get; set; } = RunnerView.None;
+    [Parameter] public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>The id of the run the page shows, which is marked in the list.</summary>
+    [Parameter] public string? Selected { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private string _search = "";
+    private bool _all;
+
+    private IEnumerable<RunReport> Shown => _search.Trim() is { Length: > 0 } words
+        ? View.Runs.Where(run => $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase))
+        : View.Runs;
+
+    private string MachineSays => View switch
+    {
+        { Connected: true } => $"{View.Machine} is connected",
+        { Machine.Length: > 0 } => $"{View.Machine} is not connected: start cid runner on it",
+        _ => "Your machine is not connected: cid login, then cid runner",
+    };
+}

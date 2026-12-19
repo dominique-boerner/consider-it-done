@@ -8,7 +8,18 @@
 
 @* The machine a developer joined with cid login, and for an admin those of everyone, each with a way to withdraw it. *@
 <main class="first">
-    <h1 class="brand">cid</h1>
+    <a class="brand" href="/">cid</a>
+    @if (Me is { } signedIn)
+    {
+        <div class="row" id="who">
+            <span class="avatar" aria-hidden="true">@signedIn.Initials</span>
+            <span>@signedIn.Described</span>
+            <form method="post" action="/signout">
+                <AntiforgeryToken />
+                <button type="submit">Sign out</button>
+            </form>
+        </div>
+    }
     <h2>Your machine</h2>
     @if (_mine is null)
     {
