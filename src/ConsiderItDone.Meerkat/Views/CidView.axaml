@@ -206,6 +206,29 @@
             </Style>
         </ControlTheme>
 
+        <!-- Does something for the field, such as attaching images: quiet until it is pointed at. -->
+        <ControlTheme x:Key="Tool" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
+            <Setter Property="Padding" Value="6,5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate TargetType="Button">
+                    <ContentPresenter Background="{TemplateBinding Background}"
+                                      CornerRadius="8"
+                                      Padding="{TemplateBinding Padding}"
+                                      Content="{TemplateBinding Content}" />
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover">
+                <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
+            </Style>
+            <Style Selector="^:disabled">
+                <Setter Property="Opacity" Value="0.5" />
+            </Style>
+        </ControlTheme>
+
         <!-- An answer to choose. The one that is chosen is set off. -->
         <ControlTheme x:Key="Choice" TargetType="Button" BasedOn="{StaticResource Row}">
             <Setter Property="Padding" Value="10,8" />
@@ -869,6 +892,22 @@
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="Padding" Value="12,8" />
         </Style>
+        <!-- An image that comes with the next task, below the field: a small picture of it, its name, and × to take it away. -->
+        <Style Selector="Border.chip">
+            <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="4,3,4,3" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+        </Style>
+        <!-- An image that came with the task, in its bubble: small, and whole on a click. -->
+        <Style Selector="Border.thumbnail">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="ClipToBounds" Value="True" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
         <!-- What the reporter wrote for the pull request, below its words. -->
         <Style Selector="Border.attachment">
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
@@ -985,9 +1024,13 @@
                             </Panel>
                             <TextBlock Classes="strong" FontSize="22" VerticalAlignment="Center" Text="What should be done?" />
                         </DockPanel>
-                        <!-- The field is the frame: the box itself draws nothing. While a run is set up, the light runs round the edge. -->
+                        <!--
+                            The field is the frame: the box itself draws nothing. While a run is set up, the light runs round the edge.
+                            Images dropped on it, or pasted into it, come with the task.
+                        -->
                         <v:GlowFrame x:Name="TaskFrame"
                                      Padding="10"
+                                     DragDrop.AllowDrop="True"
                                      Surface="{DynamicResource Overlay.SurfaceRaised}"
                                      Edge="{DynamicResource Overlay.Border}"
                                      Accent="{DynamicResource Overlay.Accent}"
@@ -1007,6 +1050,31 @@
                                          Padding="6,4"
                                          Background="Transparent"
                                          BorderThickness="0" />
+                                <!-- The images that come with the task, one chip each, below what it says. -->
+                                <ItemsControl x:Name="AttachedImages" ItemsSource="{Binding Images}" IsVisible="{Binding HasImages}" IsEnabled="{Binding !IsStarting}" Margin="4,0,0,-6">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="vm:AttachedImage">
+                                            <Border Classes="chip" ToolTip.Tip="{Binding Path}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Image Source="{Binding Path, Converter={x:Static v:Thumbnails.Small}}" Height="24" MaxWidth="40" Stretch="Uniform" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding Name}" FontSize="12" MaxWidth="200" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                    <Button Theme="{StaticResource Tool}"
+                                                            Padding="3"
+                                                            Command="{Binding Remove}"
+                                                            ToolTip.Tip="Remove"
+                                                            AutomationProperties.Name="{Binding Name, StringFormat='Remove {0}'}">
+                                                        <TextBlock Classes="mark" Text="{x:Static vm:Icons.Cross}" Foreground="{Binding $parent[Button].Foreground}" FontSize="12" Width="12" Height="12" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <DockPanel IsVisible="{Binding HasRepositories}">
                                     <!-- An arrow to send, as in a chat. What it does is its name, for the tooltip and a screen reader. -->
                                     <Button x:Name="StartButton"
@@ -1025,6 +1093,17 @@
                                                Margin="0,0,10,0"
                                                VerticalAlignment="Center"
                                                Text="Ctrl+Enter sends" />
+                                    <!-- Images for the task, such as mockups, from the files of the system. -->
+                                    <Button x:Name="AttachButton"
+                                            DockPanel.Dock="Left"
+                                            Theme="{StaticResource Tool}"
+                                            Margin="0,0,2,0"
+                                            IsEnabled="{Binding !IsStarting}"
+                                            Click="OnAttachClick"
+                                            ToolTip.Tip="Attach images"
+                                            AutomationProperties.Name="Attach images">
+                                        <TextBlock Classes="mark" Text="{x:Static vm:Icons.Attach}" Foreground="{Binding $parent[Button].Foreground}" />
+                                    </Button>
                                     <!-- Mostly there is one repository and no need to look at the others: they pop up on a click. -->
                                     <Panel HorizontalAlignment="Left">
                                         <ToggleButton x:Name="RepositoryPicker"
@@ -1374,7 +1453,38 @@
                                                                     <Border Classes="under" />
                                                                     <Border Classes="tint" />
                                                                     <Border Classes="bubble you">
-                                                                        <v:Prose FontSize="13" Folds="True" Text="{Binding Text}" />
+                                                                        <StackPanel Spacing="10">
+                                                                            <v:Prose FontSize="13" Folds="True" Text="{Binding Text}" />
+                                                                            <!-- The images that came with the task, small; a click opens one whole. -->
+                                                                            <ItemsControl ItemsSource="{Binding Images}" IsVisible="{Binding HasImages}" Margin="0,0,0,-8">
+                                                                                <ItemsControl.ItemsPanel>
+                                                                                    <ItemsPanelTemplate>
+                                                                                        <WrapPanel />
+                                                                                    </ItemsPanelTemplate>
+                                                                                </ItemsControl.ItemsPanel>
+                                                                                <ItemsControl.ItemTemplate>
+                                                                                    <DataTemplate DataType="vm:ImageFile">
+                                                                                        <Button Theme="{StaticResource Bare}"
+                                                                                                Margin="0,0,8,8"
+                                                                                                Click="OnImageClick"
+                                                                                                ToolTip.Tip="{Binding Name}"
+                                                                                                AutomationProperties.Name="{Binding Name, StringFormat='Open {0}'}">
+                                                                                            <Border Classes="thumbnail">
+                                                                                                <Panel>
+                                                                                                    <Image x:Name="Thumbnail" Source="{Binding Path, Converter={x:Static v:Thumbnails.Large}}" MaxHeight="160" MaxWidth="320" Stretch="Uniform" />
+                                                                                                    <!-- Where it cannot be shown, its name stands for it. -->
+                                                                                                    <TextBlock Classes="muted"
+                                                                                                               Margin="10,6"
+                                                                                                               FontSize="12"
+                                                                                                               Text="{Binding Name}"
+                                                                                                               IsVisible="{Binding #Thumbnail.Source, Converter={x:Static ObjectConverters.IsNull}}" />
+                                                                                                </Panel>
+                                                                                            </Border>
+                                                                                        </Button>
+                                                                                    </DataTemplate>
+                                                                                </ItemsControl.ItemTemplate>
+                                                                            </ItemsControl>
+                                                                        </StackPanel>
                                                                     </Border>
                                                                 </Panel>
                                                             </StackPanel>

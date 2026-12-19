@@ -98,6 +98,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid "<task>"` | work a task in the repository of the current folder |
 | `cid paste` | the same, with the task taken from the clipboard |
 | `cid run -f task.md` | the same, with the task read from a file |
+| `--attach <file>` | with any of these: an image that comes with the task, such as a mockup; once for each image |
 | `cid runs` | list the runs |
 | `cid show [run]` | journal and pull request text of a run |
 | `cid resume [run]` | take a run that was interrupted or failed up again where it stopped |
@@ -112,6 +113,13 @@ aborts it, and an aborted run stays ended.
 A task of several lines, or one with quotes in it, does not survive a command line: the shell
 cuts it at the first line or quote and runs the rest as commands. Copy it and use `cid paste`,
 which shows what it took and asks before it starts, or put it in a file.
+
+Images, such as mockups of what is wanted, come with the task with `--attach <file>`, anywhere
+on the line and once for each: `cid "Lay the settings out as in the mockup" --attach mockup.png`.
+PNG, JPEG, GIF and WebP are taken, as Claude Code shows them as images; anything else is refused
+before the run is set up. The images are input to the run, not part of the change: they are
+copied into the folder of the run, never into the repository, and the analyst, the implementer
+and the reviewer are told where they are and look at them there. `cid show` names them.
 
 ### Where a run begins
 
@@ -134,6 +142,7 @@ Nothing is written into your repository except the branch.
     journal.jsonl             the journal
     chat.jsonl                what the agents and you said, for the conversation in Meerkat
     task.md, requirements.md  what was asked, what was agreed
+    attachments/              the images that came with the task, which the agents look at
     review-1.diff, review-1.json, …
     history.md                what later reviewers are told of the earlier rounds
     pr.md                     the pull request text
@@ -323,7 +332,12 @@ terminal to that copy: `~/.consider-it-done/bin` then holds only two starters, a
 release is the same for every system and is started with `dotnet`.
 
 - **The field for a task** takes Enter as a new line, as a task is often a whole issue; Ctrl+Enter
-  (Cmd+Enter on a Mac) sends it.
+  (Cmd+Enter on a Mac) sends it. Images, such as mockups, come with the task: chosen with the
+  paperclip next to the repository, dropped on the field, or pasted into it as a screenshot. Each
+  stands below the text as a chip with a small picture of it, and × takes it away again; what is
+  no PNG, JPEG, GIF or WebP is refused. A task still needs words. The page shows the images with
+  the task that opens the conversation of the run, and a click opens one. The agents look at them
+  in the folder of the run; they are not put into the repository. Retry takes them along.
 - **The list** is below the field, as a list of chats. Runs work side by side, so a task can be
   sent while others work. At the top, tinted, is what needs you: a run that waits for an answer,
   with the question and how many there are; one that was interrupted, with Resume and Abort, until

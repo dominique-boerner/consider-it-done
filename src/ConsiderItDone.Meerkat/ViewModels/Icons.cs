@@ -75,4 +75,7 @@ public static class Icons
 
     /// <summary>A triangle with an exclamation mark: a run that waits for its user.</summary>
     public const string Warning = "\uE01A";
+
+    /// <summary>A paperclip: images that come with a task.</summary>
+    public const string Attach = "\uE01B";
 }

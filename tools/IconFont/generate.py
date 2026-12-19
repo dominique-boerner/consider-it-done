@@ -74,6 +74,7 @@ ICONS = {
     # The package has no double check mark.
     0xE019: ("DoubleCheck", "checkmark_16_regular"),
     0xE01A: ("Warning", "warning_16_regular"),
+    0xE01B: ("Attach", "attach_16_regular"),
 }
 
 FAMILY = "Consider It Done Icons"

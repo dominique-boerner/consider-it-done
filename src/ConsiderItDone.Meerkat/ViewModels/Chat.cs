@@ -165,10 +165,22 @@ public sealed class AgentMessage : ChatItem
     };
 }
 
-/// <summary>What the user wrote or answered.</summary>
-public sealed class YourMessage(DateTimeOffset time, string text) : ChatItem(time)
+/// <summary>What the user wrote or answered; the task with the images that came with it.</summary>
+public sealed class YourMessage(DateTimeOffset time, string text, IReadOnlyList<string>? images = null) : ChatItem(time)
 {
     public string Text { get; } = text;
+
+    /// <summary>The images that came with it, below the text, each opened with a click.</summary>
+    public IReadOnlyList<ImageFile> Images { get; } = (images ?? []).Select(path => new ImageFile(path)).ToList();
+
+    public bool HasImages => Images.Count > 0;
+}
+
+/// <summary>An image of a run, as the conversation shows it: a thumbnail with its name as a tooltip.</summary>
+public sealed class ImageFile(string path)
+{
+    public string Path { get; } = path;
+    public string Name { get; } = System.IO.Path.GetFileName(path);
 }
 
 /// <summary>
@@ -531,7 +543,7 @@ public sealed class Conversation
                 Put(new QuestionMessage(entry));
                 break;
             case ChatKind.You:
-                Put(new YourMessage(entry.Time, entry.Text));
+                Put(new YourMessage(entry.Time, entry.Text, entry.Images));
                 break;
             case ChatKind.Permission or ChatKind.Decided when IsPermission(entry):
                 // A step allowed or refused is part of the history of the run, as a line, and no decision.

@@ -70,6 +70,13 @@ public sealed class RunState
     /// <summary>The branch the run started from; empty when HEAD was detached.</summary>
     public string BaseBranch { get; set; } = "";
     public string BaseCommit { get; set; } = "";
+
+    /// <summary>
+    /// The names of the images the user handed over with the task, in <see cref="RunStore.AttachmentsDir"/>.
+    /// Empty without images, and in runs older than this.
+    /// </summary>
+    public List<string> Attachments { get; set; } = [];
+
     public RunStatus Status { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public List<StageState> Stages { get; set; } = [];
@@ -221,6 +228,13 @@ public sealed class ChatEntry
 
     /// <summary>With a question: the answers there were to choose from.</summary>
     public List<string>? Options { get; set; }
+
+    /// <summary>
+    /// The full paths of the images that came with what was said: with the task that opens the
+    /// conversation, its images. The pipeline writes none; a line without them stays as it was.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Images { get; set; }
 }
 
 public static class Json

@@ -88,6 +88,7 @@ public sealed class CidWidget : IOverlayWidget
     {
         _settingsStore.Reloaded += OnSettingsReloaded;
         ApplySettings(_settingsStore.Load<CidSettings>(WidgetId));
+        _page.ForgetPasted();
 
         // Made here and not with the widget: the timer belongs to the UI thread, which starts the widget.
         _timer ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, OnTick);

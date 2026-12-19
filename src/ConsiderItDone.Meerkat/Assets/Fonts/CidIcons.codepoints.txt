@@ -25,3 +25,4 @@ E017	Ring	circle_16_regular
 E018	RadioOn	radio_button_16_filled
 E019	DoubleCheck	checkmark_16_regular
 E01A	Warning	warning_16_regular
+E01B	Attach	attach_16_regular
