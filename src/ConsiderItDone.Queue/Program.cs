@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 // who has which task and the pull request it led to. It sends nothing anywhere.
 //
 // CID_QUEUE_TOKEN  the token every request has to bring; the queue does not start without one
-// CID_QUEUE_DATA   the folder the tasks are kept in, one file each
+// CID_QUEUE_DATA   the folder of the one file the queue keeps its tasks in, cid-queue.db
 // --urls, ASPNETCORE_URLS  where it listens; HTTPS is for a proxy in front of it, whose
 //                          X-Forwarded-For and X-Forwarded-Proto it trusts
 //
@@ -47,7 +47,15 @@ if (token.Length == 0)
 }
 
 var store = app.Services.GetRequiredService<QueueStore>();
-app.Logger.LogInformation("The tasks are kept in {Folder}", store.Folder);
+app.Logger.LogInformation("The tasks are kept in {Database}", store.Database);
+if (store.TakenOver > 0)
+{
+    app.Logger.LogInformation(
+        "Took over {Count} {Tasks} from the JSON files of the queue before; the files are in {Imported} now, and can go once the tasks are seen in GET /tasks",
+        store.TakenOver, store.TakenOver == 1 ? "task" : "tasks", Path.Combine(store.Folder, QueueStore.Imported));
+}
+
+foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", problem);
 
 // Every request brings the token: as a header, or in the address, for a tool that cannot set headers.
 app.Use(async (context, next) =>
@@ -126,7 +134,7 @@ return 0;
 /// <summary>The queue; partial so that its tests can start it.</summary>
 public partial class Program
 {
-    /// <summary>Where the tasks are kept: CID_QUEUE_DATA, or a folder of the user the queue runs as.</summary>
+    /// <summary>The folder of the file the tasks are kept in: CID_QUEUE_DATA, or a folder of the user the queue runs as.</summary>
     internal static string DataFolder(IConfiguration configuration) =>
         configuration["CID_QUEUE_DATA"]?.Trim() is { Length: > 0 } folder
             ? folder

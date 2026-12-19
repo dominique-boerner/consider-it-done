@@ -1166,12 +1166,18 @@ public sealed class WidgetTests : IDisposable
 
         // Resolve conflicts brings it up to date here. What came in fits, so the merge goes to the pull
         // request as it is, without another review. A second click brings it up to date once.
+        _gh.MergeableOnceEdited = "MERGEABLE";
         run.CatchUp.Execute(null);
         run.CatchUp.Execute(null);
         await Headless.Until(
             () => _gh.Calls.Contains("pr edit") && run.Kind == RunKind.Done,
             "the pull request brought up to date",
             () => $"{run.State.Status}: {run.State.Error} {run.PublishError}");
+
+        // Asked right then, as the widget's own round once a minute may happen to be, GitHub tells of
+        // the pull request with the merge in it, and the conflicts stay away.
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
         Assert.Equal(["fix"], _agent.Calls);
         Assert.Single(_gh.Calls, call => call == "pr edit");
         Assert.Equal(0, (await remote.TryRunAsync(default, "merge-base", "--is-ancestor", tip, state.Branch)).Code);
@@ -1187,9 +1193,6 @@ public sealed class WidgetTests : IDisposable
             [run.State.RepoPath] = new Dictionary<string, Mergeable> { [FakeGh.Url] = Mergeable.Conflicting },
         };
         page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(-5));
-        Assert.False(run.ShowsConflicts);
-        _gh.Mergeable = "MERGEABLE";
-        await widget.CheckPullRequestsAsync();
         Assert.False(run.ShowsConflicts);
 
         // A pull request that was merged meanwhile is not brought up to date: the run says why and stays as it was.
@@ -1444,6 +1447,450 @@ public sealed class WidgetTests : IDisposable
                 _store.AppendChat(run.Id, new ChatEntry { Time = time, Stage = StageId.Publish, Kind = ChatKind.You, Text = lastWord });
         }
     });
+
+    [Fact]
+    public Task The_pill_left_of_the_clock_says_how_much_of_the_plan_is_left_as_the_agents_of_any_run_reported_it() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+
+        // One run that ended, so that the clock is next to the heading.
+        var ended = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Docker: remove the duplicate mounts", default);
+        ended.Status = RunStatus.Done;
+        foreach (var stage in ended.Stages) stage.Status = StageStatus.Done;
+        _store.Save(ended);
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.ShowsEarlier, "the clock");
+
+        // Before an agent reported the limits of the plan there is no pill, not even an empty one.
+        var pill = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "UsageButton");
+        var menu = window.GetVisualDescendants().OfType<Popup>().Single(popup => popup.Name == "UsageMenu");
+        var history = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "HistoryButton");
+        Assert.False(File.Exists(_store.UsagePath));
+        Assert.False(page.ShowsUsage);
+        Assert.False(pill.IsEffectivelyVisible);
+
+        // A cid at a terminal keeps what Claude Code reported with a step of its agent; this process stands in for it.
+        // The page reads it with the runs, so it shows within seconds. It comes in while a run is in view, which has no
+        // use for it; back at the list, the pill is there.
+        page.Earlier.Single().Select.Execute(null);
+        Headless.Settle();
+        var reported = DateTimeOffset.Now;
+        var session = reported.AddMinutes(42);
+        var week = reported.AddDays(3);
+        _store.SaveUsage(new PlanUsage(new UsageWindow(0.82, session), new UsageWindow(0.16, week), reported));
+        await Headless.Until(() => page.Usage.IsKnown, "the report");
+        Assert.False(page.ShowsUsage);
+        page.NewRun();
+        await Headless.Until(() => pill.IsEffectivelyVisible, "the pill");
+
+        // Left of the clock: what is left of the session and when it starts anew, in the color of danger.
+        Assert.True(pill.TranslatePoint(default, window)!.Value.X + pill.Bounds.Width <= history.TranslatePoint(default, window)!.Value.X);
+        Assert.Equal("Usage of your Claude plan", ToolTip.GetTip(pill));
+        Assert.Equal("Usage of your Claude plan", AutomationProperties.GetName(pill));
+        var pillTexts = pill.Texts();
+        Assert.Contains("18%", pillTexts);
+        Assert.Contains("42m", pillTexts);
+        Assert.True(pill.TryFindResource("Overlay.Danger", pill.ActualThemeVariant, out var danger));
+        Assert.True(pill.TryFindResource("Overlay.DangerSurface", pill.ActualThemeVariant, out var dangerSurface));
+        Assert.Same(danger, pill.Foreground);
+        Assert.Same(danger, pill.BorderBrush);
+        Assert.Same(dangerSurface, pill.Background);
+        Assert.Same(danger, pill.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "18%").Foreground);
+        var meter = pill.GetVisualDescendants().OfType<Meter>().Single();
+        Assert.Equal(0.18, meter.Value, 6);
+        Assert.Same(danger, meter.Fill);
+        AssertIconsFromTheFont(window);
+
+        // Its menu has the session and the week, each in its own color, with when it starts anew, and when the numbers came in.
+        pill.IsChecked = true;
+        Headless.Settle();
+        Assert.True(menu.IsOpen);
+        var card = menu.Child!;
+        var menuTexts = card.Texts();
+        Assert.Contains("USAGE", menuTexts);
+        Assert.Contains($"Updated {reported.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}", menuTexts);
+        Assert.Contains("Current session", menuTexts);
+        Assert.Contains("18% left", menuTexts);
+        Assert.Contains($"Resets in 42 min · {session.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}", menuTexts);
+        Assert.Contains("Weekly", menuTexts);
+        Assert.Contains("84% left", menuTexts);
+        Assert.Contains($"Resets {week.ToLocalTime().ToString("ddd HH:mm", CultureInfo.InvariantCulture)}", menuTexts);
+        Assert.True(card.TryFindResource("Overlay.Success", card.ActualThemeVariant, out var success));
+        Assert.Same(danger, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "18% left").Foreground);
+        Assert.Same(success, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "84% left").Foreground);
+        Assert.Equal(new[] { danger, success }, card.GetVisualDescendants().OfType<Meter>().Select(bar => (object?)bar.Fill));
+        Headless.Picture(window, "usage");
+        pill.IsChecked = false;
+        Headless.Settle();
+        Assert.False(menu.IsOpen);
+
+        // A newer report, of an agent of any run, shows by itself. It names the session only, so the week stays as it was.
+        _store.SaveUsage(new PlanUsage(new UsageWindow(0.5, session), null, DateTimeOffset.Now));
+        await Headless.Until(() => pill.Texts().Contains("50%"), "the newer report");
+        Assert.True(pill.TryFindResource("Overlay.Accent", pill.ActualThemeVariant, out var accent));
+        Assert.Same(accent, pill.Foreground);
+        Assert.Equal(84, page.Usage.Week.Left);
+
+        // A run in view has no use for it, and the menu goes with the page.
+        page.Usage.IsOpen = true;
+        Headless.Settle();
+        Assert.True(menu.IsOpen);
+        page.Earlier.Single().Select.Execute(null);
+        Headless.Settle();
+        Assert.False(page.Usage.IsOpen);
+        Assert.False(menu.IsOpen);
+        Assert.False(page.ShowsUsage);
+        Assert.False(pill.IsEffectivelyVisible);
+        page.NewRun();
+        Headless.Settle();
+        Assert.True(pill.IsEffectivelyVisible);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Theory]
+    [InlineData(0, UsageLevel.Danger)]
+    [InlineData(19, UsageLevel.Danger)]
+    [InlineData(20, UsageLevel.Warning)]
+    [InlineData(39, UsageLevel.Warning)]
+    [InlineData(40, UsageLevel.Neutral)]
+    [InlineData(80, UsageLevel.Neutral)]
+    [InlineData(81, UsageLevel.Fine)]
+    [InlineData(100, UsageLevel.Fine)]
+    public void The_color_of_a_bar_follows_the_whole_percent_left(int left, UsageLevel level) => Assert.Equal(level, UsageViewModel.Level(left));
+
+    [Fact]
+    public void A_window_whose_time_is_up_has_started_anew_until_the_next_report()
+    {
+        var now = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+        var usage = new UsageViewModel();
+        var session = now.AddHours(3).AddMinutes(12);
+        var week = now.AddDays(2);
+        usage.Apply(new PlanUsage(new UsageWindow(0.65, session), new UsageWindow(0.85, week), now.AddDays(-1)), now);
+
+        // Over an hour the time is in hours and minutes. The report came in the day before.
+        Assert.True(usage.IsKnown);
+        Assert.Equal(("35%", "3h 12m", true), (usage.PillText, usage.PillReset, usage.HasPillReset));
+        Assert.Equal($"Resets in 3 h 12 min · {Clock(session)}", usage.Session.ResetText);
+        Assert.Equal((35, "35% left", UsageLevel.Warning), (usage.Session.Left, usage.Session.LeftText, usage.Session.Level));
+        Assert.Equal(0.35, usage.Session.Fill, 6);
+        Assert.True(usage.Session.IsWarning);
+        Assert.False(usage.Session.IsDanger || usage.Session.IsNeutral || usage.Session.IsFine);
+        Assert.Equal(UsageLevel.Danger, usage.Week.Level);
+        Assert.Equal($"Resets {week.ToLocalTime().ToString("ddd HH:mm", CultureInfo.InvariantCulture)}", usage.Week.ResetText);
+        Assert.Equal($"Updated yesterday {Clock(now.AddDays(-1))}", usage.ReportedText);
+
+        // The session's time is up with no newer report: it has started anew, and the pill names no time.
+        var later = session.AddMinutes(1);
+        usage.Apply(new PlanUsage(new UsageWindow(0.65, session), new UsageWindow(0.85, week), now), later);
+        Assert.Equal(("100%", "", false), (usage.PillText, usage.PillReset, usage.HasPillReset));
+        Assert.Equal((100, UsageLevel.Fine), (usage.Session.Left, usage.Session.Level));
+        Assert.Equal($"Reset at {Clock(session)}", usage.Session.ResetText);
+        Assert.Equal(15, usage.Week.Left);
+
+        // So does the week, once its time is up.
+        var afterWeek = week.AddMinutes(1);
+        usage.Apply(new PlanUsage(new UsageWindow(0.65, session), new UsageWindow(0.85, week), now), afterWeek);
+        Assert.True(usage.HasWeek);
+        Assert.Equal((100, "100% left", UsageLevel.Fine), (usage.Week.Left, usage.Week.LeftText, usage.Week.Level));
+        Assert.Equal(1, usage.Week.Fill, 6);
+        Assert.True(usage.Week.IsFine);
+        Assert.Equal($"Reset {week.ToLocalTime().ToString("ddd HH:mm", CultureInfo.InvariantCulture)}", usage.Week.ResetText);
+
+        // A full hour is said without its minutes, and a report of the session alone has no week.
+        var fresh = new PlanUsage(new UsageWindow(0.1, afterWeek.AddHours(2)), null, afterWeek);
+        usage.Apply(fresh, afterWeek);
+        Assert.Equal(("90%", "2h"), (usage.PillText, usage.PillReset));
+        Assert.Equal($"Resets in 2 h · {Clock(afterWeek.AddHours(2))}", usage.Session.ResetText);
+        Assert.Equal(UsageLevel.Fine, usage.Session.Level);
+        Assert.False(usage.HasWeek);
+        Assert.Equal($"Updated {Clock(afterWeek)}", usage.ReportedText);
+
+        // Without a report of the session, as with a sign-in by API key, there is nothing to show.
+        usage.IsOpen = true;
+        usage.Apply(null, later);
+        Assert.False(usage.IsKnown);
+        Assert.False(usage.IsOpen);
+        Assert.False(usage.HasWeek);
+
+        static string Clock(DateTimeOffset time) => time.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+    }
+
+    [Theory]
+    [InlineData(0, "Updated 08:30")]
+    [InlineData(1, "Updated yesterday 08:30")]
+    [InlineData(5, "Updated Mon 08:30")]
+    [InlineData(30, "Updated 19 Nov")]
+    public void The_menu_says_when_the_numbers_came_in(int daysAgo, string text)
+    {
+        // Saturday 19 December, in the zone of the machine: what the menu shows is local time.
+        var today = new DateTimeOffset(new DateTime(2026, 12, 19, 8, 30, 0, DateTimeKind.Local));
+        var usage = new UsageViewModel();
+
+        usage.Apply(new PlanUsage(new UsageWindow(0.5, today.AddHours(4)), null, today.AddDays(-daysAgo)), today.AddHours(2));
+
+        Assert.Equal(text, usage.ReportedText);
+    }
+
+    [Fact]
+    public Task The_menu_leaves_out_the_week_where_it_was_not_reported_and_shows_a_week_whose_time_is_up_as_started_anew() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Claude Code reported the session alone: the pill shows, with no clock of earlier runs beside it, and the menu has no week.
+        var now = DateTimeOffset.Now;
+        var session = now.AddHours(3);
+        _store.SaveUsage(new PlanUsage(new UsageWindow(0.3, session), null, now.AddMinutes(-10)));
+        var pill = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "UsageButton");
+        var menu = window.GetVisualDescendants().OfType<Popup>().Single(popup => popup.Name == "UsageMenu");
+        await Headless.Until(() => pill.IsEffectivelyVisible, "the pill");
+        Assert.False(page.ShowsEarlier);
+        Assert.Contains("70%", pill.Texts());
+        Assert.True(pill.TryFindResource("Overlay.Accent", pill.ActualThemeVariant, out var accent));
+        Assert.True(pill.TryFindResource("Overlay.Hover", pill.ActualThemeVariant, out var hover));
+        Assert.Same(accent, pill.Foreground);
+        Assert.Same(accent, pill.BorderBrush);
+        Assert.Same(hover, pill.Background);
+
+        pill.IsChecked = true;
+        Headless.Settle();
+        var card = menu.Child!;
+        Assert.Contains("Current session", card.Texts());
+        Assert.Contains("70% left", card.Texts());
+        Assert.DoesNotContain("Weekly", card.Texts());
+        Assert.Single(card.GetVisualDescendants().OfType<Meter>(), bar => bar.IsEffectivelyVisible);
+
+        // Then the week, as it stood a few minutes ago: its time is up since, so all of it is left, in green, until the next report says otherwise.
+        var week = now.AddMinutes(-1);
+        _store.SaveUsage(new PlanUsage(new UsageWindow(0.3, session), new UsageWindow(0.85, week), now.AddMinutes(-5)));
+        await Headless.Until(() => card.Texts().Contains("Weekly"), "the week");
+        Assert.True(card.TryFindResource("Overlay.Success", card.ActualThemeVariant, out var success));
+        Assert.Contains("100% left", card.Texts());
+        Assert.Contains($"Reset {week.ToLocalTime().ToString("ddd HH:mm", CultureInfo.InvariantCulture)}", card.Texts());
+        Assert.Same(success, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "100% left").Foreground);
+        var weekly = card.GetVisualDescendants().OfType<Meter>().Where(bar => bar.IsEffectivelyVisible).Last();
+        Assert.Equal(1, weekly.Value, 6);
+        Assert.Same(success, weekly.Fill);
+
+        // The pill stays with the session.
+        Assert.Same(accent, pill.Foreground);
+        Headless.Picture(window, "usage-week-reset");
+
+        // Below 40 % of the session left it turns orange, while the week is fine.
+        _store.SaveUsage(new PlanUsage(new UsageWindow(0.7, session), null, now.AddMinutes(-1)));
+        await Headless.Until(() => pill.Texts().Contains("30%"), "the session at 30 %");
+        Assert.True(pill.TryFindResource("Overlay.Warning", pill.ActualThemeVariant, out var warning));
+        Assert.True(pill.TryFindResource("Overlay.WarningSurface", pill.ActualThemeVariant, out var warningSurface));
+        Assert.Equal(UsageLevel.Fine, page.Usage.Week.Level);
+        Assert.Same(warning, pill.Foreground);
+        Assert.Same(warning, pill.BorderBrush);
+        Assert.Same(warningSurface, pill.Background);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_started_here_keeps_what_Claude_Code_reports_of_the_plan_and_the_pill_shows_it() => Headless.Run(async () =>
+    {
+        // Claude Code, played at claude_path: with a step of the analyst it reports the limits of the plan, works on until
+        // the test lets it take the next step, reports them again with that, and ends.
+        var resets = DateTimeOffset.Now.AddMinutes(42).ToUnixTimeSeconds();
+        var next = Path.Combine(_root, "next-step");
+        var claude = PlayedClaude(
+            Path.Combine(_root, "claude"),
+            Report(0.82),
+            next,
+            Report(0.9),
+            """{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0}""");
+        Directory.CreateDirectory(_store.Home);
+        File.WriteAllText(_store.ConfigPath, $$"""{ "claude_path": {{System.Text.Json.JsonSerializer.Serialize(claude)}} }""");
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+
+        // The agents are those the widget makes itself, and not played ones.
+        var widget = Widget(claudeCode: true);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        var pill = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "UsageButton");
+        Assert.False(pill.IsEffectivelyVisible);
+
+        try
+        {
+            // The pill comes with the first step of the agent, while the run works.
+            await page.StartAsync(_repo, "Add a greeting");
+            await Headless.Until(() => pill.IsEffectivelyVisible, "the pill", () => File.Exists(_store.UsagePath) ? File.ReadAllText(_store.UsagePath) : "No usage.json.");
+            Assert.Contains("18%", pill.Texts());
+            Assert.Contains("42m", pill.Texts());
+            Assert.Equal(18, _store.LoadUsage()!.Session!.Left);
+            Assert.True(page.Runs.Single().IsActive);
+
+            // Under the pointer it dims a little and keeps its color; its tip says what it is.
+            Assert.True(pill.TryFindResource("Overlay.Danger", pill.ActualThemeVariant, out var danger));
+            Assert.Equal("Usage of your Claude plan", ToolTip.GetTip(pill));
+            window.MouseMove(pill.TranslatePoint(new Point(pill.Bounds.Width / 2, pill.Bounds.Height / 2), window)!.Value);
+            Headless.Settle();
+            Assert.True(pill.IsPointerOver);
+            Assert.Equal(0.85, pill.Opacity, 6);
+            Assert.Same(danger, pill.Foreground);
+            window.MouseMove(new Point(20, 600));
+            Headless.Settle();
+            Assert.Equal(1, pill.Opacity, 6);
+
+            // The next step of the agent reports again, and the pill follows by itself while the run works on.
+            File.WriteAllText(next, "");
+            await Headless.Until(() => pill.Texts().Contains("10%"), "the report of the next step");
+        }
+        finally
+        {
+            File.WriteAllText(next, "");
+        }
+
+        // The played analyst returns nothing to go on with; the run ends there, and its last report stands.
+        await Headless.Until(() => page.Runs.All(run => !run.IsActive), "the end of the run");
+        Headless.Settle();
+        Assert.Equal(10, _store.LoadUsage()!.Session!.Left);
+        Assert.Contains("10%", pill.Texts());
+        window.Close();
+        await widget.StopAsync(default);
+
+        string Report(double used) =>
+            """{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":RESETS,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":USED,"resetsAt":RESETS,"status":"allowed"}}}}"""
+                .Replace("RESETS", resets.ToString(CultureInfo.InvariantCulture))
+                .Replace("USED", used.ToString(CultureInfo.InvariantCulture));
+    });
+
+    /// <summary>
+    /// Claude Code, played by a script at <c>claude_path</c>: it writes the lines given as its stream,
+    /// whatever it is asked. Like Claude Code it reads its stdin all along, in the background, so
+    /// that the prompt goes in whole while it works; that ends once stdin is closed after the result.
+    /// A line that is not JSON names a file: there the agent works until the file is there, as
+    /// between two of its steps.
+    /// </summary>
+    private static string PlayedClaude(string folder, params string[] lines)
+    {
+        Directory.CreateDirectory(folder);
+        if (OperatingSystem.IsWindows())
+        {
+            var batch = Path.Combine(folder, "claude.cmd");
+            File.WriteAllLines(batch, ["@echo off", "start \"\" /b more >nul", .. lines.SelectMany((line, i) => line.StartsWith('{') ? ["echo " + line] : Wait(line, i))]);
+            return batch;
+
+            static string[] Wait(string file, int i) => [$":wait{i}", $"if exist \"{file}\" goto step{i}", "ping -n 2 127.0.0.1 >nul", $"goto wait{i}", $":step{i}"];
+        }
+
+        // Without job control a command in the background reads /dev/null, unless it is told to read stdin.
+        var script = Path.Combine(folder, "claude");
+        File.WriteAllLines(script, ["#!/bin/sh", "exec 3<&0", "cat <&3 >/dev/null &", .. lines.Select(line => line.StartsWith('{') ? $"printf '%s\\n' '{line}'" : $"while [ ! -e '{line}' ]; do sleep 0.2; done")]);
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return script;
+    }
+
+    [Theory]
+    [InlineData("Dark")]
+    [InlineData("Light")]
+    public Task The_pill_and_its_menu_take_the_color_of_what_is_left_in_the_dark_and_the_light_look(string look) => Headless.Run(async () =>
+    {
+        var variant = look == "Light" ? ThemeVariant.Light : ThemeVariant.Dark;
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        window.RequestedThemeVariant = variant;
+        Headless.Settle();
+        var page = widget.Page;
+        var pill = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "UsageButton");
+        var menu = window.GetVisualDescendants().OfType<Popup>().Single(popup => popup.Name == "UsageMenu");
+        Assert.Equal(variant, pill.ActualThemeVariant);
+
+        // Each level of the session, with the week a level apart, as one sets them by hand in usage.json.
+        (double Used, string Left, string Color, string Surface, string Name)[] levels =
+        [
+            (0.85, "15", "Overlay.Danger", "Overlay.DangerSurface", "danger"),
+            (0.65, "35", "Overlay.Warning", "Overlay.WarningSurface", "warning"),
+            (0.45, "55", "Overlay.Accent", "Overlay.Hover", "neutral"),
+            (0.1, "90", "Overlay.Success", "Overlay.SuccessSurface", "fine"),
+        ];
+        for (var i = 0; i < levels.Length; i++)
+        {
+            var (used, left, color, surface, name) = levels[i];
+            var week = levels[(i + 2) % levels.Length];
+            var now = DateTimeOffset.Now;
+            WriteUsage($$"""
+                {
+                  "session": { "used": {{used}}, "resets_at": "{{now.AddMinutes(42):O}}" },
+                  "week": { "used": {{week.Used}}, "resets_at": "{{now.AddDays(3):O}}" },
+                  "reported_at": "{{now:O}}"
+                }
+                """);
+            await Headless.Until(() => pill.Texts().Contains($"{left}%"), $"the session at {left} %");
+
+            Assert.True(pill.TryFindResource(color, variant, out var brush));
+            Assert.True(pill.TryFindResource(surface, variant, out var tint));
+            Assert.True(pill.TryFindResource(week.Color, variant, out var weekBrush));
+            Assert.Same(brush, pill.Foreground);
+            Assert.Same(brush, pill.BorderBrush);
+            Assert.Same(tint, pill.Background);
+            Assert.Same(brush, pill.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == $"{left}%").Foreground);
+            Assert.Same(brush, pill.GetVisualDescendants().OfType<Meter>().Single().Fill);
+
+            pill.IsChecked = true;
+            Headless.Settle();
+            var card = menu.Child!;
+            Assert.Equal(variant, card.ActualThemeVariant);
+            Assert.Same(brush, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == $"{left}% left").Foreground);
+            Assert.Same(weekBrush, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == $"{week.Left}% left").Foreground);
+            Assert.Equal(new[] { brush, weekBrush }, card.GetVisualDescendants().OfType<Meter>().Select(bar => (object?)bar.Fill));
+            Headless.Picture(window, $"usage-{name}-{look.ToLowerInvariant()}");
+            pill.IsChecked = false;
+            Headless.Settle();
+        }
+
+        // The session's time is up, and no week was reported: all of it is left, in green, with no time on the pill and no week in the menu.
+        var then = DateTimeOffset.Now.AddMinutes(-3);
+        WriteUsage($$"""{ "session": { "used": 0.85, "resets_at": "{{then:O}}" }, "reported_at": "{{then.AddMinutes(-30):O}}" }""");
+        await Headless.Until(() => !page.Usage.HasWeek, "the report without a week");
+        Assert.True(pill.TryFindResource("Overlay.Success", variant, out var success));
+        Assert.Contains("100%", pill.Texts());
+        Assert.DoesNotContain("·", pill.Texts());
+        Assert.Same(success, pill.Foreground);
+        pill.IsChecked = true;
+        Headless.Settle();
+        Assert.Contains($"Reset at {then.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}", menu.Child!.Texts());
+        Assert.Contains("100% left", menu.Child!.Texts());
+        Assert.DoesNotContain("Weekly", menu.Child!.Texts());
+        Headless.Picture(window, $"usage-reset-{look.ToLowerInvariant()}");
+
+        window.Close();
+        await widget.StopAsync(default);
+
+        void WriteUsage(FormattableString json)
+        {
+            Directory.CreateDirectory(_store.Home);
+            File.WriteAllText(_store.UsagePath, json.ToString(CultureInfo.InvariantCulture));
+        }
+    });
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-0.2, 0)]
+    [InlineData(double.NaN, 0)]
+    // 1 % of the bar on the pill is less than half a pixel: it shows as a dot as wide as the bar is high.
+    [InlineData(0.01, 6)]
+    [InlineData(0.1, 6)]
+    [InlineData(0.5, 22)]
+    [InlineData(1, 44)]
+    [InlineData(1.5, 44)]
+    public void A_bar_is_filled_as_far_as_is_left_and_anything_left_shows_at_least_as_a_dot(double value, double filled) =>
+        Assert.Equal(filled, Meter.Filled(value, 44, 6), 6);
 
     [Fact]
     public Task Runs_at_work_are_grouped_by_their_repository_and_what_needs_you_names_its_own() => Headless.Run(async () =>
@@ -2325,9 +2772,10 @@ public sealed class WidgetTests : IDisposable
     });
 
     /// <param name="queue">The queue of the team it speaks to, where the test has one.</param>
-    private CidWidget Widget(FakeQueue? queue = null)
+    /// <param name="claudeCode">Whether the agents are those the widget makes itself, Claude Code at <c>claude_path</c>, and not the played one.</param>
+    private CidWidget Widget(FakeQueue? queue = null, bool claudeCode = false)
     {
-        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, claudeCode ? null : _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
 
         // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
         widget.Page.PastedDir = Path.Combine(_root, "pasted");

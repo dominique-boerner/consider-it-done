@@ -61,7 +61,11 @@ public interface IAgentRunner
 }
 
 /// <summary>Runs an agent as a headless Claude Code process (<c>claude -p</c>) and reads its event stream.</summary>
-public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
+/// <param name="usage">
+/// Called with what Claude Code reports of the limits of the user's plan, as the agent works; such
+/// as <see cref="RunStore.SaveUsage"/>, which keeps it for Meerkat to show.
+/// </param>
+public sealed class ClaudeCodeRunner(CidConfig config, Action<PlanUsage>? usage = null) : IAgentRunner
 {
     private readonly SessionCosts _costs = new();
 
@@ -247,6 +251,11 @@ public sealed class ClaudeCodeRunner(CidConfig config) : IAgentRunner
                             stdin.Release();
                         }
 
+                        break;
+
+                    // How much of the limits of the plan is used, with the steps of the agent.
+                    case "rate_limit_event":
+                        PlanUsage.Report(root, usage, DateTimeOffset.Now);
                         break;
 
                     case "result":

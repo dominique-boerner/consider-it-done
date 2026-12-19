@@ -175,9 +175,10 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
   addresses it is called at, but a proxy in front of it does unless told otherwise: there a token
   in the address ends up in its access log. Caddy writes no access log unless told to, and the
   `Caddyfile` of the repository replaces such a token in what it does log.
-- `CID_QUEUE_DATA` is the folder the tasks are kept in, one JSON file each. Without it they are in
-  `cid-queue` in the local application data of the user it runs as (`~/.local/share/cid-queue` on
-  Linux). In the image it is `/data`, a volume.
+- `CID_QUEUE_DATA` is the folder of the one file the queue keeps everything in: `cid-queue.db`, a
+  SQLite database with the tasks, and with whatever else the queue keeps later. Without it the
+  folder is `cid-queue` in the local application data of the user it runs as
+  (`~/.local/share/cid-queue` on Linux). In the image it is `/data`, a volume.
 - `--urls` or `ASPNETCORE_URLS` say where it listens; the image listens on 8080. It speaks plain
   HTTP: put a reverse proxy with HTTPS in front of it, as the token goes along with every request.
   It trusts the `X-Forwarded-For` and `X-Forwarded-Proto` of that proxy, so that it knows it is
@@ -192,6 +193,25 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
+
+### Backing it up
+
+`cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies
+the file whole and, told so with `.timeout`, waits up to ten seconds for a change being written:
+
+```
+sqlite3 -cmd ".timeout 10000" <folder>/cid-queue.db ".backup '<backup>/cid-queue.db'"
+```
+
+Otherwise stop the queue and copy the file. Never copy it as a file while the queue runs: a change
+written at that moment leaves a copy that is neither the one before nor the one after. To restore
+it, stop the queue, put the file back, delete a `cid-queue.db-journal` beside it should one be
+left from a change that was cut off, and start the queue again.
+
+A folder of an earlier queue, which kept one JSON file per task, is taken over at the first start:
+the tasks go into the file with their status, who took them and their pull requests, and their
+JSON files are moved to `json-imported` in the folder. That folder can go once the tasks are seen in
+`GET /tasks`. A JSON file that is no task stays where it is, and the log says so at every start.
 
 ### Putting a task there
 
@@ -308,6 +328,7 @@ Nothing is written into your repository except the branch.
 ```
 ~/.consider-it-done/
   config.json                 settings for all repositories
+  usage.json                  what Claude Code last reported of the limits of your plan
   prompts/                    your own versions of the agents' instructions
   worktrees/<run>/            where the implementer works
   runs/<run>/
@@ -554,6 +575,15 @@ release is the same for every system and is started with `dotnet`.
   or to what is left open. The last card says how the run ended, with the way to the pull request
   and what is left open, each point with the way to it: a round of its own for a run that is done,
   a new run for one that is not. Other runs that wait for an answer are named above the one in view.
+- **The usage** of your Claude plan is a pill left of the clock: a small bar, how much of the
+  current session is left, and when it starts anew ("18% · 42m"). The session is the five hours
+  that `/usage` in Claude Code calls "Current session". A click opens the session and the week, each
+  with what is left as a bar and when it resets, and when the numbers came in. Each bar takes its
+  color from what is left: green above 80 %, blue from 40 % to 80 %, orange below 40 %, red below
+  20 %. Claude Code reports the numbers, as percentages and not as tokens, with the steps of the
+  agents of any run, at a terminal or in Meerkat, and the page follows within seconds. Between runs
+  the last report stands; a window whose time is up counts as started anew. Before the first report,
+  or where Claude Code is signed in by API key and the plan has no limits, there is no pill.
 - **The repository** chosen in the field stays chosen when Meerkat starts again.
 - **The settings** name the repositories runs may work in. "Edit" opens what holds for the runs
   in one: the language, and mutation testing with the commands for it. "Save" writes it to the
@@ -583,10 +613,10 @@ it up again where it stopped.
   `IRunInteraction` to answer the points where a run needs its user.
 - `src/ConsiderItDone.Cli`: the terminal surface.
 - `src/ConsiderItDone.Meerkat`: the surface in Meerkat.
-- `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core. It is
-  deployed apart, and is not part of the cid a developer installs. Its `Dockerfile` builds the
-  image, with the root of the repository as context; `docker-compose.yml` and `Caddyfile` at the
-  root start that image with Caddy in front of it.
+- `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core that
+  keeps its tasks in one SQLite file. It is deployed apart, and is not part of the cid a developer
+  installs. Its `Dockerfile` builds the image, with the root of the repository as context;
+  `docker-compose.yml` and `Caddyfile` at the root start that image with Caddy in front of it.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
