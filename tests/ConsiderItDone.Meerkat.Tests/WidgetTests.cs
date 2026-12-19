@@ -1051,7 +1051,8 @@ public sealed class WidgetTests : IDisposable
         ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
         await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
         ((PlanPrompt)run.Prompt!).Approve.Execute(null);
-        await Headless.Until(() => run.WaitsForLimit, "the run to wait for the usage limit", () => $"{run.State.Status}: {run.State.Error}");
+        // The page shows it once it has read the state again: what it shows is waited for, not the state behind it.
+        await Headless.Until(() => run.StatusLabel == "Waiting for the usage limit", "the run to wait for the usage limit", () => $"{run.State.Status}: {run.State.Error}");
 
         // It waits, and goes on by itself: it is at work, and does not call for the user.
         var goesOn = Texts.At(until.AddMinutes(1), DateTimeOffset.Now);
