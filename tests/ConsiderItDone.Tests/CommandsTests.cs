@@ -168,6 +168,34 @@ public sealed class CommandsTests : IDisposable
             lines);
     }
 
+    [Fact]
+    public void The_plan_at_the_terminal_names_the_patterns_it_follows_and_the_code_that_has_outgrown_its_place()
+    {
+        var said = new StringWriter();
+        var console = new Answering(said, "");
+        console.Write(Views.Plan(new AnalysisResult
+        {
+            Understanding = "A greeting file.",
+            Plan = ["Write greeting.txt"],
+            Patterns = ["One file per greeting"],
+            Structure = ["README.md lists every file"],
+            Overlaps = ["Say farewell"],
+        }));
+        var plan = said.ToString();
+
+        // Each under its header, after the steps and before the other runs at work.
+        string[] inOrder = ["Write greeting.txt", "Patterns it follows", "One file per greeting", "Code that has outgrown its place", "README.md lists every file", "Meets other runs at work"];
+        var at = inOrder.Select(text => plan.IndexOf(text, StringComparison.Ordinal)).ToList();
+        Assert.All(at, index => Assert.True(index >= 0, plan));
+        Assert.Equal(at.Order(), at);
+
+        // Where the analyst names none, there is no header for them.
+        said.GetStringBuilder().Clear();
+        console.Write(Views.Plan(new AnalysisResult { Understanding = "A greeting file.", Plan = ["Write greeting.txt"] }));
+        Assert.DoesNotContain("Patterns it follows", said.ToString());
+        Assert.DoesNotContain("Code that has outgrown its place", said.ToString());
+    }
+
     /// <summary>A command of cid in the repository, with someone at the console who answers what it asks; what it said.</summary>
     private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer)
     {

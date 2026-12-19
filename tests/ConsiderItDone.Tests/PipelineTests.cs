@@ -645,35 +645,55 @@ public sealed class PipelineTests : IDisposable
         var t0 = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
         // Before the window: what the window starts from.
+        string[] locks = ["yarn.lock", "package-lock.json", "packages.lock.json", "pnpm-lock.yaml"];
         WriteLines("old.cs", 10);
         WriteLines("shrinks.cs", 20);
         WriteLines("gone.cs", 5);
+        WriteLines("a-once.cs", 10);
+        WriteLines("z-often.cs", 10);
         File.WriteAllBytes(Path.Combine(_repo, "picture.png"), [0, 1, 2, 0]);
         CommitAt(t0.AddDays(1), "Before the window");
 
-        // Within it: one file grows, one is added and grows, one shrinks, one goes, a binary and a lock file change.
+        // Within it: one file grows, one is added and grows, one shrinks, one goes, two grow alike in one
+        // commit and in two, one is added, deleted and added again, and a binary and lock files change.
         WriteLines("old.cs", 25);
         WriteLines("new.cs", 5);
         WriteLines("shrinks.cs", 12);
+        WriteLines("a-once.cs", 30);
+        WriteLines("z-often.cs", 20);
+        WriteLines("back.cs", 5);
+        foreach (var name in locks) WriteLines(name, 10);
         File.WriteAllBytes(Path.Combine(_repo, "picture.png"), [0, 1, 2, 3, 4, 0]);
         CommitAt(t0.AddDays(35), "Add new.cs");
         WriteLines("old.cs", 40);
         WriteLines("new.cs", 30);
-        WriteLines("yarn.lock", 100);
+        WriteLines("z-often.cs", 30);
+        foreach (var name in locks) WriteLines(name, 100);
         File.Delete(Path.Combine(_repo, "gone.cs"));
+        File.Delete(Path.Combine(_repo, "back.cs"));
         CommitAt(t0.AddDays(40), "Grow both");
         WriteLines("new.cs", 50);
+        WriteLines("back.cs", 20);
         CommitAt(t0.AddDays(45), "Grow new.cs");
 
         var git = new Git(_repo);
         var head = await git.LineAsync(_ct, "rev-parse", "HEAD");
         var most = await Growth.MostAsync(git, head, 10, _ct);
 
-        // Most growth first, and only what grew: neither the binary file, the lock file, what shrank, nor what is gone.
+        // Most growth first, and of two that grew alike the one with more commits. Only what grew: neither the
+        // binary file, the lock files, what shrank, nor what is gone. A file added again counts from its first addition.
         Assert.Equal(
-            [new FileGrowth("new.cs", 50, 5, t0.AddDays(35), 3), new FileGrowth("old.cs", 40, 10, null, 2)],
+            [
+                new FileGrowth("new.cs", 50, 5, t0.AddDays(35), 3),
+                new FileGrowth("old.cs", 40, 10, null, 2),
+                new FileGrowth("z-often.cs", 30, 10, null, 2),
+                new FileGrowth("a-once.cs", 30, 10, null, 1),
+                new FileGrowth("back.cs", 20, 5, t0.AddDays(35), 3),
+            ],
             most);
         Assert.Equal(["new.cs"], (await Growth.MostAsync(git, head, 1, _ct)).Select(file => file.Path));
+        Assert.All(locks, name => Assert.True(Growth.IsLock("web/" + name), name));
+        Assert.False(Growth.IsLock("src/Locks.cs"));
 
         // Given files keep their order; one not there or binary is left out, and one the window did not touch has no commits in it.
         Assert.Equal(
@@ -691,10 +711,13 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal("", Texts.Grown([]));
         Assert.Equal("", Texts.Grown([], new Dictionary<string, int>()));
 
-        // In a shallow clone nobody can tell what came within the window, and nothing is said.
+        // In a shallow clone nobody can tell what came within the window, or what was there before a change:
+        // nothing is said, rather than every file of a change being called new.
         var shallow = Path.Combine(_root, "shallow");
         await git.RunAsync(_ct, "clone", "-q", "--depth", "1", new Uri(_repo).AbsoluteUri, shallow);
         Assert.Empty(await Growth.MostAsync(new Git(shallow), "HEAD", 10, _ct));
+        Assert.Null(await Growth.OfAsync(new Git(shallow), "HEAD", ["new.cs", "old.cs"], _ct));
+        Assert.Equal("", Texts.Grown(null, new Dictionary<string, int> { ["new.cs"] = 51, ["old.cs"] = 40 }));
     }
 
     private void WriteLines(string name, int count) =>
@@ -724,10 +747,15 @@ public sealed class PipelineTests : IDisposable
     [Fact]
     public async Task The_analyst_and_the_reviewer_see_how_the_files_grew_and_the_plan_says_which_patterns_it_follows()
     {
-        // The README grew after it was added, and a file is there for the change to delete.
+        // The README grew after it was added, as did ten files more, each by less; and a file is there for the change to delete.
+        var git = new Git(_repo);
+        var grew = Enumerable.Range(1, 10).Select(i => Path.Combine(_repo, $"grew-{i:00}.txt")).ToList();
         File.WriteAllText(Path.Combine(_repo, "README.md"), "# Test\n\nGreetings go into greeting.txt.\n");
         File.WriteAllText(Path.Combine(_repo, "old.txt"), "old\n");
-        await new Git(_repo).CommitAllAsync("Say where greetings go", _ct);
+        grew.ForEach(file => File.WriteAllText(file, "one\n"));
+        await git.CommitAllAsync("Say where greetings go", _ct);
+        grew.ForEach(file => File.AppendAllText(file, "two\n"));
+        await git.CommitAllAsync("Grow them", _ct);
 
         var agent = new FakeAgent
         {
@@ -749,8 +777,12 @@ public sealed class PipelineTests : IDisposable
         var analyses = agent.Calls.Where(c => c.Name == "analysis").ToList();
         Assert.Contains("## The files that grew most in the last 30 days", analyses[0].Prompt);
         Assert.Matches(@"\n- README\.md: 3 lines; 1 line when it was added on \d{4}-\d{2}-\d{2}; 2 commits since\n", analyses[0].Prompt);
+        Assert.Matches(@"\n- grew-09\.txt: 2 lines; 1 line when it was added on \d{4}-\d{2}-\d{2}; 2 commits since\n", analyses[0].Prompt);
         Assert.DoesNotContain("old.txt", analyses[0].Prompt);
-        Assert.All(analyses.Skip(1), call => Assert.DoesNotContain("grew most", call.Prompt));
+
+        // Ten of them: the eleventh file that grew is left out.
+        Assert.DoesNotContain("grew-10.txt", analyses[0].Prompt);
+        Assert.All(analyses.Skip(1), call => Assert.DoesNotContain("## The files that grew most", call.Prompt));
 
         // The reviewer sees every file of the diff: one that grew before and with the change, one it adds, one it deletes.
         var review = agent.Calls.First(c => c.Name == "review").Prompt;
@@ -774,6 +806,33 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(
             "A file.\n\n1. Read\n\nFollows these patterns:\n- P\n\nCode that has outgrown its place:\n- S\n\nMeets other runs at work:\n- O",
             Texts.Plan(new AnalysisResult { Understanding = "A file.", Plan = ["Read"], Patterns = ["P"], Structure = ["S"], Overlaps = ["O"] }));
+    }
+
+    [Fact]
+    public async Task In_a_shallow_clone_the_reviewer_is_told_nothing_of_how_the_files_grew_rather_than_that_they_are_new()
+    {
+        // A clone with one commit, whose README grew before: nobody can tell from it what was there before.
+        File.WriteAllText(Path.Combine(_repo, "README.md"), "# Test\n\nGreetings go into greeting.txt.\n");
+        await new Git(_repo).CommitAllAsync("Say where greetings go", _ct);
+        var shallow = Path.Combine(_root, "shallow");
+        await new Git(_root).RunAsync(_ct, "clone", "-q", "--depth", "1", new Uri(_repo).AbsoluteUri, shallow);
+        var clone = new Git(shallow);
+        await clone.RunAsync(_ct, "remote", "remove", "origin");
+        await clone.RunAsync(_ct, "config", "user.name", "Test");
+        await clone.RunAsync(_ct, "config", "user.email", "test@example.invalid");
+        await clone.RunAsync(_ct, "config", "commit.gpgsign", "false");
+
+        var agent = new FakeAgent { AlsoChanges = worktree => File.AppendAllText(Path.Combine(worktree, "README.md"), "Farewells too.\n") };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), shallow, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // The run goes on; neither the analyst nor the reviewer gets numbers, and no file the change only changed is called new.
+        Assert.Null(state.Error);
+        Assert.DoesNotContain("## The files that grew most", agent.Calls.First(c => c.Name == "analysis").Prompt);
+        var review = agent.Calls.First(c => c.Name == "review").Prompt;
+        Assert.DoesNotContain("## How the files of the change grew", review);
+        Assert.DoesNotContain("new in this change", review);
     }
 
     [Fact]

@@ -183,6 +183,12 @@ internal sealed class FakeAgent : IAgentRunner
     /// <summary>Whether the implementer meets something the settings of Claude Code leave to the user.</summary>
     public bool Asks { get; set; }
 
+    /// <summary>The patterns the analyst says its plan follows.</summary>
+    public List<string> Patterns { get; set; } = ["One file per greeting, as README.md has it: it still fits."];
+
+    /// <summary>Where the analyst says the plan extends code that has outgrown its place.</summary>
+    public List<string> Structure { get; set; } = ["README.md lists every file: a task of its own afterwards."];
+
     public async Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
     {
         // Where it has someone to ask, the implementer asks before it writes and before it runs the tests.
@@ -216,8 +222,8 @@ internal sealed class FakeAgent : IAgentRunner
                     Understanding = "A file greeting.txt that says hello.",
                     Plan = ["Write greeting.txt with the word hello"],
                     Assumptions = ["Lower case"],
-                    Patterns = ["One file per greeting, as README.md has it: it still fits."],
-                    Structure = ["README.md lists every file: a task of its own afterwards."],
+                    Patterns = Patterns,
+                    Structure = Structure,
                 };
                 break;
             case "implementation":

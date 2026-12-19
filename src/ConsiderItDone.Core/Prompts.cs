@@ -247,15 +247,16 @@ public static partial class Texts
     /// How files grew, as the analyst or the reviewer reads it, under a heading of its own. Empty where
     /// there is nothing to show.
     /// </summary>
-    /// <param name="files">Counted up to the commit the run starts from.</param>
+    /// <param name="files">Counted up to the commit the run starts from. Null where git could not say how they grew: then there is nothing to show.</param>
     /// <param name="withChange">
     /// For the reviewer: the lines of each file of the change with the change, by path. A file here that
     /// <paramref name="files"/> lacks is new in the change; one in <paramref name="files"/> that is not here
     /// is deleted by it. Without it, the files are the ones that grew most.
     /// </param>
-    public static string Grown(IReadOnlyList<FileGrowth> files, IReadOnlyDictionary<string, int>? withChange = null)
+    public static string Grown(IReadOnlyList<FileGrowth>? files, IReadOnlyDictionary<string, int>? withChange = null)
     {
         var text = new StringBuilder();
+        if (files is null) return "";
         if (withChange is null)
         {
             if (files.Count == 0) return "";

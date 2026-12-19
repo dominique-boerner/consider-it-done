@@ -40,10 +40,15 @@ public static class Growth
         return await history.OfAsync(git, commit, most, ct);
     }
 
-    /// <summary>How the given files grew in the window before <paramref name="commit"/>, in their order. Files that are not there at it, or binary, are left out.</summary>
-    public static async Task<IReadOnlyList<FileGrowth>> OfAsync(Git git, string commit, IReadOnlyCollection<string> paths, CancellationToken ct)
+    /// <summary>
+    /// How the given files grew in the window before <paramref name="commit"/>, in their order. Files that
+    /// are not there at it, or binary, are left out. Null where git cannot say, as in a shallow clone: then
+    /// a file missing here may as well have been there.
+    /// </summary>
+    public static async Task<IReadOnlyList<FileGrowth>?> OfAsync(Git git, string commit, IReadOnlyCollection<string> paths, CancellationToken ct)
     {
-        if (paths.Count == 0 || await HistoryAsync(git, commit, ct) is not { } history) return [];
+        if (paths.Count == 0) return [];
+        if (await HistoryAsync(git, commit, ct) is not { } history) return null;
         return await history.OfAsync(git, commit, paths.Distinct().ToList(), ct);
     }
 

@@ -2074,6 +2074,8 @@ public sealed class WidgetTests : IDisposable
     {
         // Nothing is set for this: the agent meets what the settings of Claude Code leave to the user.
         _agent.Asks = true;
+        _agent.Patterns = [];
+        _agent.Structure = [];
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
         var widget = Widget();
         await widget.StartAsync(default);
@@ -2085,6 +2087,11 @@ public sealed class WidgetTests : IDisposable
         await Open(page, run => run.Prompt is QuestionsPrompt, "the question of the analyst");
         ((QuestionsPrompt)page.Selected!.Prompt!).Submit.Execute(null);
         await Headless.Until(() => page.Selected?.Prompt is PlanPrompt, "the plan");
+
+        // An analyst that names no pattern and no code that has outgrown its place gets no header for them on the card.
+        Assert.Contains("Write greeting.txt with the word hello", window.Texts());
+        Assert.DoesNotContain("PATTERNS IT FOLLOWS", window.Texts());
+        Assert.DoesNotContain("CODE THAT HAS OUTGROWN ITS PLACE", window.Texts());
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
 
         // The implementer wants to write a file. The run waits, and says for what.
