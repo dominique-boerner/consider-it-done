@@ -1,5 +1,6 @@
-# Caddy in front of the queue, as docker-compose.yml starts it. It gets the certificate for the
-# domain in CID_QUEUE_DOMAIN by itself and renews it; for localhost it makes one of its own.
+# Caddy in front of the CID server and its Keycloak, as docker-compose.yml starts them. It gets the
+# certificate for the domain in CID_QUEUE_DOMAIN by itself and renews it; for localhost it makes one
+# of its own. Keycloak is served under /auth of the same domain, so that one certificate does.
 {
 	# It writes no access log unless told to. A request it cannot forward, as while the queue starts
 	# again, goes to its log with its address, though, and a token in the address (?token=) with it:
@@ -14,5 +15,6 @@
 }
 
 {$CID_QUEUE_DOMAIN} {
+	reverse_proxy /auth/* keycloak:8080
 	reverse_proxy cid:8080
 }

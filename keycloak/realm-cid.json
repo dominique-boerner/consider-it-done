@@ -1,0 +1,49 @@
+{
+  "realm": "cid",
+  "displayName": "consider it done",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "bruteForceProtected": true,
+  "roles": {
+    "realm": [
+      { "name": "cid-admin", "description": "An admin of the CID server." }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "cid-web",
+      "name": "The CID server",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${CID_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "rootUrl": "https://${CID_QUEUE_DOMAIN}",
+      "baseUrl": "/",
+      "redirectUris": ["https://${CID_QUEUE_DOMAIN}/signin-oidc"],
+      "webOrigins": ["https://${CID_QUEUE_DOMAIN}"],
+      "attributes": {
+        "post.logout.redirect.uris": "https://${CID_QUEUE_DOMAIN}/signout-callback-oidc"
+      },
+      "protocolMappers": [
+        {
+          "name": "roles of the realm",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}
