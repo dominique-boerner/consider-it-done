@@ -31,6 +31,13 @@ public sealed class AnalysisResult
     /// <summary>What changes for the user or the system, a sentence a step; the detail is in <see cref="Notes"/>.</summary>
     public List<string> Plan { get; set; } = [];
 
+    /// <summary>
+    /// The requirements as criteria that can be checked from outside, "When …, then …": A1, A2 and so
+    /// on, in this order. Each is to be proven by a test through the outermost layer the tests reach.
+    /// Empty in the analysis of an older run, and where the task asks for an answer.
+    /// </summary>
+    public List<string> Acceptance { get; set; } = [];
+
     /// <summary>What the analyst takes for granted that changes what the user gets; the others are in <see cref="Notes"/>.</summary>
     public List<string> Assumptions { get; set; } = [];
     public List<string> OutOfScope { get; set; } = [];
@@ -73,6 +80,19 @@ public sealed class AnalysisResult
     public string Answer { get; set; } = "";
 }
 
+/// <summary>The test that proves an acceptance criterion, or why none can.</summary>
+public sealed class AcceptanceTest
+{
+    /// <summary>The criterion by its name in the requirements, such as A1.</summary>
+    public string Criterion { get; set; } = "";
+
+    /// <summary>The test: its file from the root of the repository and its name. Empty where there is none.</summary>
+    public string Test { get; set; } = "";
+
+    /// <summary>Why no test can prove it, such as that it needs a real Claude Code. Empty where there is a test.</summary>
+    public string Untested { get; set; } = "";
+}
+
 public sealed class ImplementationResult
 {
     public string Summary { get; set; } = "";
@@ -81,6 +101,9 @@ public sealed class ImplementationResult
     public List<string> Decisions { get; set; } = [];
     public List<string> Deviations { get; set; } = [];
     public string Verification { get; set; } = "";
+
+    /// <summary>For each acceptance criterion of the requirements, the test that proves it, or why none can.</summary>
+    public List<AcceptanceTest> AcceptanceTests { get; set; } = [];
 
     /// <summary>
     /// What the implementer tried itself in the worktree as a user of the change would, after building
@@ -152,6 +175,9 @@ public sealed class FixResult
     public List<FindingResponse> Responses { get; set; } = [];
     public List<string> Assumptions { get; set; } = [];
     public string Verification { get; set; } = "";
+
+    /// <summary>The tests of acceptance criteria that this round added or changed; only those.</summary>
+    public List<AcceptanceTest> AcceptanceTests { get; set; } = [];
 }
 
 public sealed class Finding
@@ -196,6 +222,12 @@ public static class Schemas
 {
     private const string Strings = """{"type":"array","items":{"type":"string"}}""";
 
+    private const string AcceptanceTests = """
+        {"type":"array","items":{"type":"object","properties":{
+          "criterion":{"type":"string"},"test":{"type":"string"},"untested":{"type":"string"}},
+          "required":["criterion"]}}
+        """;
+
     public const string Analysis = $$$"""
         {"type":"object","properties":{
           "understanding":{"type":"string"},
@@ -206,6 +238,7 @@ public static class Schemas
           "answer":{"type":"string"},
           "decisions":{{{Strings}}} ,
           "plan":{{{Strings}}} ,
+          "acceptance":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
           "notes":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
@@ -213,7 +246,7 @@ public static class Schemas
           "patterns":{{{Strings}}} ,
           "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
-         "required":["understanding","questions","decisions","plan","assumptions","notes"]}
+         "required":["understanding","questions","decisions","plan","acceptance","assumptions","notes"]}
         """;
 
     public const string Implementation = $$$"""
@@ -224,13 +257,14 @@ public static class Schemas
           "decisions":{{{Strings}}} ,
           "deviations":{{{Strings}}} ,
           "verification":{"type":"string"},
+          "acceptance_tests":{{{AcceptanceTests}}} ,
           "tried":{{{Strings}}} ,
           "how_to_test":{{{Strings}}} ,
           "open_issues":{{{Strings}}} ,
           "question":{"type":"object","properties":{
             "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
             "required":["question","why"]}},
-         "required":["summary","commit_message","assumptions","decisions","deviations","verification","tried","how_to_test"]}
+         "required":["summary","commit_message","assumptions","decisions","deviations","verification","acceptance_tests","tried","how_to_test"]}
         """;
 
     public const string Fix = $$$"""
@@ -244,7 +278,8 @@ public static class Schemas
             "lesson":{"type":"string"},"lesson_commit_message":{"type":"string"} },
             "required":["finding_id","action","note"]}},
           "assumptions":{{{Strings}}} ,
-          "verification":{"type":"string"}},
+          "verification":{"type":"string"},
+          "acceptance_tests":{{{AcceptanceTests}}} },
          "required":["commit_message","responses","verification"]}
         """;
 

@@ -137,6 +137,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("PATTERNS IT FOLLOWS\nOne file per greeting, as README.md has it: it still fits.", window.Texts());
         Assert.Contains("CODE THAT HAS OUTGROWN ITS PLACE\nREADME.md lists every file: a task of its own afterwards.", window.Texts());
         Assert.Contains("DECISIONS\nOne file for the greeting, not a line in README.md.", window.Texts());
+        Assert.Contains("ACCEPTANCE CRITERIA\nA1. When the run is done, then greeting.txt says hello.", window.Texts());
         Assert.DoesNotContain("implementation", _agent.Calls);
 
         // The notes for the implementer are folded away, and open on a click.
@@ -1050,7 +1051,8 @@ public sealed class WidgetTests : IDisposable
         ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
         await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
         ((PlanPrompt)run.Prompt!).Approve.Execute(null);
-        await Headless.Until(() => run.WaitsForLimit, "the run to wait for the usage limit", () => $"{run.State.Status}: {run.State.Error}");
+        // The page shows it once it has read the state again: what it shows is waited for, not the state behind it.
+        await Headless.Until(() => run.StatusLabel == "Waiting for the usage limit", "the run to wait for the usage limit", () => $"{run.State.Status}: {run.State.Error}");
 
         // It waits, and goes on by itself: it is at work, and does not call for the user.
         var goesOn = Texts.At(until.AddMinutes(1), DateTimeOffset.Now);
