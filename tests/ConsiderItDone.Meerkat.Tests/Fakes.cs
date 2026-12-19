@@ -147,12 +147,20 @@ internal sealed class FakeGh
     /// <summary>MERGEABLE, CONFLICTING or UNKNOWN.</summary>
     public string Mergeable { get; set; } = "MERGEABLE";
 
+    /// <summary>
+    /// Where set, what <see cref="Mergeable"/> becomes once the pull request is edited, which cid does
+    /// right after it pushed new commits to it: GitHub works out anew whether a pull request can be
+    /// merged once it has new commits, and does not go on saying what it said of the old ones.
+    /// </summary>
+    public string? MergeableOnceEdited { get; set; }
+
     /// <summary>The first two words of each call, such as "pr list".</summary>
     public List<string> Calls { get; } = [];
 
     public Task<ProcResult> RunAsync(IReadOnlyList<string> args, string directory, CancellationToken ct)
     {
         lock (Calls) Calls.Add(string.Join(' ', args.Take(2)));
+        if (args is ["pr", "edit", ..] && MergeableOnceEdited is { } computed) Mergeable = computed;
         var open = State == "OPEN";
         return Task.FromResult(args switch
         {

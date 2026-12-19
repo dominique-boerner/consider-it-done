@@ -1166,12 +1166,18 @@ public sealed class WidgetTests : IDisposable
 
         // Resolve conflicts brings it up to date here. What came in fits, so the merge goes to the pull
         // request as it is, without another review. A second click brings it up to date once.
+        _gh.MergeableOnceEdited = "MERGEABLE";
         run.CatchUp.Execute(null);
         run.CatchUp.Execute(null);
         await Headless.Until(
             () => _gh.Calls.Contains("pr edit") && run.Kind == RunKind.Done,
             "the pull request brought up to date",
             () => $"{run.State.Status}: {run.State.Error} {run.PublishError}");
+
+        // Asked right then, as the widget's own round once a minute may happen to be, GitHub tells of
+        // the pull request with the merge in it, and the conflicts stay away.
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
         Assert.Equal(["fix"], _agent.Calls);
         Assert.Single(_gh.Calls, call => call == "pr edit");
         Assert.Equal(0, (await remote.TryRunAsync(default, "merge-base", "--is-ancestor", tip, state.Branch)).Code);
@@ -1187,9 +1193,6 @@ public sealed class WidgetTests : IDisposable
             [run.State.RepoPath] = new Dictionary<string, Mergeable> { [FakeGh.Url] = Mergeable.Conflicting },
         };
         page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(-5));
-        Assert.False(run.ShowsConflicts);
-        _gh.Mergeable = "MERGEABLE";
-        await widget.CheckPullRequestsAsync();
         Assert.False(run.ShowsConflicts);
 
         // A pull request that was merged meanwhile is not brought up to date: the run says why and stays as it was.
