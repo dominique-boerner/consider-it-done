@@ -150,7 +150,7 @@ public static class Remotes
     }
 }
 
-/// <summary>Speaks with the queue: lists its tasks, takes one, gives it back, says it is done.</summary>
+/// <summary>Speaks with the queue: lists its tasks, takes one, gives it back, says it is done, takes one out.</summary>
 /// <param name="server">The address of the queue, such as <c>https://queue.example.com</c>.</param>
 public sealed class QueueClient(HttpClient http, string server, string token)
 {
@@ -172,7 +172,7 @@ public sealed class QueueClient(HttpClient http, string server, string token)
     {
         var path = status is { } only ? $"/tasks?status={only.ToString().ToLowerInvariant()}" : "/tasks";
         var (_, tasks) = await ExchangeAsync<List<QueueTask>>(HttpMethod.Get, path, null, ct, HttpStatusCode.OK);
-        return tasks;
+        return tasks!;
     }
 
     /// <summary>Takes a task for <paramref name="by"/>. Someone else has it already (HTTP 409): not accepted, and the task says who.</summary>
@@ -180,37 +180,55 @@ public sealed class QueueClient(HttpClient http, string server, string token)
     {
         var (status, task) = await ExchangeAsync<QueueTask>(
             HttpMethod.Post, $"/tasks/{Uri.EscapeDataString(id)}/take", new { By = by }, ct, HttpStatusCode.OK, HttpStatusCode.Conflict);
-        return new QueueAnswer(status == HttpStatusCode.OK, task);
+        return new QueueAnswer(status == HttpStatusCode.OK, task!);
     }
 
     /// <summary>
     /// Gives a task back to the queue, open for anyone. With <paramref name="by"/>, only while it
     /// is still theirs: a task that is done, or that was given back by hand and taken by someone
-    /// else since, stays as it is, and the answer is not accepted.
+    /// else since, stays as it is, and the answer is not accepted. Null for a task that is no longer
+    /// in the queue, as one removed meanwhile.
     /// </summary>
-    public async Task<QueueAnswer> ReleaseAsync(string id, string? by, CancellationToken ct)
+    public async Task<QueueAnswer?> ReleaseAsync(string id, string? by, CancellationToken ct)
     {
         var (status, task) = await ExchangeAsync<QueueTask>(
-            HttpMethod.Post, $"/tasks/{Uri.EscapeDataString(id)}/release", by is null ? null : new { By = by }, ct, HttpStatusCode.OK, HttpStatusCode.Conflict);
-        return new QueueAnswer(status == HttpStatusCode.OK, task);
+            HttpMethod.Post, $"/tasks/{Uri.EscapeDataString(id)}/release", by is null ? null : new { By = by }, ct,
+            HttpStatusCode.OK, HttpStatusCode.Conflict, HttpStatusCode.NotFound);
+        return task is null ? null : new QueueAnswer(status == HttpStatusCode.OK, task);
     }
 
     /// <summary>
     /// Says that the task is done, by which run, and with which pull request; null for none. With
     /// <paramref name="by"/>, only while it is theirs, taken or done by them: a task that was given
     /// back by hand meanwhile, and maybe taken by someone else, stays as it is, and the answer is
-    /// not accepted.
+    /// not accepted. Null for a task that is no longer in the queue, as one removed meanwhile.
     /// </summary>
-    public async Task<QueueAnswer> DoneAsync(string id, string? by, string runId, string? prUrl, CancellationToken ct)
+    public async Task<QueueAnswer?> DoneAsync(string id, string? by, string runId, string? prUrl, CancellationToken ct)
     {
         var (status, task) = await ExchangeAsync<QueueTask>(
             HttpMethod.Post, $"/tasks/{Uri.EscapeDataString(id)}/done", new { By = by, RunId = runId, PrUrl = prUrl }, ct,
-            HttpStatusCode.OK, HttpStatusCode.Conflict);
-        return new QueueAnswer(status == HttpStatusCode.OK, task);
+            HttpStatusCode.OK, HttpStatusCode.Conflict, HttpStatusCode.NotFound);
+        return task is null ? null : new QueueAnswer(status == HttpStatusCode.OK, task);
     }
 
-    /// <summary>One request and what came back, read as <typeparamref name="T"/>. Whatever goes wrong on the way is said in a sentence.</summary>
-    private async Task<(HttpStatusCode Status, T Body)> ExchangeAsync<T>(
+    /// <summary>
+    /// Takes a task out of the queue for good. One that someone has is taken out only with
+    /// <paramref name="force"/>; without it the answer is not accepted, and the task says who has
+    /// it. The answer holds the task as it was. Null for a task that is no longer in the queue.
+    /// </summary>
+    public async Task<QueueAnswer?> RemoveAsync(string id, bool force, CancellationToken ct)
+    {
+        var (status, task) = await ExchangeAsync<QueueTask>(
+            HttpMethod.Delete, $"/tasks/{Uri.EscapeDataString(id)}{(force ? "?force=true" : "")}", null, ct,
+            HttpStatusCode.OK, HttpStatusCode.Conflict, HttpStatusCode.NotFound);
+        return task is null ? null : new QueueAnswer(status == HttpStatusCode.OK, task);
+    }
+
+    /// <summary>
+    /// One request and what came back, read as <typeparamref name="T"/>. Whatever goes wrong on the
+    /// way is said in a sentence. A 404 that was expected has no body: there is nothing of that kind.
+    /// </summary>
+    private async Task<(HttpStatusCode Status, T? Body)> ExchangeAsync<T>(
         HttpMethod method, string path, object? body, CancellationToken ct, params HttpStatusCode[] expected) where T : class
     {
         if (!Uri.TryCreate(Server + path, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
@@ -232,6 +250,8 @@ public sealed class QueueClient(HttpClient http, string server, string token)
                     _ => $"The queue at {Server} answered {(int)response.StatusCode}: {ErrorOf(text, response)}",
                 });
             }
+
+            if (response.StatusCode == HttpStatusCode.NotFound) return (response.StatusCode, null);
 
             try
             {
@@ -282,9 +302,10 @@ public static class QueueReport
     /// A run that is done says so, with its pull request where it has one; one that was aborted
     /// gives its task back. One that failed or was interrupted says nothing: it can be taken up
     /// again, and its task stays taken meanwhile. A task that is no longer the run's, given back
-    /// by hand and maybe taken by someone else, stays as it is. What the queue answered goes into the
-    /// conversation; where the queue was left as it is, or could not be told, into the journal as
-    /// well. Nothing here changes how the run stands.
+    /// by hand and maybe taken by someone else, or removed from the queue, stays as it is, and the
+    /// run says which. What the queue answered goes into the conversation; where the queue was left
+    /// as it is, or could not be told, into the journal as well. Nothing here changes how the run
+    /// stands.
     /// </summary>
     /// <param name="queue">The queue to tell; the one the run came from, with the token of the configuration, where none is given.</param>
     /// <returns>What was written to the run, for the place it ended to show as well; null where nothing was.</returns>
@@ -302,20 +323,24 @@ public static class QueueReport
             if (state.Status == RunStatus.Done)
             {
                 var done = await queue.DoneAsync(link.TaskId, by, state.Id, state.PrUrl, patience.Token);
-                said = done.Accepted
-                    ? state.PrUrl is { } url
-                        ? $"Told the queue that {link.Name} is done, with {url}."
-                        : $"Told the queue that {link.Name} is done."
-                    : Noted(store, state, stage, Elsewhere(link, done.Task));
+                said = done is null
+                    ? Noted(store, state, stage, Removed(link))
+                    : done.Accepted
+                        ? state.PrUrl is { } url
+                            ? $"Told the queue that {link.Name} is done, with {url}."
+                            : $"Told the queue that {link.Name} is done."
+                        : Noted(store, state, stage, Elsewhere(link, done.Task));
             }
             else
             {
                 var answer = await queue.ReleaseAsync(link.TaskId, by, patience.Token);
-                said = answer.Accepted
-                    ? $"Gave {link.Name} back to the queue, for anyone to take."
-                    : Noted(store, state, stage, answer.Task.Status == QueueTaskStatus.Done
-                        ? $"{link.Name} stays done in the queue."
-                        : Elsewhere(link, answer.Task));
+                said = answer is null
+                    ? Noted(store, state, stage, Removed(link))
+                    : answer.Accepted
+                        ? $"Gave {link.Name} back to the queue, for anyone to take."
+                        : Noted(store, state, stage, answer.Task.Status == QueueTaskStatus.Done
+                            ? $"{link.Name} stays done in the queue."
+                            : Elsewhere(link, answer.Task));
             }
         }
         catch (Exception e) when (e is PipelineException or OperationCanceledException or HttpRequestException or IOException)
@@ -327,6 +352,10 @@ public static class QueueReport
         store.AppendChat(state.Id, new ChatEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = ChatKind.Note, Text = said });
         return said;
     }
+
+    /// <summary>Why the queue was left as it is: the task was taken out of it while the run worked it.</summary>
+    private static string Removed(QueueLink link) =>
+        $"{link.Name} is no longer in the queue: it was removed meanwhile. The queue was left as it is.";
 
     /// <summary>Why the queue was left as it is: the task is no longer this run's to report on.</summary>
     private static string Elsewhere(QueueLink link, QueueTask task) =>

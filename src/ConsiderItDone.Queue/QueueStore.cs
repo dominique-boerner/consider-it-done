@@ -78,10 +78,33 @@ public sealed class QueueStore
         return Find(connection, id);
     }
 
-    public QueueTask Add(string repository, string title, string text, string key, string? link)
+    /// <summary>
+    /// Puts a task into the queue: one per key. Where an open or taken task of the same repository
+    /// has the key already, it is the answer as it is, not accepted, and nothing is added; the key is
+    /// compared ignoring case, and the repository as cid compares clones, so that its HTTPS and its
+    /// SSH address are one. A key whose task is done comes in as a new task, as for an issue that
+    /// was opened again; a task without a key always does. The check and the insert are one
+    /// transaction that holds the lock for writing from its start, so that of two who post the same
+    /// key at the same moment, in this server or in another one on the same file, one makes the task
+    /// and the other is answered with it.
+    /// </summary>
+    public QueueAnswer Add(string repository, string title, string text, string key, string? link)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
+        if (key.Trim() is { Length: > 0 } named)
+        {
+            var normal = Remotes.Normal(repository);
+            using var command = Command(connection,
+                $"SELECT {Columns} FROM tasks WHERE key = $key COLLATE NOCASE AND status IN ('open', 'taken') ORDER BY created_at, rowid",
+                ("$key", named));
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (Read(reader) is var known && Remotes.Normal(known.Repository) == normal) return new QueueAnswer(false, known);
+            }
+        }
+
         var id = NewId();
         while (Find(connection, id) is not null) id = NewId();
         Execute(connection, $"""
@@ -97,7 +120,7 @@ public sealed class QueueStore
             ("$created_at", Stamp(DateTimeOffset.UtcNow)));
         var task = Find(connection, id)!;
         transaction.Commit();
-        return task;
+        return new QueueAnswer(true, task);
     }
 
     /// <summary>Takes a task for <paramref name="by"/>, unless it is not open: then it stays as it is. Null for a task that is not there.</summary>
@@ -135,6 +158,22 @@ public sealed class QueueStore
             ("$by", by?.Trim()),
             ("$run_id", runId is { Length: > 0 } ? runId : null),
             ("$pr_url", prUrl is { Length: > 0 } ? prUrl : null));
+
+    /// <summary>
+    /// Takes a task out of the queue for good: an open or a done one, and a taken one only with
+    /// <paramref name="force"/>, since a run works on it; that run learns of it at its end. Not
+    /// accepted for a taken one without it, which stays as it is. The answer holds the task as it was
+    /// before; there is nothing that brings it back. Null for a task that is not there.
+    /// </summary>
+    public QueueAnswer? Remove(string id, bool force)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        if (Find(connection, id) is not { } task) return null;
+        var removed = Execute(connection, "DELETE FROM tasks WHERE id = $id AND ($force OR status <> 'taken')", ("$id", id), ("$force", force));
+        transaction.Commit();
+        return new QueueAnswer(removed == 1, task);
+    }
 
     /// <summary>
     /// One change of a task, as one transaction: the statement says itself whether it may be made,

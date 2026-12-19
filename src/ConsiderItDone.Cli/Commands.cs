@@ -23,6 +23,7 @@ public static class Commands
           cid queue               the tasks of the queue for the repository of the current folder
           cid take [key|id]       take a task of the queue and work it here: the one named, or
                                   else the oldest open one for this repository
+          cid queue remove <key|id>  take a task out of the queue; asks first where someone has it
 
         Ctrl+C interrupts a run: 'cid resume' takes it up there. x aborts it, and an aborted run
         stays ended.
@@ -45,7 +46,8 @@ public static class Commands
         The queue holds tasks for a team, put there with a POST by hand or by any tool.
         queue_url and queue_token in your config.json say where it is. A task is only taken
         with 'cid take', and the queue is told when its run is done, with the pull request, or
-        aborted.
+        aborted. One task per key: a key that is open or taken in the queue does not come in
+        twice. 'cid queue remove' takes a task out for good.
 
         The pipeline: an analyst takes the task apart and asks you what the code cannot answer;
         you approve its plan; an implementer builds it; a reviewer who has not seen the
@@ -100,6 +102,8 @@ public static class Commands
                 ["update", .. var rest] => await UpdateAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
                 ["queue"] => await QueueAsync(),
+                ["queue", "remove", var name] => await RemoveAsync(name),
+                ["queue", "remove"] => Print("Name the task: cid queue remove <key|id>.", 2),
                 ["take", .. var rest] => rest.Count <= 1 ? await TakeAsync(rest.FirstOrDefault(), begin) : Print(Help, 2),
                 ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
@@ -297,6 +301,68 @@ public static class Commands
         }
 
         return await WorkRunAsync(store, config, state);
+    }
+
+    /// <summary>
+    /// Takes a task out of the queue for good, such as one sent by mistake. An open or a done one
+    /// goes without a question; one that someone has is only removed after asking, since a run of
+    /// theirs may be working on it. The queue is sent the id alone: a key is looked up here.
+    /// </summary>
+    /// <param name="name">The key of the task or any part of its id.</param>
+    private static async Task<int> RemoveAsync(string name)
+    {
+        var store = new RunStore();
+        var root = TryRoot();
+        if (Queue(store, root, out var config) is not { } queue) return Print(NoQueue, 2);
+
+        var here = root is null ? null : await Remotes.OfAsync(root, config.Remote, default);
+        var tasks = await queue.ListAsync(default);
+        // By its key; else by its whole id; else by a part of its id.
+        var candidates = tasks.Where(task => task.Key.Length > 0 && task.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (candidates.Count == 0) candidates = tasks.Where(task => task.Id.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (candidates.Count == 0) candidates = tasks.Where(task => task.Id.Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        // Of one key in several repositories, the one of this repository; of one key done before, the one still in work.
+        if (here is not null && candidates.Where(task => Remotes.Normal(task.Repository) == here).ToList() is { Count: > 0 } mine) candidates = mine;
+        if (candidates.Where(task => task.Status != QueueTaskStatus.Done).ToList() is { Count: > 0 } current) candidates = current;
+
+        if (candidates.Count == 0) return Print($"No task '{name}' in the queue. 'cid queue' lists what there is.", 1);
+        if (candidates.Count > 1)
+        {
+            var table = new Table().Border(TableBorder.Rounded).BorderColor(Color.Grey35);
+            table.AddColumns("Task", "Title", "Repository", "Status", "Id");
+            foreach (var candidate in candidates.OrderBy(candidate => candidate.CreatedAt))
+            {
+                var title = candidate.Title.ReplaceLineEndings(" ");
+                table.AddRow(
+                    Markup.Escape(candidate.Name),
+                    Markup.Escape(title.Length > 40 ? title[..39] + "…" : title),
+                    Markup.Escape(candidate.Repository),
+                    candidate.Status.ToString().ToLowerInvariant(),
+                    Markup.Escape(candidate.Id));
+            }
+
+            AnsiConsole.Write(table);
+            return Print($"{name} names several tasks; name one by its id.", 1);
+        }
+
+        var task = candidates[0];
+        var taken = task.Status == QueueTaskStatus.Taken;
+        if (taken)
+        {
+            if (!IsTerminal)
+                return Print($"{task.TakenBy} has {task.Name}. A task someone has is only removed after asking: run 'cid queue remove {name}' at a terminal.", 2);
+
+            AnsiConsole.MarkupLine(
+                $"[yellow]{Markup.Escape($"{task.TakenBy} has {task.Name}; a run of theirs may be working on it.")}[/] That run keeps its work, and says at its end that the task is gone.");
+            if (!AnsiConsole.Confirm("Remove it anyway?", defaultValue: false)) return 1;
+        }
+
+        var answer = await queue.RemoveAsync(task.Id, force: taken, default);
+        if (answer is null) return Print($"{task.Name} is no longer in the queue.");
+        return answer.Accepted
+            ? Print($"Removed {task.Name} from the queue.")
+            : Print($"{answer.Task.TakenBy} took {task.Name} meanwhile; it stays in the queue.", 1);
     }
 
     /// <summary>The task of that key, or else the first whose id holds what was given.</summary>

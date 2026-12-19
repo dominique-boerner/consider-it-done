@@ -91,10 +91,11 @@ interrupted keeps its task, since it can be taken up again; started anew with Re
 the task goes on with the new run. One that was aborted gave its task back, so Retry takes it
 again first, and starts nothing where someone else took it since. A run kept local and published
 later tells the queue its pull request then, and one taken up again after its end says it is done
-once more. A task given back by hand meanwhile is no longer the run's: the queue stays as it is,
-and the run says so. Where the queue cannot be reached at that moment, the run says so in its
-journal and stays as it ended. The queue keeps who took which task and what came of it, and sends
-nothing anywhere: whoever put a task there asks it with `GET /tasks/<id>`.
+once more. A task given back by hand or removed from the queue meanwhile is no longer the run's:
+the queue stays as it is, and the run says which. Where the queue cannot be reached at that
+moment, the run says so in its journal and stays as it ended. The queue keeps who took which task
+and what came of it, and sends nothing anywhere: whoever put a task there asks it with
+`GET /tasks/<id>`.
 
 ### Starting it
 
@@ -189,10 +190,11 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 |---|---|
 | `GET /tasks[?status=open]` | the tasks, the oldest first; `open`, `taken` or `done` narrows it |
 | `GET /tasks/<id>` | one task |
-| `POST /tasks` | a new task: `repository`, `title`, and `text`, `key`, `link` where there are some |
+| `POST /tasks` | a new task: `repository`, `title`, and `text`, `key`, `link` where there are some; 201 with it. 200 with the task that has the key already, while it is open or taken |
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
+| `DELETE /tasks/<id>[?force=true]` | takes an open or a done task out for good, 200 with it as it was; a taken one only with `force=true`, else 409 with who has it; 404 where there is none |
 
 ### Backing it up
 
@@ -226,11 +228,23 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 
 `key` and `link` are for a task that comes from somewhere: a key such as `SHOP-123` stands before
 the title in the task a run gets, and so in the name of its branch, and the link follows the text.
-Each POST is a task of its own, and the answer, 201, is the task with its `id`. Which tasks go to
-the queue, and when, is up to whatever sends them; an issue tracker's rule that sends a web request
-on an issue moved to a status does, with the issue's fields put into that body. A tool that cannot
-set a header can bring the token as `?token=<token>` in the address instead; keep that address out
-of the access log of the proxy.
+Which tasks go to the queue, and when, is up to whatever sends them; an issue tracker's rule that
+sends a web request on an issue moved to a status does, with the issue's fields put into that
+body. A tool that cannot set a header can bring the token as `?token=<token>` in the address
+instead; keep that address out of the access log of the proxy.
+
+One task per key: while a task of the same repository has the key and is open or taken, a POST of
+it makes no second one, so an issue moved to that status twice is in the queue once. The key is
+compared ignoring case, and the repository as cid compares clones, so its HTTPS and its SSH address
+are one; another repository may have a key of the same name. The answer is then 200, with the task
+there is as it is: what the second POST says does not change it. Once that task is done, the key
+comes in as a new task again, as for an issue that was opened again. A POST without a key is always
+a task of its own.
+
+The answer, 201 for a new task and 200 for the one there was, is the task with its `id`. A sender
+that may want to take its task back later keeps that id, as a task is removed by its id: a Jira
+rule, for one, puts `{{webResponse.body.id}}` into a property of the issue, and a later rule for an
+issue that leaves the status sends `DELETE /tasks/<id>` with it.
 
 ### Taking a task
 
@@ -245,8 +259,14 @@ SSH address of one repository count as one.
   `cid take SHOP-123` means that one, by its key or by any part of its id. Then it asks where the
   run begins as `cid "<task>"` does (`--here` and `--from` work as there), takes the task, and
   starts the run. Taken by someone else meanwhile, it says by whom and starts nothing.
+- `cid queue remove SHOP-123` takes a task out of the queue for good, such as one sent by mistake,
+  found by its key or by any part of its id; within a repository, its own task of that key is
+  meant. An open or a done task goes without a question. One that someone has is only removed
+  after asking, since a run of theirs may be working on it: that run keeps its work, and says at
+  its end that the task is no longer in the queue.
 - In Meerkat the open tasks for the repositories of the settings are below the runs, under "In the
-  queue". Take takes one and starts its run, which joins the list.
+  queue". Take takes one and starts its run, which joins the list. The menu behind the dots of a
+  task removes it from the queue, after asking.
 
 The queue names you by `git config user.name` of the repository, or else by your user name on the
 system. A run gets `# KEY: title`, the text and the link as its task, so the key is in the name of
@@ -254,7 +274,9 @@ its branch as well.
 
 A task whose developer is gone, or one that should be worked once more, goes back to open with
 `POST /tasks/<id>/release` and no body. The queue does not notice by itself that someone stopped
-working on a task.
+working on a task. One that nobody should work, such as one sent by mistake or whose issue went
+back, is taken out for good with `cid queue remove` or `DELETE /tasks/<id>`; nothing brings it
+back but a backup of `cid-queue.db`.
 
 ## The journal
 
@@ -297,6 +319,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
 | `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
+| `cid queue remove <key\|id>` | take a task out of the queue for good; asks first where someone has it |
 
 Without `[run]`, the newest run of the current repository is meant.
 
@@ -595,7 +618,9 @@ release is the same for every system and is started with `dotnet`.
   one. It is asked when Meerkat starts and every half minute while you look at the page. Take takes
   a task and starts its run, which joins the list like any other and is not brought into view;
   nothing is taken without it. Where someone else was a moment faster, it says who has the task. A
-  line says so where the queue cannot be reached.
+  task that should not be worked is taken out of the queue from the menu behind its dots: "Remove
+  from the queue …" asks first, and Remove takes it out for good, Keep leaves it. A line says so
+  where the queue cannot be reached.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it. A pull request with conflicts gets
   a yellow card until they are resolved.
