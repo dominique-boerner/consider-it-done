@@ -110,9 +110,10 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
   or as `?token=<token>` in the address. The queue does not start without one. It does not log the
   addresses it is called at, but a proxy in front of it does unless told otherwise: there a token
   in the address ends up in its access log.
-- `CID_QUEUE_DATA` is the folder the tasks are kept in, one JSON file each. Without it they are in
-  `cid-queue` in the local application data of the user it runs as (`~/.local/share/cid-queue` on
-  Linux).
+- `CID_QUEUE_DATA` is the folder of the one file the queue keeps everything in: `cid-queue.db`, a
+  SQLite database with the tasks, and with whatever else the queue keeps later. Without it the
+  folder is `cid-queue` in the local application data of the user it runs as
+  (`~/.local/share/cid-queue` on Linux).
 - `--urls` or `ASPNETCORE_URLS` say where it listens. It speaks plain HTTP: put a reverse proxy
   with HTTPS in front of it, as the token goes along with every request.
 
@@ -124,6 +125,25 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
+
+### Backing it up
+
+`cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies
+the file whole and, told so with `.timeout`, waits up to ten seconds for a change being written:
+
+```
+sqlite3 -cmd ".timeout 10000" <folder>/cid-queue.db ".backup '<backup>/cid-queue.db'"
+```
+
+Otherwise stop the queue and copy the file. Never copy it as a file while the queue runs: a change
+written at that moment leaves a copy that is neither the one before nor the one after. To restore
+it, stop the queue, put the file back, delete a `cid-queue.db-journal` beside it should one be
+left from a change that was cut off, and start the queue again.
+
+A folder of an earlier queue, which kept one JSON file per task, is taken over at the first start:
+the tasks go into the file with their status, who took them and their pull requests, and their
+JSON files are moved to `json-imported` in the folder. That folder can go once the tasks are seen in
+`GET /tasks`. A JSON file that is no task stays where it is, and the log says so at every start.
 
 ### Putting a task there
 
@@ -515,8 +535,9 @@ it up again where it stopped.
   `IRunInteraction` to answer the points where a run needs its user.
 - `src/ConsiderItDone.Cli`: the terminal surface.
 - `src/ConsiderItDone.Meerkat`: the surface in Meerkat.
-- `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core. It is
-  deployed apart, and is not part of the cid a developer installs.
+- `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core that
+  keeps its tasks in one SQLite file. It is deployed apart, and is not part of the cid a developer
+  installs.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
