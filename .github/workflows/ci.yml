@@ -78,7 +78,7 @@ jobs:
       # With them, Caddy is in front with a certificate of its own for localhost, which curl checks
       # against the root Caddy made it with: the queue answers over HTTPS, refuses a request without
       # the token, and a task is still there once the container of the queue was made anew, as after
-      # docker compose pull.
+      # docker compose pull. A token in the address does not reach the log of Caddy.
       - name: Try it
         env:
           CID_QUEUE_DOMAIN: localhost
@@ -139,6 +139,24 @@ jobs:
           status=$(ask -H "$bearer" "https://localhost/tasks/$id")
           if [ "$status" != 200 ] || [ "$(jq -r .title "$RUNNER_TEMP/answer.json")" != "Tried in CI" ]; then
             echo "::error::The task $id was gone once the container of the queue was made anew ($status)."
+            exit 1
+          fi
+
+          # Last, with the queue stopped: a request Caddy cannot forward goes to its log with its
+          # address, and a token in it is to be replaced there.
+          docker compose stop cid
+          status=$(ask "https://localhost/tasks?token=$CID_QUEUE_TOKEN")
+          if [ "$status" != 502 ]; then
+            echo "::error::With the queue stopped, Caddy answered $status, not 502."
+            exit 1
+          fi
+          logged() { docker compose logs caddy 2>&1 | grep -qE "token=(REDACTED|$CID_QUEUE_TOKEN)"; }
+          if ! within_a_minute logged; then
+            echo "::error::Caddy did not log the request it could not forward."
+            exit 1
+          fi
+          if docker compose logs caddy 2>&1 | grep -qF "$CID_QUEUE_TOKEN"; then
+            echo "::error::Caddy wrote the token in the address to its log."
             exit 1
           fi
 
