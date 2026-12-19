@@ -272,14 +272,16 @@ public sealed class Pipeline
     /// its next step. Written while another agent works, or after the end, it goes to the
     /// implementer as a request of its own, and the review and the report follow again.
     /// </summary>
-    public void Say(string text)
+    /// <param name="pictures">The pictures of the run it is about, which the agent is told to look at again.</param>
+    public void Say(string text, IReadOnlyList<string>? pictures = null)
     {
         text = text.Trim();
         if (text.Length == 0) return;
         var stage = _state.Current.Id;
-        Chat(stage, ChatKind.You, text);
-        Journal(stage, JournalKind.Human, Texts.WroteToTheRun + text);
-        Inbox.Post(text);
+        var about = pictures is { Count: > 0 } ? Texts.AboutPictures(pictures) : "";
+        Chat(stage, ChatKind.You, text, images: pictures);
+        Journal(stage, JournalKind.Human, Texts.WroteToTheRun + text + about);
+        Inbox.Post(text + about);
     }
 
     /// <summary>
@@ -1122,7 +1124,7 @@ public sealed class Pipeline
             Publish();
             result = await CallAsync<ImplementationResult>(
                 StageId.Implementation,
-                Writing("implementation", WithRules("implementation", ("requirements", requirements)), "implementation", _state.ImplementerSession),
+                Writing("implementation", WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir())), "implementation", _state.ImplementerSession),
                 ct);
         }
 
@@ -1199,7 +1201,7 @@ public sealed class Pipeline
 
         _state.ImplementerSession = Guid.NewGuid().ToString();
         Publish();
-        var prompt = WithRules("implementation", ("requirements", requirements))
+        var prompt = WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir()))
                      + "\n\n## An earlier attempt\n\nAn earlier session worked on this task and stopped before it was done. "
                      + "The worktree may hold what it changed, uncommitted: `git status` and `git diff` show it. "
                      + "Build on what is sound in it.";
@@ -1847,7 +1849,7 @@ public sealed class Pipeline
             ? ""
             : "\n\nWhen you are done, build and run the whole test suite, not only the tests near your change, "
               + "and say in `verification` what ran and with what result.";
-        var prompt = _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again + suite), ("after", after));
+        var prompt = _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again + suite), ("after", after), ("pictures", PicturesDir()));
         var fix = await ImplementerCallAsync(prompt, ct);
 
         _history.AppendLine($"Round {round}:");
@@ -1918,7 +1920,7 @@ public sealed class Pipeline
             context =>
             {
                 var lesson = _afterEnd ? Texts.Lesson(rules, above: context.Length > 0) : "";
-                var prompt = _prompts.Fill("requests", ("context", context), ("requests", Texts.Requests(requests)), ("lesson", lesson));
+                var prompt = _prompts.Fill("requests", ("context", context), ("requests", Texts.Requests(requests)), ("lesson", lesson), ("pictures", PicturesDir()));
                 return lesson.Length == 0 || prompt.Contains(lesson, StringComparison.Ordinal) ? prompt : prompt + "\n\n" + lesson;
             },
             ct);
@@ -2333,7 +2335,10 @@ public sealed class Pipeline
             ("summary", _implementationSummary.Length > 0 ? _implementationSummary : "(nothing)"),
             ("how_to_test", _howToTest.Count > 0 ? string.Join('\n', _howToTest.Select((step, i) => $"{i + 1}. {step.ReplaceLineEndings(" ")}")) : "(nothing)"),
             ("commits", Head((await _git.RunAsync(ct, "log", "--oneline", $"{_state.BaseCommit}..HEAD")).Trim(), 40)),
-            ("stat", Head((await _git.RunAsync(ct, "diff", "--stat", _state.BaseCommit, "HEAD")).Trim(), 120)));
+            ("stat", Head((await _git.RunAsync(ct, "diff", "--stat", _state.BaseCommit, "HEAD")).Trim(), 120)),
+            ("pictures", Pictures.Read(_store, _state.Id).Kept is { Count: > 0 } looked
+                ? string.Join('\n', looked.Select(picture => $"- `{picture.Name}`: {picture.Caption}"))
+                : "(none)"));
 
         var draft = await CallAsync<PrDraft>(
             StageId.Report,
@@ -2345,7 +2350,9 @@ public sealed class Pipeline
         // The report is short on purpose. How the result came to be goes below it, folded away
         // and word for word from the journal: there for whoever reviews, and no agent had to retell it.
         draft.Title = draft.Title.Trim();
-        draft.Body = draft.Body.Trim() + "\n\n" + Texts.RunDetails(_store.ReadJournal(_state.Id));
+        var (pictures, _) = Pictures.Read(_store, _state.Id);
+        var section = _config.PrPictures ? Pictures.Section(pictures) : "";
+        draft.Body = draft.Body.Trim() + (section.Length > 0 ? "\n\n" + section : "") + "\n\n" + Texts.RunDetails(_store.ReadJournal(_state.Id));
         _state.PrTitle = draft.Title;
 
         // Kept with the run so that it can be followed from run to run; a report written again counts anew.
@@ -2462,6 +2469,27 @@ public sealed class Pipeline
     /// came with the task, where there are any. The review and mutation testing have the whole folder
     /// of the run instead, which holds it.
     /// </summary>
+    /// <summary>The folder the implementer puts the pictures it looked at into, made where it is not there yet.</summary>
+    private string PicturesDir() => Directory.CreateDirectory(Pictures.Dir(_store, _state.Id)).FullName;
+
+    /// <summary>
+    /// The pictures the implementer looked at since it last handed something back, each kept in the
+    /// journal once, with what it shows; and once each, what was left out and why.
+    /// </summary>
+    private IReadOnlyList<KeptPicture> LookedAt()
+    {
+        var (kept, left) = Pictures.Read(_store, _state.Id);
+        if (kept.Count == 0 && left.Count == 0) return [];
+        var journal = _store.ReadJournal(_state.Id);
+        var said = journal.Where(entry => entry.Kind == JournalKind.Note && entry.Ref is not null).Select(entry => entry.Ref!).ToHashSet(StringComparer.Ordinal);
+        foreach (var reason in left.Where(reason => !said.Contains("picture-left:" + reason)))
+            Journal(StageId.Implementation, JournalKind.Note, $"A picture was left out: {reason.TrimEnd('.')}.", "picture-left:" + reason);
+        var fresh = kept.Where(picture => !said.Contains("picture:" + picture.Name)).ToList();
+        foreach (var picture in fresh)
+            Journal(StageId.Implementation, JournalKind.Note, $"{Texts.LookedAtPrefix}{picture.Name}: {picture.Caption}", "picture:" + picture.Name);
+        return fresh;
+    }
+
     private string[] Readable() =>
         _state.Attachments.Count > 0 && Directory.Exists(_store.AttachmentsDir(_state.Id)) ? [_store.AttachmentsDir(_state.Id)] : [];
 
@@ -2505,7 +2533,7 @@ public sealed class Pipeline
             + $"\n\n## Where the result goes\n\nThe structured output has two objects, `implementation` and `fix`. "
             + $"Return what is described above as `{result}`, and leave the other one out."),
         WorkingDirectory = _state.WorktreePath,
-        ExtraDirectories = Readable(),
+        ExtraDirectories = [.. Readable(), PicturesDir()],
         JsonSchema = Schemas.Implementer,
         ResultProperty = result,
         SessionId = session,
@@ -2810,12 +2838,20 @@ public sealed class Pipeline
         foreach (var text in texts) Journal(stage, kind, text);
     }
 
-    private void Chat(StageId stage, ChatKind kind, string text, string? agent = null, List<string>? options = null, DateTimeOffset? time = null)
+    private void Chat(StageId stage, ChatKind kind, string text, string? agent = null, List<string>? options = null, DateTimeOffset? time = null, IReadOnlyList<string>? images = null)
     {
         if (text.Trim().Length == 0) return;
+
+        // What the implementer hands back comes with the pictures it looked at since it last did.
+        var pictures = kind == ChatKind.Result && agent is "implementation" or "fix" ? LookedAt() : [];
         _store.AppendChat(
             _state.Id,
-            new ChatEntry { Time = time ?? DateTimeOffset.Now, Stage = stage, Kind = kind, Agent = agent, Text = text.Trim(), Options = options });
+            new ChatEntry
+            {
+                Time = time ?? DateTimeOffset.Now, Stage = stage, Kind = kind, Agent = agent, Text = text.Trim(), Options = options,
+                Images = pictures.Count > 0 ? [.. pictures.Select(picture => picture.Path)] : images is { Count: > 0 } ? [.. images] : null,
+                Captions = pictures.Count > 0 ? [.. pictures.Select(picture => picture.Caption)] : null,
+            });
         Publish(throttled: kind == ChatKind.Said);
     }
 
@@ -3002,6 +3038,7 @@ public static class Publisher
 
         onActivity($"git push {config.Remote} {state.Branch}");
         await git.RunAsync(ct, "push", "-u", config.Remote, state.Branch);
+        bodyPath = await WithPicturesAsync(store, config, state, git, bodyPath, onActivity, ct);
 
         List<string> args = ["pr", "create", "--head", state.Branch, "--title", state.PrTitle, "--body-file", bodyPath];
         if (state.BaseBranch.Length > 0
@@ -3024,6 +3061,35 @@ public static class Publisher
     }
 
     /// <summary>
+    /// The text of the pull request with the pictures shown in it, where the remote is on GitHub and
+    /// they could be pushed; else the text as the report wrote it, which names them. A push that
+    /// fails does not stop the pull request: it is said, and the pictures stay named.
+    /// </summary>
+    /// <returns>The file that holds the text to send.</returns>
+    private static async Task<string> WithPicturesAsync(
+        RunStore store, CidConfig config, RunState state, Git git, string bodyPath, Action<string> onActivity, CancellationToken ct)
+    {
+        var (pictures, _) = Pictures.Read(store, state.Id);
+        var body = await File.ReadAllTextAsync(bodyPath, ct);
+        var named = Pictures.Section(pictures);
+        if (!config.PrPictures || named.Length == 0 || !body.Contains(named, StringComparison.Ordinal)) return bodyPath;
+        try
+        {
+            if (await Pictures.GitHubRepositoryAsync(git, config.Remote, ct) is not { } repository) return bodyPath;
+            onActivity($"git push {config.Remote} {Pictures.Branch}");
+            var addresses = await Pictures.PushAsync(git, config.Remote, repository, state.Id, pictures, ct);
+            var sent = store.FilePath(state.Id, "pr-sent.md");
+            await File.WriteAllTextAsync(sent, body.Replace(named, Pictures.Section(pictures, addresses), StringComparison.Ordinal), ct);
+            return sent;
+        }
+        catch (PipelineException e)
+        {
+            onActivity(e.Message);
+            return bodyPath;
+        }
+    }
+
+    /// <summary>
     /// Pushes what a run added to a pull request that is open already, and gives the pull request
     /// the text written for it now. The user opened it; what they asked for since belongs in it.
     /// </summary>
@@ -3039,6 +3105,7 @@ public static class Publisher
         await git.RunAsync(ct, "push", config.Remote, state.Branch);
 
         if (state.PrUrl is null || state.PrTitle is null || !File.Exists(bodyPath)) return;
+        bodyPath = await WithPicturesAsync(store, config, state, git, bodyPath, onActivity, ct);
         onActivity("gh pr edit");
         var result = await (gh ?? PullRequests.Gh)(["pr", "edit", state.PrUrl, "--title", state.PrTitle, "--body-file", bodyPath], directory, ct);
         if (result.Code != 0)

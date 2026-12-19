@@ -7,7 +7,8 @@ public sealed record ProcResult(int Code, string Out, string Err);
 
 public static class Proc
 {
-    public static async Task<ProcResult> RunAsync(string file, IEnumerable<string> args, string cwd, CancellationToken ct)
+    /// <param name="input">What the process reads; nothing where none is given.</param>
+    public static async Task<ProcResult> RunAsync(string file, IEnumerable<string> args, string cwd, CancellationToken ct, string? input = null)
     {
         var info = new ProcessStartInfo(file)
         {
@@ -34,6 +35,7 @@ public static class Proc
 
         using (process)
         {
+            if (input is not null) await process.StandardInput.WriteAsync(input);
             process.StandardInput.Close();
             var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
             var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -64,6 +66,14 @@ public sealed class Git(string directory)
         }
 
         return result.Out;
+    }
+
+    /// <summary>The trimmed output of a command that reads what it works on, such as mktree.</summary>
+    public async Task<string> LineWithInputAsync(string input, CancellationToken ct, params string[] args)
+    {
+        var result = await Proc.RunAsync("git", ["-c", "core.quotepath=off", .. args], directory, ct, input);
+        if (result.Code != 0) throw new PipelineException($"git {string.Join(' ', args)} failed: {result.Err.Trim()}");
+        return result.Out.Trim();
     }
 
     /// <summary>The trimmed output, or null where git refused: for questions that may have no answer.</summary>

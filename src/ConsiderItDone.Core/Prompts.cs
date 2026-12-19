@@ -258,6 +258,14 @@ public static partial class Texts
 
     public const string ScanPrefix = "Security scan ";
 
+    /// <summary>The journal's note on a picture the implementer looked at: "Looked at the picture usage-light.png: …".</summary>
+    public const string LookedAtPrefix = "Looked at the picture ";
+
+    /// <summary>What an agent is told of the pictures the user wrote about: their paths, to look at them again.</summary>
+    public static string AboutPictures(IReadOnlyList<string> pictures) =>
+        "\n\nThis is about these pictures you looked at; look at them again with the Read tool:\n"
+        + string.Join('\n', pictures.Select(picture => $"- {picture}"));
+
     /// <summary>The last lines of a text, with how many were left out before them.</summary>
     private static string Tail(string text, int lines)
     {

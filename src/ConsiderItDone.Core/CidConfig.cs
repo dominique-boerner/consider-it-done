@@ -61,6 +61,12 @@ public sealed class CidConfig
     public List<string> SecurityCommands { get; set; } = [];
 
     /// <summary>
+    /// Whether the pictures the agents looked at go into the pull request. Pictures can show what
+    /// should not be there, such as data on a screen; Meerkat shows them either way.
+    /// </summary>
+    public bool PrPictures { get; set; } = true;
+
+    /// <summary>
     /// The language the agents write in for the user: questions, the plan, what goes into the
     /// journal, and the pull request text. A name such as "German" or "Deutsch". Empty leaves it
     /// to the settings of Claude Code and, for the pull request, to the commit history. Commit

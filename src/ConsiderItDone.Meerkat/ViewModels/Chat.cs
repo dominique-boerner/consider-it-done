@@ -143,6 +143,25 @@ public sealed class AgentMessage : ChatItem
         Raise(nameof(Text), nameof(HasText), nameof(IsQuiet), nameof(Earlier), nameof(HasEarlier), nameof(EarlierLabel), nameof(ShowsEarlier));
     }
 
+    /// <summary>
+    /// The pictures the agent looked at to check its work, below what it said, each with what it
+    /// shows: the user sees what it saw, and can answer to one.
+    /// </summary>
+    public ObservableCollection<ImageFile> Pictures { get; } = [];
+
+    public bool HasPictures => Pictures.Count > 0;
+
+    public void Show(IReadOnlyList<string> pictures, IReadOnlyList<string>? captions)
+    {
+        for (var i = 0; i < pictures.Count; i++)
+        {
+            if (Pictures.Any(picture => picture.Path == pictures[i])) continue;
+            Pictures.Add(new ImageFile(pictures[i], captions is not null && i < captions.Count ? captions[i] : ""));
+        }
+
+        Raise(nameof(HasPictures));
+    }
+
     public static string NameOf(string agent) => agent switch
     {
         "analysis" => "Analyst",
@@ -178,10 +197,13 @@ public sealed class YourMessage(DateTimeOffset time, string text, IReadOnlyList<
 }
 
 /// <summary>An image of a run, as the conversation shows it: a thumbnail with its name as a tooltip.</summary>
-public sealed class ImageFile(string path)
+/// <param name="caption">For a picture an agent looked at, what it shows and what was checked on it.</param>
+public sealed class ImageFile(string path, string caption = "")
 {
     public string Path { get; } = path;
     public string Name { get; } = System.IO.Path.GetFileName(path);
+    public string Caption { get; } = caption;
+    public bool HasCaption => Caption.Length > 0;
 }
 
 /// <summary>
@@ -546,6 +568,7 @@ public sealed class Conversation
                 }
 
                 message.Add(entry.Kind, entry.Text);
+                if (entry.Images is { Count: > 0 } pictures) message.Show(pictures, entry.Captions);
                 break;
             case ChatKind.Question:
                 Put(new QuestionMessage(entry));

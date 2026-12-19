@@ -259,7 +259,7 @@ public sealed partial class RunViewModel : Observable
     private bool _namesRepository;
     private string _publishError = "";
     private (DateTime Journal, DateTime Pr) _loaded;
-    private readonly Action<RunViewModel, string>? _say;
+    private readonly Action<RunViewModel, string, IReadOnlyList<string>?>? _say;
     private string _draft = "";
     private readonly Action<RunViewModel, string?, IReadOnlyList<string>?>? _startFrom;
     private (long Chat, long Journal, bool FromJournal)? _chatLoaded;
@@ -285,7 +285,7 @@ public sealed partial class RunViewModel : Observable
     /// <param name="catchUp">Brings its open pull request up to date, where that has conflicts; null where nobody can.</param>
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
-        Action<RunViewModel, string?, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null,
+        Action<RunViewModel, string?, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string, IReadOnlyList<string>?>? say = null,
         Action<RunViewModel>? resume = null, Action<RunViewModel>? catchUp = null, Action<RunViewModel>? continueNow = null)
     {
         _say = say;
@@ -490,8 +490,29 @@ public sealed partial class RunViewModel : Observable
     {
         var text = Draft.Trim();
         if (text.Length == 0 || !CanSay) return;
+        var pictures = Replying.Select(picture => picture.Path).ToList();
         Draft = "";
-        _say!(this, text);
+        Replying.Clear();
+        Raise(nameof(IsReplying));
+        _say!(this, text, pictures.Count > 0 ? pictures : null);
+    }
+
+    /// <summary>The pictures of the run what the user writes next is about: they go along with it.</summary>
+    public System.Collections.ObjectModel.ObservableCollection<ImageFile> Replying { get; } = [];
+
+    public bool IsReplying => Replying.Count > 0;
+
+    /// <summary>Takes a picture an agent looked at along with what the user writes next.</summary>
+    public void ReplyTo(ImageFile picture)
+    {
+        if (!CanSay || Replying.Any(kept => kept.Path == picture.Path)) return;
+        Replying.Add(picture);
+        Raise(nameof(IsReplying));
+    }
+
+    public void Forget(ImageFile picture)
+    {
+        if (Replying.Remove(picture)) Raise(nameof(IsReplying));
     }
 
     private bool CanSend => CanSay && Draft.Trim().Length > 0;
@@ -1135,7 +1156,7 @@ public sealed partial class RunViewModel : Observable
         var plain = text.Trim();
         return new OpenPoint(plain, new Command(() =>
         {
-            if (CanSay) _say?.Invoke(this, plain);
+            if (CanSay) _say?.Invoke(this, plain, null);
             else _startFrom?.Invoke(this, plain, null);
         }));
     }
