@@ -316,6 +316,8 @@ public static class Views
         rows.Add(Text.Empty);
         rows.Add(new Markup("[bold]Plan[/]"));
         for (var i = 0; i < analysis.Plan.Count; i++) rows.Add(new Markup($"[aqua]{i + 1}.[/] {Markup.Escape(analysis.Plan[i])}"));
+        Bullets(rows, "Patterns it follows", analysis.Patterns);
+        Bullets(rows, "Code that has outgrown its place", analysis.Structure);
         Bullets(rows, "Meets other runs at work", analysis.Overlaps);
         Bullets(rows, "Assumptions", analysis.Assumptions);
         Bullets(rows, "Out of scope", analysis.OutOfScope);
@@ -421,8 +423,8 @@ public static class Views
                 {
                     JournalKind.Finding or JournalKind.Rejected => "red",
                     JournalKind.Fixed => "green",
-                    JournalKind.Assumption or JournalKind.Deviation or JournalKind.Open => "yellow",
-                    JournalKind.Human or JournalKind.Answer => "aqua",
+                    JournalKind.Assumption or JournalKind.Deviation or JournalKind.Open or JournalKind.Correction => "yellow",
+                    JournalKind.Human or JournalKind.Answer or JournalKind.Wish => "aqua",
                     _ => "grey",
                 };
                 var kind = entry.Kind.ToString().ToLowerInvariant();

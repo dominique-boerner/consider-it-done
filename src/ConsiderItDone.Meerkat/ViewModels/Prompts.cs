@@ -112,6 +112,8 @@ public sealed class PlanPrompt : Observable
         Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
         Assumptions = analysis.Assumptions;
         OutOfScope = analysis.OutOfScope;
+        Patterns = analysis.Patterns;
+        Structure = analysis.Structure;
         Overlaps = analysis.Overlaps;
         Unclear = analysis.Questions.Select(q => q.Question).ToList();
         Approve = new Command(() => answer(new PlanDecision(PlanChoice.Approve)));
@@ -131,6 +133,14 @@ public sealed class PlanPrompt : Observable
     public bool HasAssumptions => Assumptions.Count > 0;
     public IReadOnlyList<string> OutOfScope { get; }
     public bool HasOutOfScope => OutOfScope.Count > 0;
+
+    /// <summary>The existing patterns the plan follows, and whether each still fits.</summary>
+    public IReadOnlyList<string> Patterns { get; }
+    public bool HasPatterns => Patterns.Count > 0;
+
+    /// <summary>Where the plan extends code that has outgrown its place, and what the analyst proposes.</summary>
+    public IReadOnlyList<string> Structure { get; }
+    public bool HasStructure => Structure.Count > 0;
 
     /// <summary>Where the plan meets another run at work in the repository, and what follows for the order.</summary>
     public IReadOnlyList<string> Overlaps { get; }

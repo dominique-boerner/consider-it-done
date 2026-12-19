@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -93,6 +94,8 @@ public static partial class Texts
             text.AppendLine();
         }
 
+        Section(text, "Patterns the plan follows, as the analyst judged them", analysis.Patterns);
+        Section(text, "Code that has outgrown its place, and what the analyst proposes", analysis.Structure);
         Section(text, "Where to look (read by the analyst)", analysis.Files);
         Section(text, "Other runs at work that change the same code", analysis.Overlaps);
         Section(text, "Assumptions", analysis.Assumptions);
@@ -138,8 +141,16 @@ public static partial class Texts
         var text = new StringBuilder(analysis.Understanding.Trim());
         if (analysis.Plan.Count > 0) text.Append("\n\n");
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
-        if (analysis.Overlaps.Count > 0)
-            text.Append("\nMeets other runs at work:\n").Append(string.Join("", analysis.Overlaps.Select(overlap => $"- {overlap.Trim()}\n")));
+        foreach (var (title, items) in new[]
+                 {
+                     ("Follows these patterns", analysis.Patterns),
+                     ("Code that has outgrown its place", analysis.Structure),
+                     ("Meets other runs at work", analysis.Overlaps),
+                 })
+        {
+            if (items.Count > 0) text.Append($"\n{title}:\n").Append(string.Join("", items.Select(item => $"- {item.Trim()}\n")));
+        }
+
         return text.ToString().Trim();
     }
 
@@ -240,8 +251,101 @@ public static partial class Texts
         return text.ToString().ReplaceLineEndings("\n").TrimEnd() + "\n";
     }
 
+    /// <summary>
+    /// How files grew, as the analyst or the reviewer reads it, under a heading of its own. Empty where
+    /// there is nothing to show.
+    /// </summary>
+    /// <param name="files">Counted up to the commit the run starts from. Null where git could not say how they grew: then there is nothing to show.</param>
+    /// <param name="withChange">
+    /// For the reviewer: the lines of each file of the change with the change, by path. A file here that
+    /// <paramref name="files"/> lacks is new in the change; one in <paramref name="files"/> that is not here
+    /// is deleted by it. Without it, the files are the ones that grew most.
+    /// </param>
+    public static string Grown(IReadOnlyList<FileGrowth>? files, IReadOnlyDictionary<string, int>? withChange = null)
+    {
+        var text = new StringBuilder();
+        if (files is null) return "";
+        if (withChange is null)
+        {
+            if (files.Count == 0) return "";
+            text.AppendLine($"## The files that grew most in the last {Growth.Days} days").AppendLine();
+            text.AppendLine(
+                $"Each with its lines now, its lines {Growth.Days} days before the commit this run starts from or when it was added "
+                + "where that was later, and the commits to it since, merges left out.").AppendLine();
+            foreach (var file in files) text.AppendLine($"- {file.Path}: {Counted(file.Lines, "line")}; {Since(file)}");
+        }
+        else
+        {
+            var before = files.DistinctBy(file => file.Path).ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var paths = before.Keys.Union(withChange.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+            if (paths.Count == 0) return "";
+            text.AppendLine("## How the files of the change grew").AppendLine();
+            text.AppendLine(
+                $"Each with its lines with the change and before it, its lines {Growth.Days} days before the commit the change "
+                + "starts from or when it was added where that was later, and the commits to it from then until the change, "
+                + "merges left out.").AppendLine();
+            foreach (var path in paths)
+            {
+                text.AppendLine(
+                    !before.TryGetValue(path, out var file) ? $"- {path}: new in this change, {Counted(withChange[path], "line")}"
+                    : !withChange.TryGetValue(path, out var lines) ? $"- {path}: deleted by this change"
+                    : $"- {path}: {Counted(lines, "line")} with the change, {file.Lines} before it; {Since(file)}");
+            }
+        }
+
+        return text.ToString().ReplaceLineEndings("\n").TrimEnd() + "\n";
+    }
+
+    private static string Since(FileGrowth file) =>
+        file.AddedAt is { } added
+            ? $"{Counted(file.Before, "line")} when it was added on {added.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}; {Counted(file.Commits, "commit")} since"
+            : $"{Counted(file.Before, "line")} {Growth.Days} days ago; {Counted(file.Commits, "commit")} in those {Growth.Days} days";
+
+    private static string Counted(int count, string thing) => count == 1 ? $"1 {thing}" : $"{count} {thing}s";
+
     public static string Requests(IEnumerable<Finding> requests) =>
         string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));
+
+    /// <summary>Whether a ref of the journal names what the user asked for: U1, U2 and so on.</summary>
+    public static bool IsRequest(string? reference) => reference is ['U', _, ..] && reference[1..].All(char.IsAsciiDigit);
+
+    // The journal texts cid stats reads back. Writer and reader share them, so that they cannot drift apart.
+
+    /// <summary>How the journal begins the user's feedback on the plan.</summary>
+    public const string PlanChange = "Asked for a change to the plan: ";
+
+    /// <summary>How the journal begins what the user wrote to the run, whoever read it: the agent at work, or the implementer as a request.</summary>
+    public const string WroteToTheRun = "Wrote to the run: ";
+
+    /// <summary>The journal at the end of a run the user kept local.</summary>
+    public const string KeptLocal = "Kept the result local; nothing was pushed.";
+
+    /// <summary>How the journal begins the end of a run that was published, before the address of its pull request.</summary>
+    public const string PushedAndOpened = "Pushed and opened ";
+
+    /// <summary>The journal at the end of a run whose task asked for an answer.</summary>
+    public const string Answered = "The task asked for an answer, not for a change: the analyst answered it, and nothing was built.";
+
+    /// <summary>How the journal begins what mutation testing came to, before what it rests on.</summary>
+    public const string MutationTesting = "Mutation testing (";
+
+    /// <summary>What mutation testing rests on where the tests were run.</summary>
+    public const string MutationMeasured = "measured: the tests were run with each in place";
+
+    /// <summary>What mutation testing rests on where an agent only read the tests.</summary>
+    public const string MutationEstimated = "estimated by an agent that read the tests; nothing was run";
+
+    /// <summary>
+    /// Whether an entry of the journal marks the end of the run, as the pipeline has always written
+    /// it: the user kept the result local, the pull request was opened, or the task was answered.
+    /// </summary>
+    public static bool EndsTheRun(JournalEntry entry) => entry switch
+    {
+        { Stage: StageId.Publish, Kind: JournalKind.Human } =>
+            entry.Text == KeptLocal || entry.Text.StartsWith(PushedAndOpened, StringComparison.Ordinal),
+        { Stage: StageId.Analysis, Kind: JournalKind.Note } => entry.Text == Answered,
+        _ => false,
+    };
 
     public static string PlanFeedback(string feedback) =>
         "The user read your analysis and wants it changed:\n\n" + feedback.Trim()
@@ -295,7 +399,7 @@ public static partial class Texts
          + "which the implementer and the reviewer of every later run are given. With it, put in `lesson_commit_message` the "
          + "message of the commit that keeps it there, in the style of this repository's history.\n\n"
          + "Write it in the language of `.cid/rules.md`, or of the commit history where there is none. Leave `lesson` empty for a "
-         + "question, a new wish, a matter of taste, and for a lesson that one of the rules there are already states."
+         + "request whose `kind` is `wish`, a question, a matter of taste, and for a lesson that one of the rules there are already states."
          + (rules.Trim().Length == 0 ? "\n\nThere are no rules yet."
              : above ? "\n\nThe rules there are stand above, under \"Rules of this repository\"."
              : "\n\n" + rules.Trim()))
@@ -336,13 +440,19 @@ public static partial class Texts
         + "again after you and runs the tests named for it above and those you name in `tests` of your response; the report "
         + $"says whether they notice it then. A selector there is what stands for {{test}} in `{testCommand}`.";
 
-    private static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    internal static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>
+    /// Whether an entry stays on the machine and out of the pull request: what the implementer said
+    /// a request after the end was is for cid stats. The user's words are in the journal already.
+    /// </summary>
+    private static bool StaysLocal(JournalEntry entry) => entry.Kind is JournalKind.Correction or JournalKind.Wish;
 
     /// <summary>The journal as the reporter reads it.</summary>
     public static string Journal(IEnumerable<JournalEntry> entries)
     {
         var text = new StringBuilder();
-        foreach (var entry in entries)
+        foreach (var entry in entries.Where(entry => !StaysLocal(entry)))
         {
             var reference = entry.Ref is null ? "" : $" ({entry.Ref})";
             text.AppendLine($"- {entry.Stage} / {entry.Kind}{reference}: {entry.Text.ReplaceLineEndings(" ")}");
@@ -358,7 +468,7 @@ public static partial class Texts
     public static string RunDetails(IReadOnlyList<JournalEntry> entries)
     {
         var text = new StringBuilder(RunDetailsStart).AppendLine().AppendLine();
-        foreach (var stage in entries.GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
+        foreach (var stage in entries.Where(entry => !StaysLocal(entry)).GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
         {
             text.AppendLine($"**{(stage.Key == StageId.Publish ? "Pull request" : stage.Key.ToString())}**").AppendLine();
             foreach (var entry in stage)

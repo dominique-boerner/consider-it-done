@@ -21,6 +21,8 @@ Your working directory is the repository with the change applied. Read the code 
 diff: a change is right or wrong in its context, and callers the diff does not show may be
 broken by it.
 
+{{growth}}
+
 {{previous}}
 
 ## What to look for
@@ -28,10 +30,29 @@ broken by it.
 - A requirement that is not met, or only met in the common case.
 - Bugs: wrong conditions, unhandled errors, edge cases, things that break existing callers.
 - Tests that are missing for behaviour the change adds, or that would pass without it.
-- Conventions of the codebase that the change ignores.
+- Conventions of the codebase that the change ignores, unless a rule below says otherwise.
+- Code added where it does not belong, such as to a class that has grown past one purpose, or
+  to a list that grows by one with every change (a summary, a switch, a parameter list). Each
+  change sees only itself, so weigh how the files grew before it, where that is listed above.
+  Say where the code belongs instead. Such a finding is `minor`, unless the change itself
+  creates the problem.
 - A change that breaks one of the rules of this repository or of the user given above, where
   there are any.
 - Changes nobody asked for.
+
+## Rules that hold in every codebase
+
+These hold in every project, whatever the code around them does.
+
+- A summary or doc comment says what something is for and what its callers must know. It
+  does not list everything the thing does. Adding a feature adds no line to a summary unless
+  the purpose of the thing changed.
+- Code marked as a workaround (a `HACK`, a `WORKAROUND`, a "temporary", a `TODO` with a
+  reason) is no model. Do not copy it.
+
+A change that breaks one of these is a finding that names the rule: `minor`, unless it breaks
+behaviour. A change that follows one of these against a convention of this codebase is no
+finding.
 
 ## What to return
 

@@ -27,6 +27,18 @@ public sealed class AnalysisResult
     /// </summary>
     public List<string> Overlaps { get; set; } = [];
 
+    /// <summary>
+    /// The existing patterns the plan follows: each with where it is taken from and whether it still fits,
+    /// so that following one is a decision the user sees and can veto.
+    /// </summary>
+    public List<string> Patterns { get; set; } = [];
+
+    /// <summary>
+    /// Where the plan extends code that has outgrown its place, and what the analyst proposes: a small split
+    /// in this change, which is then a step of the plan, or a task of its own afterwards. Empty as a rule.
+    /// </summary>
+    public List<string> Structure { get; set; } = [];
+
     /// <summary>Why the task should not be worked in this run at all, such as a checkout that lacks what the task builds on. Empty as a rule.</summary>
     public string Blocker { get; set; } = "";
 
@@ -72,6 +84,13 @@ public sealed class FindingResponse
     /// <summary>"fixed" or "rejected".</summary>
     public string Action { get; set; } = "";
     public string Note { get; set; } = "";
+
+    /// <summary>
+    /// For what the user asked: "correction" where it fixes what the run did wrong or left out of
+    /// what was agreed, "wish" where it asks for more than that. Empty for a finding, and where the
+    /// implementer did not say.
+    /// </summary>
+    public string Kind { get; set; } = "";
 
     /// <summary>
     /// For a fault from mutation testing answered with "fixed": the tests that fail with it now.
@@ -165,6 +184,8 @@ public static class Schemas
           "assumptions":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
           "overlaps":{{{Strings}}} ,
+          "patterns":{{{Strings}}} ,
+          "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
          "required":["understanding","questions","plan","assumptions"]}
         """;
@@ -191,6 +212,7 @@ public static class Schemas
           "commit_message":{"type":"string"},
           "responses":{"type":"array","items":{"type":"object","properties":{
             "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"},
+            "kind":{"type":"string","enum":["correction","wish"]},
             "tests":{"type":"array","items":{"type":"object","properties":{
               "file":{"type":"string"},"selector":{"type":"string"}},"required":["file","selector"]}},
             "lesson":{"type":"string"},"lesson_commit_message":{"type":"string"} },

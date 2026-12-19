@@ -1041,6 +1041,13 @@
                                                 <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="12" VerticalAlignment="Center" Text="{Binding EarlierCount}" />
                                                 <TextBlock Classes="muted strong" FontSize="11.5" LetterSpacing="0.8" Text="EARLIER RUNS" />
                                             </DockPanel>
+                                            <!-- How many runs needed no correction after their end, as cid stats says it. -->
+                                            <TextBlock x:Name="CorrectionLine"
+                                                       Classes="muted"
+                                                       FontSize="12"
+                                                       TextWrapping="Wrap"
+                                                       Text="{Binding CorrectionLine}"
+                                                       IsVisible="{Binding ShowsCorrectionLine}" />
                                             <Border Classes="rule" />
                                             <ScrollViewer MaxHeight="320">
                                                 <ItemsControl x:Name="EarlierList" ItemsSource="{Binding Earlier}">
@@ -1940,6 +1947,26 @@
                                                                     <v:Prose FontSize="13" Text="{Binding Understanding}" />
                                                                     <TextBlock Text="PLAN" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,0" />
                                                                     <v:Prose x:Name="PlanSteps" FontSize="13" Text="{Binding PlanText}" />
+                                                                    <StackPanel x:Name="PlanPatterns" Spacing="2" IsVisible="{Binding HasPatterns}">
+                                                                        <TextBlock Text="PATTERNS IT FOLLOWS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Patterns}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <v:Prose FontSize="13" Margin="0,2" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
+                                                                    <StackPanel x:Name="PlanStructure" Spacing="2" IsVisible="{Binding HasStructure}">
+                                                                        <TextBlock Text="CODE THAT HAS OUTGROWN ITS PLACE" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Structure}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <v:Prose FontSize="13" Margin="0,2" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
                                                                     <StackPanel x:Name="PlanOverlaps" Spacing="2" IsVisible="{Binding HasOverlaps}">
                                                                         <TextBlock Text="MEETS OTHER RUNS AT WORK" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
                                                                         <ItemsControl ItemsSource="{Binding Overlaps}">

@@ -37,7 +37,12 @@ the next is a document, never a memory.
    and what you then ask for is built as in a run that was done. This agent cannot change files.
    Where other runs are at work in the same repository, it is shown what they plan and what
    they changed so far, and says next to its plan where this task changes the same code, and
-   which of the two should go first.
+   which of the two should go first. It also sees the ten files that grew most in the last 30
+   days, with their lines then and now and their commits, because what grows by a little with
+   every run shows in no single run. Next to its plan it says which patterns of the codebase
+   the plan follows and whether they still fit, and where the plan extends code that has
+   outgrown its place, proposing a small split as part of this change or a task of its own
+   afterwards. Approving or revising the plan decides both.
 2. **Implementation.** Builds what was agreed, in a git worktree on its own branch, so your
    checkout stays as it is. Where the requirements are silent it decides and writes the
    decision down instead of stopping. Only where the code and the task contradict each other
@@ -51,14 +56,16 @@ the next is a document, never a memory.
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
    one is a blocking finding that names the rule. Blocking findings go back to the implementer,
    who fixes each one or rejects it with a reason; a new reviewer, again without history of its
-   own, checks the result. After three rounds (configurable) the open findings come to you. Once
-   the review has passed, what it left goes to the implementer as well: its minor findings
-   (`fix_minor_findings`) and the faults the tests did not notice. A last reviewer then checks
-   only what the implementer changed for them: whether each change does what its finding asked,
-   and whether it breaks anything around it or one of the rules. Its blocking findings go back
-   to the implementer as in any round, and count against `max_review_rounds`; its minor ones go
-   to the pull request. Where the implementer changes nothing for them, there is nothing to
-   review again.
+   own, checks the result. After three rounds (configurable) the open findings come to you. The
+   reviewer also sees the size and the last 30 days of history of every file in the diff, and
+   reports code added where it does not belong, such as one more line in a list that grows with
+   every change. Once the review has passed, what it left goes to the implementer as well: its
+   minor findings (`fix_minor_findings`) and the faults the tests did not notice. A last reviewer
+   then checks only what the implementer changed for them: whether each change does what its
+   finding asked, and whether it breaks anything around it or one of the rules. Its blocking
+   findings go back to the implementer as in any round, and count against `max_review_rounds`;
+   its minor ones go to the pull request. Where the implementer changes nothing for them, there
+   is nothing to review again.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open. Retest required keeps only the steps that need a person, each
@@ -98,7 +105,8 @@ in it: a line or two that hold for other changes too, such as "Decide on the sta
 what a list still shows." You are asked whether to keep it as a rule for the repository, and can
 change its words first: on the page in Meerkat, or at the terminal where the run is worked there,
 as after `cid resume`. Nothing is kept without you, and a lesson you decline is written nowhere.
-A question, a new wish or a matter of taste has no lesson.
+Only a correction has a lesson: a question, a wish (see [Statistics](#statistics)) or a matter
+of taste has none.
 
 The rules of a repository are kept in it, in `.cid/rules.md`. A rule you keep is committed there on
 the branch of the run, with a message the implementer writes in the style of your history, so it
@@ -326,6 +334,44 @@ what it saw, and what you decided on the way. The pipeline writes it from the st
 results of the agents, so it does not depend on an agent remembering to. `cid show` prints it;
 the reporter builds the pull request from it.
 
+## How often a run is corrected
+
+Whether the agents check their work well enough shows in how often you still find something
+after they said done. `cid stats` shows it for the runs of the repository of the current
+folder that were started in the last 30 days and ended done; outside a repository, for all
+runs. Above all it says how many needed no correction, such as "8 of 10 runs needed no
+correction in the last 30 days".
+
+What you write to a run in Meerkat after its end, while no agent of it is at work, becomes a
+request to the implementer, which also says what it was: a
+**correction**, where it fixes what the run did wrong or adds what the task, the requirements or
+the plan asked for and the run left out, or a **wish**, where it asks for more than was agreed,
+changes your mind, or asks a question that turns up nothing wrong. It decides by what the run
+owed, not by how you put it, and where in doubt it is a correction. The journal keeps which it
+was, on your machine: the details of the pull request leave it out. Only corrections count
+against a run. What you write while a run works, or when it asks
+whether to push, is no correction. What you write after the end while an agent of that round
+is at work, that agent reads as it works, as in any run; it becomes no request, and nobody says
+what it was.
+
+Runs from before this, runs whose implementer was not asked (as with your own copy of the
+`requests` prompt), and runs where an agent at work read what you wrote after the end cannot
+tell a correction from a wish. Where such a run had something written to it after its end, it
+is left out of the share, and `cid stats` says how many were; one that was corrected all the
+same counts as corrected. A run with nothing written after its end counts as one that needed no
+correction. Runs that failed, were aborted or interrupted, or are at work count in nothing, and
+are named as a number.
+
+For the 30 days and each week since Monday, a table shows the runs, how many needed no
+correction, the corrections, the changes you asked for to the plan, the review rounds, the
+findings by severity, the faults mutation testing tried and how many the tests noticed (where
+an agent only estimated that, it says how many), and the steps of "Retest required" left for a
+person. Those come from `retest_steps` in `run.json`, which a run writes once the agents try
+"Retest required" themselves (#28); a run without it has no figure there, rather than none,
+and the table says how many runs the sum covers. Below the table the corrected runs are named,
+for `cid show`. Everything is read from `~/.consider-it-done/runs` on your machine, and nothing
+is sent anywhere.
+
 ## Install
 
 Needs the [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer, git, Claude Code
@@ -357,6 +403,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid publish [run]` | push the branch of a run and open its pull request later |
 | `cid update [run\|--all]` | bring the open pull request of a run up to date with the branch it goes to, resolving its conflicts; `--all`: every one of this repository that has conflicts |
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
+| `cid stats` | how many runs of this repository still needed a [correction](#how-often-a-run-is-corrected) after their end, in the last 30 days and week by week |
 | `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
 | `cid queue remove <key\|id>` | take a task out of the queue for good; asks first where someone has it |
@@ -557,6 +604,14 @@ In your own text of the implementation, the review or `review-fixes`, `{{rules}}
 [rules](#rules) go, and in that of `requests`, `{{lesson}}` where the implementer is asked for the
 lesson after the end; a text without them gets them at its end.
 
+The prompts of the implementer and the reviewer carry a few rules that hold in every codebase,
+under "Rules that hold in every codebase": a summary or doc comment says what something is for
+and what its callers must know, not everything it does, and code marked as a workaround (a
+`HACK`, a `TODO` with a reason) is no model to copy. Where a convention of the codebase
+contradicts one, the rule wins, and the pull request says so. The list stays short on purpose:
+a rule belongs there only if it holds in every project. A copy of your own of one of these
+prompts keeps the rules it had when you made it.
+
 ## What to know
 
 - The implementer has to build and test, so it runs commands: those your Claude Code settings
@@ -629,7 +684,9 @@ release is the same for every system and is started with `dotnet`.
   what needs you stays together at the top, and each of its runs names its repository. With one
   repository the list has no such names. A search narrows it. What ended and was looked at is in
   a menu behind the clock next to the heading, the newest first, each with its last word; a run
-  that was aborted is shown in neither. No run is brought into view by itself, not even one just
+  that was aborted is shown in neither. At the top of that menu a line says how many runs of
+  every repository needed no [correction](#how-often-a-run-is-corrected) after their end in the
+  last 30 days, read when the menu opens. No run is brought into view by itself, not even one just
   started: sent from the field, it joins the list, and the field is empty for the next task;
   started from a run in view ("Retry", or a point it left open), the page goes back to the list
   once it is set up. A click on a run opens it, and the arrow at its head leads back.
