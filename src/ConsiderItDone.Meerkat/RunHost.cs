@@ -8,8 +8,9 @@ namespace ConsiderItDone.Meerkat;
 /// and the points where a run needs its user as prompts the page shows. Everything public is
 /// called on the UI thread, and everything it raises is raised there.
 /// </summary>
+/// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
 /// <param name="http">For tests: what speaks to the queue a run of one of its tasks tells how it ended. The client of the process otherwise.</param>
-public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, HttpClient? http = null)
+public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, GhRunner? gh = null, HttpClient? http = null)
 {
     private readonly Dictionary<string, Hosted> _runs = [];
 
@@ -117,10 +118,37 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         return state;
     }
 
+    /// <summary>
+    /// Brings the open pull request of a run that is done up to date with the branch it goes to, here:
+    /// what was merged there since is merged into it, the implementer resolves the conflicts, and the
+    /// pull request gets the new commits.
+    /// </summary>
+    /// <exception cref="PipelineException">The pull request was merged or closed, or the run has none; the run stays as it was.</exception>
+    /// <exception cref="InvalidOperationException">The run is at work.</exception>
+    public async Task<RunState> UpdateAsync(RunState done)
+    {
+        var (config, state) = await Task.Run(async () =>
+        {
+            var loaded = CidConfig.Load(store, done.RepoPath);
+            var current = store.Load(done.Id) ?? done;
+
+            // What stands in the way is said before the run is shown at work.
+            await Pipeline.CheckUpdateAsync(current, CancellationToken.None, gh);
+            return (loaded, current);
+        });
+        if (_runs.TryGetValue(state.Id, out var hosted) && !hosted.Work.IsCompleted)
+            throw new InvalidOperationException("This run is at work.");
+
+        var (pipeline, updating) = Host(config, state);
+        updating.Work = Task.Run(() => pipeline.UpdateAsync(updating.Cancel.Token));
+        Changed?.Invoke();
+        return state;
+    }
+
     private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
     {
         var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, http) : null;
-        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, queue: queue);
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, gh: gh, queue: queue);
         pipeline.Changed += _ => post(() => Changed?.Invoke());
         var hosted = new Hosted(state, new CancellationTokenSource()) { Pipeline = pipeline };
         _runs[state.Id] = hosted;

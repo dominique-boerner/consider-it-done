@@ -66,6 +66,15 @@ your word changed the change, it is reviewed and written up again and then pushe
 asking again. The pull request that arrives can be merged as it stands. A remote that cannot be
 reached is noted in the journal, and the run goes on as it was.
 
+That holds until the next pull request is merged. Where that changes the same lines, an open pull
+request of a run is left with conflicts, and cannot be merged as it stands any more. `cid update`
+brings it up to date the same way: what came in is merged, the implementer resolves the
+conflicts, builds and runs the tests, and where that changed the change, the review and the report
+follow again. Then the new commits go to the pull request without asking, as it was opened on your
+word. Where what came in fits without a conflict, only the merge is pushed. Meerkat asks GitHub
+once a minute how the pull requests of its runs stand, and puts one with conflicts at the top of
+its list, with "Resolve conflicts". A pull request that was merged or closed is left as it is.
+
 ## The queue
 
 Tasks can also come from outside. A POST to the queue puts one there, from whatever sends it: a
@@ -196,6 +205,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid show [run]` | journal and pull request text of a run |
 | `cid resume [run]` | take a run that was interrupted or failed up again where it stopped |
 | `cid publish [run]` | push the branch of a run and open its pull request later |
+| `cid update [run\|--all]` | bring the open pull request of a run up to date with the branch it goes to, resolving its conflicts; `--all`: every one of this repository that has conflicts |
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
 | `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
@@ -447,9 +457,10 @@ release is the same for every system and is started with `dotnet`.
 - **The list** is below the field, as a list of chats. Runs work side by side, so a task can be
   sent while others work. At the top, tinted, is what needs you: a run that waits for an answer,
   with the question and how many there are; one that was interrupted, with Resume and Abort, until
-  it is resumed or aborted; and one that ended, done or failed, while you were not looking, until
-  you have opened it once, with Resume beside Retry where it failed. Below are the runs at work,
-  each with what its agent does right now. Where the runs work in more than one repository, those
+  it is resumed or aborted; one whose pull request has conflicts with what was merged since, with
+  Resolve conflicts, until they are resolved; and one that ended, done or failed, while you were
+  not looking, until you have opened it once, with Resume beside Retry where it failed. Below are
+  the runs at work, each with what its agent does right now. Where the runs work in more than one repository, those
   at work are grouped by their repository, under its name, the one whose run spoke last first;
   what needs you stays together at the top, and each of its runs names its repository. With one
   repository the list has no such names. A search narrows it. What ended and was looked at is in
@@ -488,7 +499,8 @@ release is the same for every system and is started with `dotnet`.
   nothing is taken without it. Where someone else was a moment faster, it says who has the task. A
   line says so where the queue cannot be reached.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
-  A run that fails gets a red card until you have looked at it.
+  A run that fails gets a red card until you have looked at it. A pull request with conflicts gets
+  a yellow card until they are resolved.
 - **The menu of a note** gets an entry per repository: the note becomes the task, and the widget
   opens on the list, where the run joins the others.
 - **Runs started at a terminal** show up too, with their pipeline and journal. They are answered

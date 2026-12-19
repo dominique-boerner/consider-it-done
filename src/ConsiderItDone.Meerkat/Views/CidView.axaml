@@ -399,9 +399,9 @@
                       Classes.mutation="{Binding RowIsMutation}"
                       Classes.reviewer="{Binding RowIsReviewer}"
                       Classes.reporter="{Binding RowIsReporter}"
-                      Classes.ask="{Binding IsWaiting}"
+                      Classes.ask="{Binding IsAsking}"
                       Classes.bad="{Binding IsBad}"
-                      Classes.good="{Binding IsDone}"
+                      Classes.good="{Binding IsGood}"
                       Classes.stopped="{Binding IsStopped}"
                       ColumnDefinitions="Auto,*,Auto">
                     <Panel Classes="face" Width="36" Height="36" Margin="0,0,12,0" VerticalAlignment="Center">
@@ -439,7 +439,7 @@
                                    HorizontalAlignment="Right"
                                    Text="{Binding TimeText}" />
                         <TextBlock Classes="busy mono" FontSize="11.5" HorizontalAlignment="Right" Text="{Binding Elapsed}" IsVisible="{Binding IsRunning}" />
-                        <TextBlock Classes="mark good" Text="{x:Static vm:Icons.DoubleCheck}" HorizontalAlignment="Right" IsVisible="{Binding IsDone}" />
+                        <TextBlock Classes="mark good" Text="{x:Static vm:Icons.DoubleCheck}" HorizontalAlignment="Right" IsVisible="{Binding IsGood}" />
                     </StackPanel>
                 </Grid>
             </Button>
@@ -848,6 +848,9 @@
         </Style>
         <Style Selector="Border.card.outcome.bad">
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Danger}" />
+        </Style>
+        <Style Selector="Border.card.outcome.ask">
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
         </Style>
 
         <!-- A decision stands out from what was said: the user's on the right, an agent's on the left. -->
@@ -1288,17 +1291,18 @@
                                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Center">
                                                     <Border x:Name="State"
                                                             Classes="state"
-                                                            Classes.good="{Binding IsDone}"
-                                                            Classes.ask="{Binding IsWaiting}"
+                                                            Classes.good="{Binding IsGood}"
+                                                            Classes.ask="{Binding IsAsking}"
                                                             Classes.bad="{Binding IsBad}"
                                                             Padding="10,3"
                                                             VerticalAlignment="Center">
                                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                                             <TextBlock Classes="dot" Classes.ask="{Binding IsWaiting}" Text="{x:Static vm:Icons.Dot}" IsVisible="{Binding IsActive}" />
-                                                            <TextBlock Classes="mark good" Text="{x:Static vm:Icons.Check}" IsVisible="{Binding IsDone}" FontSize="14" Width="14" Height="14" />
+                                                            <TextBlock Classes="mark good" Text="{x:Static vm:Icons.Check}" IsVisible="{Binding IsGood}" FontSize="14" Width="14" Height="14" />
+                                                            <TextBlock Classes="mark ask" Text="{x:Static vm:Icons.Warning}" IsVisible="{Binding ShowsConflicts}" FontSize="14" Width="14" Height="14" />
                                                             <TextBlock Classes="strong"
-                                                                       Classes.good="{Binding IsDone}"
-                                                                       Classes.ask="{Binding IsWaiting}"
+                                                                       Classes.good="{Binding IsGood}"
+                                                                       Classes.ask="{Binding IsAsking}"
                                                                        Classes.bad="{Binding IsBad}"
                                                                        Classes.muted="{Binding IsStopped}"
                                                                        FontSize="12"
@@ -1313,6 +1317,8 @@
                                                             VerticalAlignment="Center"
                                                             ToolTip.Tip="{Binding PrLink}"
                                                             Content="Open PR" />
+                                                    <!-- Brings the pull request up to date with what was merged since, where that left it with conflicts. -->
+                                                    <Button x:Name="CatchUpButton" Theme="{StaticResource Primary}" Content="Resolve conflicts" Command="{Binding CatchUp}" IsVisible="{Binding CanCatchUp}" VerticalAlignment="Center" />
                                                     <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" IsVisible="{Binding CanPublish}" VerticalAlignment="Center" />
                                                     <!-- Takes the run up again where it stopped; Retry starts the task anew as a run of its own. -->
                                                     <Button x:Name="ResumeButton" Theme="{StaticResource Primary}" Content="Resume" Command="{Binding Resume}" IsVisible="{Binding CanResume}" VerticalAlignment="Center" />
@@ -1879,13 +1885,15 @@
                                                 </Border>
 
                                                 <!-- How it ended, what came of it, and where to go from there. -->
-                                                <Border x:Name="Outcome" Classes="card outcome" Classes.good="{Binding IsDone}" Classes.bad="{Binding IsBad}" IsVisible="{Binding ShowsOutcome}">
+                                                <Border x:Name="Outcome" Classes="card outcome" Classes.good="{Binding IsGood}" Classes.ask="{Binding ShowsConflicts}" Classes.bad="{Binding IsBad}" IsVisible="{Binding ShowsOutcome}">
                                                     <StackPanel Spacing="10">
                                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                                            <TextBlock Classes="mark good" Text="{x:Static vm:Icons.CheckCircle}" IsVisible="{Binding IsDone}" />
+                                                            <TextBlock Classes="mark good" Text="{x:Static vm:Icons.CheckCircle}" IsVisible="{Binding IsGood}" />
+                                                            <TextBlock Classes="mark ask" Text="{x:Static vm:Icons.Warning}" IsVisible="{Binding ShowsConflicts}" />
                                                             <TextBlock Classes="mark bad" Text="{x:Static vm:Icons.Cross}" IsVisible="{Binding IsBad}" />
                                                             <TextBlock Classes="strong"
-                                                                       Classes.good="{Binding IsDone}"
+                                                                       Classes.good="{Binding IsGood}"
+                                                                       Classes.ask="{Binding ShowsConflicts}"
                                                                        Classes.bad="{Binding IsBad}"
                                                                        Classes.muted="{Binding IsStopped}"
                                                                        FontSize="14"
@@ -1929,6 +1937,7 @@
                                                             </ItemsControl>
                                                         </StackPanel>
                                                         <WrapPanel>
+                                                            <Button Theme="{StaticResource Primary}" Content="Resolve conflicts" Command="{Binding CatchUp}" IsVisible="{Binding CanCatchUp}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Open PR" Command="{Binding OpenPr}" IsVisible="{Binding IsPrOpen}" ToolTip.Tip="{Binding PrLink}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" IsVisible="{Binding CanPublish}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Resume" Command="{Binding Resume}" IsVisible="{Binding CanResume}" Margin="0,0,8,0" />

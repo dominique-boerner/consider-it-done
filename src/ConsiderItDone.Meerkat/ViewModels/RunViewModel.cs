@@ -272,6 +272,9 @@ public sealed partial class RunViewModel : Observable
     private (DateTime Stamp, int Count) _open;
     private readonly Action<RunViewModel>? _resume;
     private bool _resuming;
+    private readonly Action<RunViewModel>? _catchUp;
+    private bool _catchingUp;
+    private bool _conflicts;
 
     /// <param name="startFrom">
     /// Starts a new run in the repository of this one, with the task and the images given: to retry
@@ -279,14 +282,22 @@ public sealed partial class RunViewModel : Observable
     /// </param>
     /// <param name="say">Takes what the user writes to the run; null where nobody can.</param>
     /// <param name="resume">Takes the run up again where it stopped, where it was interrupted or failed; null where nobody can.</param>
+    /// <param name="catchUp">Brings its open pull request up to date, where that has conflicts; null where nobody can.</param>
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
         Action<RunViewModel, string?, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null,
-        Action<RunViewModel>? resume = null)
+        Action<RunViewModel>? resume = null, Action<RunViewModel>? catchUp = null)
     {
         _say = say;
         _startFrom = startFrom;
         _resume = resume;
+        _catchUp = catchUp;
+        CatchUp = new Command(
+            () =>
+            {
+                if (CanCatchUp) _catchUp!(this);
+            },
+            () => CanCatchUp);
         Send = new Command(SendDraft, () => CanSend);
         Retry = new Command(() => startFrom?.Invoke(this, null, store.Attachments(state)), () => CanRetry);
         Resume = new Command(
@@ -440,6 +451,7 @@ public sealed partial class RunViewModel : Observable
     public string OutcomeTitle => Kind switch
     {
         RunKind.Done when _state.IsAnswer => "Answered",
+        RunKind.Done when ShowsConflicts => "Conflicts",
         RunKind.Done => "Done",
         RunKind.Aborted => "Aborted",
         RunKind.Interrupted => "Interrupted",
@@ -486,7 +498,7 @@ public sealed partial class RunViewModel : Observable
                 Raise(
                     nameof(IsRunning), nameof(IsWaiting), nameof(IsDone), nameof(IsBad), nameof(IsIdle), nameof(Icon), nameof(IsEnded), nameof(IsStopped), nameof(CanRetry),
                     nameof(CanResume), nameof(IsPrOpen), nameof(CanSay), nameof(ShowsInput), nameof(Placeholder), nameof(HasOutcome), nameof(OutcomeTitle), nameof(ShowsNote),
-                    nameof(ShowsError));
+                    nameof(ShowsError), nameof(ShowsConflicts), nameof(CanCatchUp), nameof(IsGood), nameof(IsAsking));
         }
     }
 
@@ -518,6 +530,43 @@ public sealed partial class RunViewModel : Observable
             if (Set(ref _resuming, value)) RefreshCommands();
         }
     }
+
+    /// <summary>
+    /// Whether GitHub said that the pull request has conflicts: what was merged into the branch it
+    /// goes to since it was opened changes the same lines. The page asks GitHub from time to time.
+    /// </summary>
+    public bool HasConflicts
+    {
+        get => _conflicts;
+        set
+        {
+            if (!Set(ref _conflicts, value)) return;
+            Raise(nameof(ShowsConflicts), nameof(IsGood), nameof(IsAsking), nameof(OutcomeTitle));
+            Refresh();
+        }
+    }
+
+    /// <summary>A run that is done whose pull request has conflicts: it needs the user, until they are resolved.</summary>
+    public bool ShowsConflicts => IsPrOpen && HasConflicts;
+
+    /// <summary>The conflicts of the pull request can be resolved, by bringing it up to date; not while that is being set up.</summary>
+    public bool CanCatchUp => _catchUp is not null && ShowsConflicts && !IsCatchingUp;
+
+    /// <summary>While bringing the pull request up to date is being set up: a second click is no second one.</summary>
+    public bool IsCatchingUp
+    {
+        get => _catchingUp;
+        set
+        {
+            if (Set(ref _catchingUp, value)) RefreshCommands();
+        }
+    }
+
+    /// <summary>The state in the head is good: done, and nothing about its pull request needs the user.</summary>
+    public bool IsGood => IsDone && !ShowsConflicts;
+
+    /// <summary>The state in the head asks for the user: an answer, or the conflicts of its pull request.</summary>
+    public bool IsAsking => IsWaiting || ShowsConflicts;
 
     /// <summary>What the page calls the run: the task, until the pull request has a better name for it.</summary>
     public string Heading => PrTitle.Length > 0 ? PrTitle : Title;
@@ -742,6 +791,9 @@ public sealed partial class RunViewModel : Observable
     /// <summary>Takes the run up again where it stopped, as the same run.</summary>
     public Command Resume { get; }
 
+    /// <summary>Resolves the conflicts of the pull request: brings it up to date with the branch it goes to.</summary>
+    public Command CatchUp { get; }
+
     /// <summary>Back from the run to the list of all runs and the field for a task.</summary>
     public Command NewRun { get; }
 
@@ -771,13 +823,13 @@ public sealed partial class RunViewModel : Observable
     public bool NeedsYou => _row.NeedsYou;
 
     /// <summary>A row that waits for an answer, set off in the color of waiting.</summary>
-    public bool RowAsks => NeedsYou && IsWaiting;
+    public bool RowAsks => NeedsYou && IsAsking;
 
     /// <summary>A row of a run that failed unseen, set off in the color of failing.</summary>
     public bool RowFailed => NeedsYou && IsBad;
 
     /// <summary>A row of a run that was done unseen, set off in the color of success, to be looked at once.</summary>
-    public bool RowDone => NeedsYou && IsDone;
+    public bool RowDone => NeedsYou && IsGood;
 
     /// <summary>Who has the last word in the row: the agent at work or asking, the user, or how the run ended.</summary>
     public string Speaker => _row.Speaker;
@@ -845,6 +897,12 @@ public sealed partial class RunViewModel : Observable
                 StageMark.Stop,
                 null,
                 0),
+            _ when ShowsConflicts => (
+                "Pull request",
+                $"{PrName()} has conflicts with {_state.BaseBranch} · Resolve conflicts brings it up to date",
+                StageMark.Alert,
+                null,
+                0),
             _ => Finished(last),
         };
 
@@ -852,7 +910,8 @@ public sealed partial class RunViewModel : Observable
         var elapsed = IsRunning ? Durations.Short(_state.Stages.Sum(stage => stage.Elapsed)) : "";
 
         // One that was interrupted waits for the user to resume or abort it, seen or not.
-        var needsYou = IsWaiting || Kind == RunKind.Interrupted || (IsUnseen && (IsDone || IsBad));
+        // So does a pull request with conflicts, until they are resolved: it cannot be merged as it stands.
+        var needsYou = IsWaiting || Kind == RunKind.Interrupted || ShowsConflicts || (IsUnseen && (IsDone || IsBad));
         return new Row(Kind, said.Speaker, FirstLine(said.Text), said.Mark, said.Agent, said.Badge, when, Durations.When(when, now), elapsed, needsYou);
     }
 
@@ -1127,6 +1186,9 @@ public sealed partial class RunViewModel : Observable
     }
 
     /// <summary>What came out of a run that is done, in a sentence: what the checks found, and where the result is.</summary>
+    /// <summary>"PR #7", or "The pull request" where its address has no number.</summary>
+    private string PrName() => PullRequest().Match(PrUrl) is { Success: true } pull ? $"PR #{pull.Groups[1].Value}" : "The pull request";
+
     private string Summary()
     {
         var parts = new List<string>();
@@ -1153,6 +1215,14 @@ public sealed partial class RunViewModel : Observable
                 RunStatus.Aborted => RunKind.Aborted,
                 _ => RunKind.Failed,
             };
+
+        // A run at work again, as one that brings its pull request up to date, has changed it since
+        // GitHub was asked: the next question says whether conflicts are left.
+        if (IsActive && _conflicts)
+        {
+            _conflicts = false;
+            Raise(nameof(HasConflicts), nameof(ShowsConflicts), nameof(IsGood), nameof(IsAsking), nameof(OutcomeTitle));
+        }
 
         var current = _state.Current;
         var currentName = current.Id == StageId.Publish ? "PR" : current.Id.ToString();
@@ -1187,6 +1257,7 @@ public sealed partial class RunViewModel : Observable
         {
             RunKind.Running when _state.Stages.IndexOf(current) is >= 0 and var at => Stages[at].Caption,
             RunKind.Waiting => $"Waits for you · {currentName}",
+            RunKind.Done when ShowsConflicts => $"{PrName()} · conflicts",
             RunKind.Done when PullRequest().Match(PrUrl) is { Success: true } pull => $"Done · PR #{pull.Groups[1].Value}",
             RunKind.Running or RunKind.Done => StatusLabel,
             _ => StatusText,
@@ -1206,6 +1277,10 @@ public sealed partial class RunViewModel : Observable
         OutcomeText = Kind switch
         {
             RunKind.Done when _state.IsAnswer => "The answer is above. Write below to have something of it done.",
+            RunKind.Done when ShowsConflicts =>
+                $"{PrName()} has conflicts with {_state.BaseBranch}: what was merged there since it was opened changes the same lines, "
+                + "so it cannot be merged as it stands. Resolve conflicts has the implementer merge that in and resolve them; where that "
+                + $"changes the change, the review and the report follow again, and the pull request gets the new commits.\n\n{Summary()}",
             RunKind.Done => Summary(),
             RunKind.Aborted => $"The run was aborted. Its branch {_state.Branch} keeps what was committed.",
             RunKind.Failed or RunKind.Interrupted when MessageIsBad => Message,
@@ -1232,9 +1307,10 @@ public sealed partial class RunViewModel : Observable
 
     private void RefreshCommands()
     {
-        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry), nameof(CanResume), nameof(CanSay), nameof(ShowsInput), nameof(OpenActLabel), nameof(HasOpen), nameof(HasFilters), nameof(HasOutcome), nameof(ShowsOutcome));
+        Raise(nameof(CanAbort), nameof(ShowsAbort), nameof(CanPublish), nameof(IsActive), nameof(IsEnded), nameof(IsHosted), nameof(CanRetry), nameof(CanResume), nameof(CanSay), nameof(ShowsInput), nameof(OpenActLabel), nameof(HasOpen), nameof(HasFilters), nameof(HasOutcome), nameof(ShowsOutcome), nameof(CanCatchUp));
         Retry.Refresh();
         Resume.Refresh();
+        CatchUp.Refresh();
         Send.Refresh();
         AskAbort.Refresh();
         Abort.Refresh();

@@ -133,6 +133,37 @@ internal sealed class FakeQueue : HttpMessageHandler
         new(status) { Content = new StringContent(JsonSerializer.Serialize(value, Json.Line)) };
 }
 
+/// <summary>
+/// Plays gh for the pull requests of the runs: whether they are open and have conflicts, and their
+/// new text. The widget of every test has one, so that no test asks GitHub.
+/// </summary>
+internal sealed class FakeGh
+{
+    public const string Url = "https://github.com/example/repo/pull/1";
+
+    /// <summary>OPEN, MERGED or CLOSED.</summary>
+    public string State { get; set; } = "OPEN";
+
+    /// <summary>MERGEABLE, CONFLICTING or UNKNOWN.</summary>
+    public string Mergeable { get; set; } = "MERGEABLE";
+
+    /// <summary>The first two words of each call, such as "pr list".</summary>
+    public List<string> Calls { get; } = [];
+
+    public Task<ProcResult> RunAsync(IReadOnlyList<string> args, string directory, CancellationToken ct)
+    {
+        lock (Calls) Calls.Add(string.Join(' ', args.Take(2)));
+        var open = State == "OPEN";
+        return Task.FromResult(args switch
+        {
+            ["pr", "list", ..] => new ProcResult(0, open ? $$"""[{"url":"{{Url}}","mergeable":"{{Mergeable}}"}]""" : "[]", ""),
+            ["pr", "view", Url, ..] => new ProcResult(0, $$"""{"state":"{{State}}","mergeable":"{{Mergeable}}"}""", ""),
+            ["pr", "edit", Url, ..] => new ProcResult(0, "", ""),
+            _ => new ProcResult(1, "", $"unexpected: gh {string.Join(' ', args)}"),
+        });
+    }
+}
+
 /// <summary>Plays all four agents: asks one question, writes a file, finds nothing, writes a pull request.</summary>
 internal sealed class FakeAgent : IAgentRunner
 {

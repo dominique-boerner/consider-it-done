@@ -33,6 +33,7 @@ public sealed class WidgetTests : IDisposable
     private readonly FakeApp _app = new();
     private readonly FakeSettingsStore _settings = new();
     private readonly FakeOverlayState _overlay = new();
+    private readonly FakeGh _gh = new();
 
     public WidgetTests()
     {
@@ -1100,6 +1101,110 @@ public sealed class WidgetTests : IDisposable
         var ended = _store.Load(crashed.Id)!;
         Assert.Equal((StageStatus.Failed, "aborted"), (ended.Stage(StageId.Analysis).Status, ended.Stage(StageId.Analysis).Detail));
         Assert.False(ended.CanResume);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_pull_request_with_conflicts_puts_its_run_at_the_top_until_they_are_resolved() => Headless.Run(async () =>
+    {
+        // A run that is done and whose pull request is open; then another pull request is merged.
+        var git = new Git(_repo);
+        var remote = new Git(Path.Combine(_root, "remote.git"));
+        await git.RunAsync(default, "clone", "-q", "--bare", _repo, Path.Combine(_root, "remote.git"));
+        await git.RunAsync(default, "remote", "add", "origin", Path.Combine(_root, "remote.git"));
+        await git.RunAsync(default, "fetch", "-q", "origin");
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", default);
+        File.WriteAllText(Path.Combine(state.WorktreePath, "greeting.txt"), "hello\n");
+        await new Git(state.WorktreePath).CommitAllAsync("Add greeting", default);
+        await git.RunAsync(default, "push", "-q", "origin", state.Branch);
+        await Worktrees.RemoveAsync(state, default);
+        foreach (var stage in state.Stages) stage.Status = StageStatus.Done;
+        state.Status = RunStatus.Done;
+        state.PrUrl = FakeGh.Url;
+        state.PrTitle = "Add greeting";
+        _store.Write(state.Id, "pr.md", "## Summary\n\nAdds a greeting.\n");
+        _store.Save(state);
+        File.WriteAllText(Path.Combine(_repo, "other.txt"), "other\n");
+        await git.CommitAllAsync("Add another file", default);
+        await git.RunAsync(default, "push", "-q", "origin", "main");
+        var tip = await git.LineAsync(default, "rev-parse", "HEAD");
+
+        _gh.Mergeable = "CONFLICTING";
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 1, "the run on disk");
+        var run = page.Runs.Single();
+
+        // GitHub says that its pull request has conflicts: the run is at the top, tinted as one that
+        // asks, and so is the status bar.
+        await widget.CheckPullRequestsAsync();
+        await Headless.Until(() => run.ShowsConflicts, "GitHub to say that the pull request has conflicts");
+        Assert.Same(run, Assert.Single(page.Attention));
+        Assert.True(run.RowAsks);
+        Assert.False(run.RowDone);
+        Assert.Equal(("Pull request", "PR #1 has conflicts with main · Resolve conflicts brings it up to date"), (run.Speaker, run.Preview));
+        Assert.Equal(WidgetSeverity.Warning, widget.Status!.Severity);
+        Assert.Contains(widget.Alerts, alert => alert.Title == "A pull request has conflicts: Add greeting");
+        Headless.Settle();
+        Assert.Contains("PR #1 has conflicts with main · Resolve conflicts brings it up to date", window.Texts());
+        Headless.Picture(window, "conflicts-list");
+
+        // Opened, it says what that means, with the way to resolve them in its head and at its end.
+        run.Select.Execute(null);
+        Headless.Settle();
+        Assert.Equal("PR #1 · conflicts", run.Chip);
+        Assert.Equal("Conflicts", run.OutcomeTitle);
+        Assert.StartsWith("PR #1 has conflicts with main: what was merged there since it was opened changes the same lines", run.OutcomeText);
+        Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "CatchUpButton").IsEffectivelyVisible);
+        Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible && button.Content as string == "Resolve conflicts"));
+        AssertIconsFromTheFont(window);
+        Headless.Picture(window, "conflicts");
+
+        // Resolve conflicts brings it up to date here. What came in fits, so the merge goes to the pull
+        // request as it is, without another review. A second click brings it up to date once.
+        run.CatchUp.Execute(null);
+        run.CatchUp.Execute(null);
+        await Headless.Until(
+            () => _gh.Calls.Contains("pr edit") && run.Kind == RunKind.Done,
+            "the pull request brought up to date",
+            () => $"{run.State.Status}: {run.State.Error} {run.PublishError}");
+        Assert.Equal(["fix"], _agent.Calls);
+        Assert.Single(_gh.Calls, call => call == "pr edit");
+        Assert.Equal(0, (await remote.TryRunAsync(default, "merge-base", "--is-ancestor", tip, state.Branch)).Code);
+        Assert.False(run.ShowsConflicts);
+        Assert.False(run.CanCatchUp);
+        await Headless.Until(
+            () => run.Conversation.Items.OfType<NoteMessage>().Any(note => note.Text == "Brought the branch up to date: 1 commit came in on origin/main, and it was merged without a conflict."),
+            "the note that it was brought up to date");
+
+        // What GitHub said before the run did that is older than it, and brings no conflicts back.
+        var conflicting = new Dictionary<string, IReadOnlyDictionary<string, Mergeable>>
+        {
+            [run.State.RepoPath] = new Dictionary<string, Mergeable> { [FakeGh.Url] = Mergeable.Conflicting },
+        };
+        page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(-5));
+        Assert.False(run.ShowsConflicts);
+        _gh.Mergeable = "MERGEABLE";
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
+
+        // A pull request that was merged meanwhile is not brought up to date: the run says why and stays as it was.
+        page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(1));
+        Assert.True(run.CanCatchUp);
+        _gh.State = "MERGED";
+        run.CatchUp.Execute(null);
+        await Headless.Until(() => run.PublishError.Length > 0, "the reason");
+        Assert.Equal("The pull request was merged: there is nothing to bring up to date.", run.PublishError);
+        Assert.Equal(["fix"], _agent.Calls);
+        Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
+
+        // GitHub no longer lists it among the open ones, so the next question takes the conflicts away.
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
 
         window.Close();
         await widget.StopAsync(default);
@@ -2219,9 +2324,10 @@ public sealed class WidgetTests : IDisposable
         window.Close();
     });
 
-    private CidWidget Widget()
+    /// <param name="queue">The queue of the team it speaks to, where the test has one.</param>
+    private CidWidget Widget(FakeQueue? queue = null)
     {
-        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent);
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
 
         // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
         widget.Page.PastedDir = Path.Combine(_root, "pasted");
@@ -2249,9 +2355,6 @@ public sealed class WidgetTests : IDisposable
     // ---- The queue ---------------------------------------------------------------------------
 
     private const string QueueAddress = "https://queue.example.invalid";
-
-    /// <summary>The widget with a played queue in place of the one of the team.</summary>
-    private CidWidget Widget(FakeQueue queue) => new(_overlay, _settings, _commands, _app, _store, _ => _agent, new HttpClient(queue));
 
     /// <summary>Gives the repository a remote, as the clone of a team has; its address is what the tasks of the queue name.</summary>
     private async Task<string> WithRemoteAsync()
