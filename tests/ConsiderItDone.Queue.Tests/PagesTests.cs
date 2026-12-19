@@ -6,6 +6,7 @@ using ConsiderItDone.Queue.Components.Pages;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using static ConsiderItDone.Queue.Tests.Acting;
 
 namespace ConsiderItDone.Queue.Tests;
 
@@ -120,7 +121,7 @@ public sealed class PagesTests : IDisposable
         Assert.Empty(page.FindAll($"#task-{invoice.Id} button"));
         Assert.Equal("1", page.Find("#open-count").TextContent);
 
-        page.Find($"#task-{greeting.Id} button.take").Click();
+        Act(() => page.Find($"#task-{greeting.Id} button.take").Click());
 
         // Assigned to whoever is signed in; their runner starts it.
         var assigned = Store.Get(greeting.Id)!;
@@ -138,12 +139,12 @@ public sealed class PagesTests : IDisposable
         Assert.Empty(kim.FindAll($"#task-{invoice.Id}"));
 
         // Given back while no machine took it: open again, on Kim's page as well, which is open meanwhile.
-        page.Find($"#task-{greeting.Id} button.withdraw").Click();
+        Act(() => page.Find($"#task-{greeting.Id} button.withdraw").Click());
         Assert.Equal(QueueTaskStatus.Open, Store.Get(greeting.Id)!.Status);
         kim.WaitForAssertion(() => Assert.Single(kim.FindAll($"#task-{greeting.Id} button.take")));
 
         // Taken by Kim: Alex's page, open meanwhile, no longer offers it.
-        kim.Find($"#task-{greeting.Id} button.take").Click();
+        Act(() => kim.Find($"#task-{greeting.Id} button.take").Click());
         Assert.Equal(Kim.Id, Store.Get(greeting.Id)!.Person);
         page.WaitForAssertion(() => Assert.Contains("Kim Example has it", page.Find($"#task-{greeting.Id} .who").TextContent));
         Assert.Empty(page.FindAll($"#task-{greeting.Id} button"));
@@ -159,9 +160,9 @@ public sealed class PagesTests : IDisposable
         // Nothing written: nothing to send.
         Assert.True(page.Find("#send").HasAttribute("disabled"));
 
-        page.Find("#repository").Change(Remotes.Normal(Web));
-        page.Find("#task").Input("# Trim empty lines\n\nLines of only spaces count as empty.");
-        page.Find("#send").Click();
+        Act(() => page.Find("#repository").Change(Remotes.Normal(Web)));
+        Act(() => page.Find("#task").Input("# Trim empty lines\n\nLines of only spaces count as empty."));
+        Act(() => page.Find("#send").Click());
 
         var task = Assert.Single(Store.List());
         Assert.Equal((Remotes.Normal(Web), "Trim empty lines", "Lines of only spaces count as empty."), (task.Repository, task.Title, task.Text));
@@ -170,8 +171,8 @@ public sealed class PagesTests : IDisposable
         Assert.Contains("Its run starts on alex-laptop.", page.Find("#said").TextContent);
 
         // Ctrl+Enter sends as the button does.
-        page.Find("#task").Input("Say hello");
-        page.Find("#task").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true });
+        Act(() => page.Find("#task").Input("Say hello"));
+        Act(() => page.Find("#task").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true }));
         Assert.Equal(2, Store.List().Count);
     }
 
@@ -225,7 +226,7 @@ public sealed class PagesTests : IDisposable
         using var kims = Pages(Kim);
         Assert.Empty(kims.Render<Home>().FindAll(".run"));
 
-        page.Find(".search input").Input("invoice");
+        Act(() => page.Find(".search input").Input("invoice"));
         Assert.Equal("/runs/run-works", Assert.Single(page.FindAll(".run")).GetAttribute("href"));
     }
 

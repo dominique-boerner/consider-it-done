@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using static ConsiderItDone.Queue.Tests.Acting;
 
 namespace ConsiderItDone.Queue.Tests;
 
@@ -260,7 +261,7 @@ public sealed class LoginTests : IDisposable
         Assert.Contains("alex-new-laptop", page.Find("#found").TextContent);
         Assert.Contains("asks to join as Alex Example", page.Find("#found").TextContent);
         Assert.Contains("takes the place of alex-laptop", page.Find("#found").TextContent);
-        page.Find("#confirm").Click();
+        Act(() => page.Find("#confirm").Click());
 
         Assert.Contains("alex-new-laptop is joined as Alex Example", page.Find("#joined").TextContent);
         Assert.NotNull(await QueueLogin.WaitAsync(_http, Server, started, TimeProvider.System, default));
@@ -274,7 +275,7 @@ public sealed class LoginTests : IDisposable
         var page = pages.Render<Device>();
         Assert.Empty(page.FindAll("#unknown"));
 
-        page.Find("#code").Input("BBBB-BBBB");
+        Act(() => page.Find("#code").Input("BBBB-BBBB"));
         page.Find("form").Submit();
 
         Assert.Contains("No login waits under that code", page.Find("#unknown").TextContent);
@@ -301,7 +302,7 @@ public sealed class LoginTests : IDisposable
         {
             var page = pages.Render<MachinePage>();
             Assert.Contains("Everyone's machines", page.Markup);
-            page.Find("button[aria-label='Withdraw kim-laptop']").Click();
+            Act(() => page.Find("button[aria-label='Withdraw kim-laptop']").Click());
             Assert.DoesNotContain("kim-laptop", page.Markup);
             Assert.Contains("alex-laptop", page.Markup);
         }

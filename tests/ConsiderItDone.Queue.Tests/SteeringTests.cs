@@ -5,6 +5,7 @@ using ConsiderItDone.Queue.Components.Pages;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using static ConsiderItDone.Queue.Tests.Acting;
 
 namespace ConsiderItDone.Queue.Tests;
 
@@ -98,9 +99,9 @@ public sealed class SteeringTests : IAsyncDisposable
         // Not all answered yet: nothing to send.
         Assert.True(page.Find("#answer").HasAttribute("disabled"));
 
-        page.FindAll(".question input[type=radio]")[1].Change(true);
-        page.FindAll(".question input[type=text]")[1].Input("Whoever starts the program");
-        page.Find("#answer").Click();
+        Act(() => page.FindAll(".question input[type=radio]")[1].Change(true));
+        Act(() => page.FindAll(".question input[type=text]")[1].Input("Whoever starts the program"));
+        Act(() => page.Find("#answer").Click());
 
         page.WaitForAssertion(() => Assert.Single(runner.Answers));
         Assert.Equal(("run-1", "p1"), (runner.Answers[0].RunId, runner.Answers[0].PromptId));
@@ -129,8 +130,8 @@ public sealed class SteeringTests : IAsyncDisposable
         // Nothing said on what should change: it cannot be sent back.
         Assert.True(page.Find("#revise").HasAttribute("disabled"));
 
-        page.Find("#prompt textarea").Input("Also a farewell.");
-        page.Find("#revise").Click();
+        Act(() => page.Find("#prompt textarea").Input("Also a farewell."));
+        Act(() => page.Find("#revise").Click());
         page.WaitForAssertion(() => Assert.Single(runner.Answers));
         Assert.Equal(new PlanDecision(PlanChoice.Revise, "Also a farewell."), Read<PlanDecision>(runner.Answers[0]));
 
@@ -138,7 +139,7 @@ public sealed class SteeringTests : IAsyncDisposable
         await runner.RunAsync("run-1", RunStatus.Waiting, Asks(RunPrompt.Plan, new AnalysisResult { Understanding = "Both.", Plan = ["Add both."] }, "p2"));
         page.WaitForAssertion(() => Assert.Contains("Both.", page.Find("#prompt").TextContent));
         Assert.Equal("", page.Find("#prompt textarea").GetAttribute("value") ?? "");
-        page.Find("#approve").Click();
+        Act(() => page.Find("#approve").Click());
         page.WaitForAssertion(() => Assert.Equal(2, runner.Answers.Count));
         Assert.Equal(("p2", PlanChoice.Approve), (runner.Answers[1].PromptId, Read<PlanDecision>(runner.Answers[1]).Choice));
     }
@@ -156,35 +157,35 @@ public sealed class SteeringTests : IAsyncDisposable
 
         Assert.Contains("1 finding is left open after 3 rounds", page.Find("#prompt-title").TextContent);
         Assert.Contains("greeting.py:2", page.Find(".findings").TextContent);
-        page.Find("#another-round").Click();
+        Act(() => page.Find("#another-round").Click());
         page.WaitForAssertion(() => Assert.Single(runner.Answers));
         Assert.Equal(EscalationChoice.AnotherRound, Read<Chosen<EscalationChoice>>(runner.Answers[0]).Choice);
 
         await runner.RunAsync("run-1", RunStatus.Waiting, Asks(RunPrompt.Publish, new PrDraft { Title = "Add a greeting", Body = "## Summary\n\nGreets.", RetestSteps = 1 }, "p2"));
         page.WaitForAssertion(() => Assert.Contains("Add a greeting", page.Find("#prompt-title").TextContent));
         Assert.Contains("1 step is left for you to retest.", page.Find("#prompt").TextContent);
-        page.Find("#keep-local").Click();
+        Act(() => page.Find("#keep-local").Click());
         page.WaitForAssertion(() => Assert.Equal(2, runner.Answers.Count));
         Assert.Equal(PublishChoice.KeepLocal, Read<Chosen<PublishChoice>>(runner.Answers[1]).Choice);
 
         await runner.RunAsync("run-1", RunStatus.Waiting, Asks(RunPrompt.Permission, new PermissionQuestion(StageId.Implementation, "implementer", "Bash", "curl https://example.com", "Fetches a page."), "p3"));
         page.WaitForAssertion(() => Assert.Contains("Implementer wants to use Bash", page.Find("#prompt-title").TextContent));
         Assert.Equal("curl https://example.com", page.Find("#prompt .subject code").TextContent);
-        page.Find("#prompt input[type=text]").Input("Not on this machine.");
-        page.Find("#refuse").Click();
+        Act(() => page.Find("#prompt input[type=text]").Input("Not on this machine."));
+        Act(() => page.Find("#refuse").Click());
         page.WaitForAssertion(() => Assert.Equal(3, runner.Answers.Count));
         Assert.Equal(new PermissionAnswer(false, "Not on this machine."), Read<PermissionAnswer>(runner.Answers[2]));
 
         await runner.RunAsync("run-1", RunStatus.Waiting, Asks(RunPrompt.Permission, new PermissionQuestion(StageId.Implementation, "implementer", "Bash", "dotnet test", ""), "p4"));
         page.WaitForAssertion(() => Assert.Equal("dotnet test", page.Find("#prompt .subject code").TextContent));
-        page.Find("#allow-run").Click();
+        Act(() => page.Find("#allow-run").Click());
         page.WaitForAssertion(() => Assert.Equal(4, runner.Answers.Count));
         Assert.Equal(new PermissionAnswer(true, "", ForTheRun: true), Read<PermissionAnswer>(runner.Answers[3]));
 
         await runner.RunAsync("run-1", RunStatus.Waiting, Asks(RunPrompt.Rule, new RuleAsked { Rule = "Test the empty input." }, "p5"));
         page.WaitForAssertion(() => Assert.Equal("Test the empty input.", page.Find("#prompt textarea").GetAttribute("value")));
-        page.Find("#prompt textarea").Input("Test the empty input of every function.");
-        page.Find("#keep-rule").Click();
+        Act(() => page.Find("#prompt textarea").Input("Test the empty input of every function."));
+        Act(() => page.Find("#keep-rule").Click());
         page.WaitForAssertion(() => Assert.Equal(5, runner.Answers.Count));
         Assert.Equal(new RuleDecision(true, "Test the empty input of every function."), Read<RuleDecision>(runner.Answers[4]));
 
@@ -201,7 +202,7 @@ public sealed class SteeringTests : IAsyncDisposable
         using var pages = Pages();
         var page = Page(pages);
 
-        page.Find("#approve").Click();
+        Act(() => page.Find("#approve").Click());
 
         page.WaitForAssertion(() => Assert.Equal("The run does not ask that any more.", page.Find("#run-said").TextContent));
         Assert.NotEmpty(page.FindAll("#prompt"));
@@ -209,7 +210,7 @@ public sealed class SteeringTests : IAsyncDisposable
         // The machine is gone: said, and the card stays for when it is back.
         await runner.Connection.StopAsync();
         page.WaitForAssertion(() => Assert.Contains("off", page.Find("#machine").ClassList));
-        page.Find("#approve").Click();
+        Act(() => page.Find("#approve").Click());
         page.WaitForAssertion(() => Assert.Equal(Runners.NotConnected, page.Find("#run-said").TextContent));
     }
 
@@ -223,12 +224,12 @@ public sealed class SteeringTests : IAsyncDisposable
         // At work: a message to its agent, and Abort.
         Assert.Equal(["Abort"], page.FindAll("#run-acts button").Select(button => button.TextContent));
         Assert.True(page.Find("#say-send").HasAttribute("disabled"));
-        page.Find("#say").Input("Use British spelling.");
-        page.Find("#say-send").Click();
+        Act(() => page.Find("#say").Input("Use British spelling."));
+        Act(() => page.Find("#say-send").Click());
         page.WaitForAssertion(() => Assert.Single(runner.Commands));
         Assert.Equal((RunCommand.Say, "Use British spelling.", "run-1"), (runner.Commands[0].Verb, runner.Commands[0].Text, runner.Commands[0].RunId));
         page.WaitForAssertion(() => Assert.Equal("", page.Find("#say").GetAttribute("value") ?? ""));
-        page.Find("#do-abort").Click();
+        Act(() => page.Find("#do-abort").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Abort, runner.Commands.Last().Verb));
 
         // Aborted: started anew, and nothing to write to.
@@ -241,7 +242,7 @@ public sealed class SteeringTests : IAsyncDisposable
         // Interrupted, as after the runner was stopped: resumed, started anew or ended.
         await runner.RunAsync("run-1", RunStatus.Running, more: report => (report.Active, report.Interrupted) = (false, true));
         page.WaitForAssertion(() => Assert.Equal(["Resume", "Retry", "End it"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
-        page.Find("#do-resume").Click();
+        Act(() => page.Find("#do-resume").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Resume, runner.Commands.Last().Verb));
 
         // Done and kept local: pushed from here. A message takes it up again.
@@ -249,21 +250,21 @@ public sealed class SteeringTests : IAsyncDisposable
         page.WaitForAssertion(() => Assert.Equal(["Push and open pull request"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
         Assert.Contains("status-done", page.Find("#run-state").ClassList);
         Assert.Contains("Kept local", page.Find("#ended").TextContent);
-        page.Find("#say").Input("Are empty lines trimmed?");
-        page.Find("#say").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true });
+        Act(() => page.Find("#say").Input("Are empty lines trimmed?"));
+        Act(() => page.Find("#say").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true }));
         page.WaitForAssertion(() => Assert.Equal((RunCommand.Say, "Are empty lines trimmed?"), (runner.Commands.Last().Verb, runner.Commands.Last().Text)));
 
         // Done with a pull request: brought up to date with what was merged since.
         await runner.RunAsync("run-1", RunStatus.Done, more: report => report.State.PrUrl = "https://github.com/team/shop/pull/53");
         page.WaitForAssertion(() => Assert.Equal(["Resolve conflicts"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
         Assert.Contains("PR #53 is open", page.Find("#ended").TextContent);
-        page.Find("#do-update").Click();
+        Act(() => page.Find("#do-update").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Update, runner.Commands.Last().Verb));
 
         // What the machine cannot do is said, and what was typed stays.
         runner.Says = "The pull request is merged already.";
-        page.Find("#say").Input("One more thing.");
-        page.Find("#say-send").Click();
+        Act(() => page.Find("#say").Input("One more thing."));
+        Act(() => page.Find("#say-send").Click());
         page.WaitForAssertion(() => Assert.Equal("The pull request is merged already.", page.Find("#run-said").TextContent));
         Assert.Equal("One more thing.", page.Find("#say").GetAttribute("value"));
     }
