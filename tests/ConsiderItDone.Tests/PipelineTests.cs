@@ -2291,6 +2291,28 @@ public sealed class PipelineTests : IDisposable
         Assert.Single(_store.ReadJournal(state.Id), entry => entry.Text == "The task came with 1 image: mockup.png.");
     }
 
+    [Fact]
+    public async Task An_image_deleted_from_the_folder_of_the_run_is_named_to_no_agent()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct, attachments: [Image("mockup.png"), Image("flow.png")]);
+        var folder = _store.AttachmentsDir(state.Id);
+        File.Delete(Path.Combine(folder, "flow.png"));
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // The run goes on with the image that is left, and no agent is sent to look for one that is not there.
+        Assert.Null(state.Error);
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal([Path.Combine(folder, "mockup.png")], _store.Attachments(state));
+        var told = new[] { "analysis", "implementation", "review" }.Select(name => agent.Calls.First(c => c.Name == name));
+        Assert.All(told, call =>
+        {
+            Assert.Contains(Path.Combine(folder, "mockup.png"), call.Prompt);
+            Assert.DoesNotContain(Path.Combine(folder, "flow.png"), call.Prompt);
+        });
+    }
+
     /// <summary>A small PNG, written where a user keeps a mockup. The pipeline copies it and never decodes it.</summary>
     private string Image(string name, string folder = "pictures", byte mark = 0)
     {

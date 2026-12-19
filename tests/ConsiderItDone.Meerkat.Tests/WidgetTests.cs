@@ -268,6 +268,10 @@ public sealed class WidgetTests : IDisposable
         Assert.All(kept, path => Assert.True(File.Exists(path)));
         Assert.False(File.Exists(Path.Combine(run.State.WorktreePath, "mockup.png")));
 
+        // What the user chose stays where it was.
+        Assert.True(File.Exists(mockup));
+        Assert.True(File.Exists(flow));
+
         // The conversation opens with the task and its images, small, each opened with a click.
         run.Select.Execute(null);
         await Headless.Until(() => page.Selected?.Conversation.Items.Count > 1, "the conversation");
@@ -298,7 +302,15 @@ public sealed class WidgetTests : IDisposable
     {
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
         var widget = Widget();
+        var page = widget.Page;
+
+        // What an earlier session pasted and never sent is deleted when Meerkat starts.
+        var stale = Path.Combine(page.PastedDir, "stale", "pasted.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllBytes(stale, [1, 2, 3]);
         await widget.StartAsync(default);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(stale)));
+
         var window = Headless.Show(widget.View);
         var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
         var input = window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TaskInput");
@@ -308,18 +320,38 @@ public sealed class WidgetTests : IDisposable
         using var screenshot = new Bitmap(Mockup("screenshot.png", Colors.SteelBlue));
         await clipboard.SetBitmapAsync(screenshot);
         input.Paste();
-        await Headless.Until(() => widget.Page.Images.Count == 1, "the pasted picture");
-        var pasted = widget.Page.Images[0];
+        await Headless.Until(() => page.Images.Count == 1, "the pasted picture");
+        var pasted = page.Images[0];
         Assert.Equal("pasted.png", pasted.Name);
         Assert.True(File.Exists(pasted.Path));
-        Assert.Equal("", widget.Page.TaskText);
+        Assert.Equal(page.PastedDir, Path.GetDirectoryName(Path.GetDirectoryName(pasted.Path)));
+        Assert.Equal("", page.TaskText);
 
         // Text is pasted as text, and attaches nothing.
         await clipboard.SetTextAsync("Lay the settings out as in the screenshot");
         input.Paste();
-        await Headless.Until(() => widget.Page.TaskText == "Lay the settings out as in the screenshot", "the pasted text");
-        Assert.Same(pasted, Assert.Single(widget.Page.Images));
+        await Headless.Until(() => page.TaskText == "Lay the settings out as in the screenshot", "the pasted text");
+        Assert.Same(pasted, Assert.Single(page.Images));
 
+        // Taken away with ×, the picture is deleted: nothing else refers to it.
+        pasted.Remove.Execute(null);
+        Assert.Empty(page.Images);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(pasted.Path)));
+
+        // Pasted again and sent, the run keeps a copy of its own, and the pasted one is deleted.
+        await clipboard.SetBitmapAsync(screenshot);
+        input.Paste();
+        await Headless.Until(() => page.Images.Count == 1, "the picture pasted again");
+        var again = page.Images[0];
+        Assert.NotEqual(pasted.Path, again.Path);
+        page.Start.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 1 && page.Images.Count == 0, "the run with the pasted picture");
+        var run = Assert.Single(page.Runs);
+        Assert.Equal(["pasted.png"], run.State.Attachments);
+        Assert.True(File.Exists(Path.Combine(_store.AttachmentsDir(run.Id), "pasted.png")));
+        Assert.Empty(Directory.GetDirectories(page.PastedDir));
+
+        await Headless.Until(() => page.Attention.Any(r => r.Prompt is QuestionsPrompt), "the question of the analyst");
         window.Close();
         await widget.StopAsync(default);
     });
@@ -367,7 +399,11 @@ public sealed class WidgetTests : IDisposable
         var mockup = Mockup("mockup.png", Colors.SteelBlue);
         var broken = Path.Combine(_root, "broken.png");
         File.WriteAllText(broken, "not a picture");
-        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Lay the settings out as in the mockup", default, attachments: [mockup, broken]);
+        var gone = Mockup("gone.png", Colors.Gold);
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Lay the settings out as in the mockup", default, attachments: [mockup, gone, broken]);
+
+        // One was deleted from the folder of the run since: it is shown nowhere, and does not keep the run from being tried again.
+        File.Delete(Path.Combine(_store.AttachmentsDir(state.Id), "gone.png"));
         state.Status = RunStatus.Failed;
         state.Error = "The implementer changed nothing.";
         state.Stage(StageId.Analysis).Status = StageStatus.Done;
@@ -389,6 +425,7 @@ public sealed class WidgetTests : IDisposable
         Headless.Settle();
         Assert.Contains("broken.png", window.Texts());
         Assert.DoesNotContain("mockup.png", window.Texts());
+        Assert.DoesNotContain("gone.png", window.Texts());
 
         // Retry: the same task, with the same images.
         failed.Retry.Execute(null);
@@ -2076,7 +2113,14 @@ public sealed class WidgetTests : IDisposable
         window.Close();
     });
 
-    private CidWidget Widget() => new(_overlay, _settings, _commands, _app, _store, _ => _agent);
+    private CidWidget Widget()
+    {
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent);
+
+        // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
+        widget.Page.PastedDir = Path.Combine(_root, "pasted");
+        return widget;
+    }
 
     /// <summary>A picture as a mockup is one, in a folder of its own: a field of color with a bar on it.</summary>
     private string Mockup(string name, Color color)

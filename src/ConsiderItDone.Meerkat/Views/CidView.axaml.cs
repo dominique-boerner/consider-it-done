@@ -78,8 +78,10 @@ public partial class CidView : UserControl
 
             // Not disposed: what was copied within Meerkat is the very picture, and stays on the clipboard.
             if (await clipboard.TryGetBitmapAsync() is not { } bitmap) return;
-            var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "consider-it-done", "pasted", Guid.NewGuid().ToString("N")[..8]));
-            var path = Path.Combine(folder.FullName, "pasted.png");
+
+            // While a run is set up the field takes nothing, so nothing is saved either.
+            if (page.IsStarting) return;
+            var path = page.NewPasted();
             bitmap.Save(path, PngBitmapEncoderOptions.Default);
             page.Attach([path]);
         }

@@ -406,7 +406,12 @@ public sealed class PageViewModel : Observable
             }
 
             if (Images.Any(image => Same(image.Path, path))) continue;
-            Images.Add(new AttachedImage(path, image => Images.Remove(image)));
+            Images.Add(new AttachedImage(path, image =>
+            {
+                if (IsStarting) return;
+                Images.Remove(image);
+                Forget(image);
+            }));
             added = true;
         }
 
@@ -414,6 +419,50 @@ public sealed class PageViewModel : Observable
         else if (refused.Count > 1)
             StartMessage = $"{string.Join(", ", refused.Select(path => $"'{Path.GetFileName(path)}'"))} are not images the agents can look at: {Attachments.Kinds}.";
         else if (added) StartMessage = "";
+    }
+
+    /// <summary>
+    /// Where a picture pasted into the field is saved, each in a folder of its own, until a run has its
+    /// own copy: the folder is deleted when its chip is taken away or its run is started, and what is
+    /// left of earlier sessions when Meerkat starts.
+    /// </summary>
+    internal string PastedDir { get; set; } = Path.Combine(Path.GetTempPath(), "consider-it-done", "pasted");
+
+    /// <summary>A new place to save a pasted picture at.</summary>
+    internal string NewPasted() =>
+        Path.Combine(Directory.CreateDirectory(Path.Combine(PastedDir, Guid.NewGuid().ToString("N")[..8])).FullName, "pasted.png");
+
+    /// <summary>Deletes the pasted pictures that no chip of the field holds: what earlier sessions left behind.</summary>
+    internal void ForgetPasted()
+    {
+        try
+        {
+            if (!Directory.Exists(PastedDir)) return;
+            foreach (var folder in Directory.GetDirectories(PastedDir))
+                if (!Images.Any(image => Same(Path.GetDirectoryName(Path.GetFullPath(image.Path)) ?? "", Path.GetFullPath(folder)))) Delete(folder);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>Deletes an image that was pasted, once nothing needs it any more; one the user chose stays where it is.</summary>
+    private void Forget(AttachedImage image)
+    {
+        var folder = Path.GetDirectoryName(Path.GetFullPath(image.Path));
+        if (folder is not null && Same(Path.GetDirectoryName(folder) ?? "", Path.GetFullPath(PastedDir))) Delete(folder);
+    }
+
+    private static void Delete(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Open in another program: the next start of Meerkat deletes it.
+        }
     }
 
     /// <summary>Opens an image of a run with what the system opens such a file with.</summary>
@@ -564,9 +613,13 @@ public sealed class PageViewModel : Observable
         try
         {
             // The field is the task and its images: both are sent, and both are empty for the next one; a start that fails keeps them.
-            await StartAsync(Repository.Path, TaskText, Images.Select(image => image.Path).ToList());
+            var sent = Images.ToList();
+            await StartAsync(Repository.Path, TaskText, sent.Select(image => image.Path).ToList());
             TaskText = "";
             Images.Clear();
+
+            // The run keeps copies of its own.
+            foreach (var image in sent) Forget(image);
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
