@@ -274,7 +274,11 @@ public static partial class Texts
     /// as a rule of the repository. The rules there are already follow, so that none is proposed twice.
     /// </summary>
     /// <param name="rules">The rules of the repository and of the user, as <see cref="Rules.ForAgents"/> gives them; empty where there are none.</param>
-    public static string Lesson(string rules) =>
+    /// <param name="above">
+    /// The prompt names the rules already, above this section, as it does for a new session of the
+    /// implementer: they are referred to there and not listed again.
+    /// </param>
+    public static string Lesson(string rules, bool above = false) =>
         ("## The lesson in it\n\n"
          + "The run had ended when the user wrote this. Where a request names a fault in what this run built, and you fixed it, "
          + "put the lesson in it in `lesson` of that response: one or two lines, general enough to hold for other changes in this "
@@ -282,8 +286,10 @@ public static partial class Texts
          + "fails leaves both as they were.\" The user decides whether it is kept as a rule of this repository, in `.cid/rules.md`, "
          + "which the implementer and the reviewer of every later run are given.\n\n"
          + "Write it in the language of `.cid/rules.md`, or of the commit history where there is none. Leave `lesson` empty for a "
-         + "question, a new wish, a matter of taste, and for a lesson the rules below already state."
-         + (rules.Trim().Length > 0 ? "\n\n" + rules.Trim() : "\n\nThere are no rules yet."))
+         + "question, a new wish, a matter of taste, and for a lesson that one of the rules there are already states."
+         + (rules.Trim().Length == 0 ? "\n\nThere are no rules yet."
+             : above ? "\n\nThe rules there are stand above, under \"Rules of this repository\"."
+             : "\n\n" + rules.Trim()))
         .ReplaceLineEndings("\n");
 
     /// <summary>A mutant in a line: where, and what was changed to what.</summary>

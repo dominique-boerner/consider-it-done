@@ -1541,11 +1541,13 @@ public sealed class Pipeline
         var before = await _git.LineAsync(ct, "rev-parse", "HEAD");
 
         // Only what is found after the end is asked for its lesson: before it, the run is still at work on its own change.
-        // A text of the user's own without a place for it gets it at its end.
-        var lesson = _afterTheEnd ? Texts.Lesson(Rules.ForAgents(_store, _state.WorktreePath)) : "";
+        // A new session has the rules in its context already, which comes first; a text of the user's own without a
+        // place for the lesson gets it at its end.
+        var rules = _afterTheEnd ? Rules.ForAgents(_store, _state.WorktreePath) : "";
         var fix = await ImplementerCallAsync(
             context =>
             {
+                var lesson = _afterTheEnd ? Texts.Lesson(rules, above: context.Length > 0) : "";
                 var prompt = _prompts.Fill("requests", ("context", context), ("requests", Texts.Requests(requests)), ("lesson", lesson));
                 return lesson.Length == 0 || prompt.Contains(lesson, StringComparison.Ordinal) ? prompt : prompt + "\n\n" + lesson;
             },

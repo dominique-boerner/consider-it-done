@@ -49,7 +49,9 @@ public static class Rules
     /// <summary>
     /// Appends a rule to the rules of the repository, as an item of their list: <c>- </c> before its
     /// first line, and two spaces before each further one. Where there is no file yet, it is made,
-    /// beginning with <see cref="Heading"/>. The file ends with a newline, and its lines with LF.
+    /// beginning with <see cref="Heading"/>, with LF line endings. A file that is there is only
+    /// appended to, in the line endings it has: what people wrote in it stays as it is, byte for
+    /// byte, and so does its history.
     /// </summary>
     /// <param name="root">The worktree of the run: the rule goes into its branch, and comes with its pull request.</param>
     /// <returns>False, and nothing written, where the rule is empty or stands there already.</returns>
@@ -59,27 +61,26 @@ public static class Rules
         if (lines.Count == 0) return false;
 
         var path = RepositoryPath(root);
-        var known = File.Exists(path) ? File.ReadAllText(path).ReplaceLineEndings("\n") : "";
+        var written = File.Exists(path) ? File.ReadAllText(path) : "";
+        var known = written.ReplaceLineEndings("\n");
         var rule = Plain(string.Join(' ', lines));
         if (Stated(known).Contains(rule)) return false;
 
-        var item = "- " + string.Join("\n  ", lines) + "\n";
         var before = known.TrimEnd();
-        string content;
         if (before.Length == 0)
         {
-            content = Heading + "\n" + item;
-        }
-        else
-        {
-            // Below the last rule, the list goes on; below anything else, it begins after a blank line.
-            var last = before[(before.LastIndexOf('\n') + 1)..];
-            var inList = last.TrimStart().StartsWith("- ", StringComparison.Ordinal) || last.TrimStart().StartsWith("* ", StringComparison.Ordinal) || last.StartsWith("  ", StringComparison.Ordinal);
-            content = before + (inList ? "\n" : "\n\n") + item;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, Heading + "\n" + "- " + string.Join("\n  ", lines) + "\n", new UTF8Encoding(false));
+            return true;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, content, new UTF8Encoding(false));
+        // Below the last rule, the list goes on; below anything else, it begins after a blank line.
+        var last = before[(before.LastIndexOf('\n') + 1)..];
+        var inList = last.TrimStart().StartsWith("- ", StringComparison.Ordinal) || last.TrimStart().StartsWith("* ", StringComparison.Ordinal) || last.StartsWith("  ", StringComparison.Ordinal);
+        var newline = written.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var breaks = known[before.Length..].Count(c => c == '\n');
+        var gap = string.Concat(Enumerable.Repeat(newline, Math.Max(0, (inList ? 1 : 2) - breaks)));
+        File.AppendAllText(path, gap + "- " + string.Join(newline + "  ", lines) + newline, new UTF8Encoding(false));
         return true;
     }
 
