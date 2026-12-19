@@ -1950,9 +1950,10 @@ public sealed class WidgetTests : IDisposable
         Assert.StartsWith("cid starts the copy of this plugin", withCli.TerminalState);
         Assert.Equal(TerminalLink.Here, Terminal.State(_store, cli));
 
-        // The switches are left to Meerkat to draw. Approve all is the first, and it is a setting of
-        // cid in the user's configuration, not of the widget.
-        Assert.All(page.Options, option => Assert.IsType<WidgetToggleOption>(option));
+        // The switches are left to Meerkat to draw, and so are the fields for the queue after them.
+        // Approve all is the first, and it is a setting of cid in the user's configuration, not of the widget.
+        Assert.All(page.Options.Take(3), option => Assert.IsType<WidgetToggleOption>(option));
+        Assert.Equal(["Queue address", "Queue token"], page.Options.Skip(3).Select(option => Assert.IsType<WidgetTextOption>(option).Title));
         Assert.Equal("Runs", page.OptionsTitle);
         var approveAll = (WidgetToggleOption)page.Options[0];
         Assert.Equal("Approve all", approveAll.Title);
@@ -2323,9 +2324,10 @@ public sealed class WidgetTests : IDisposable
         window.Close();
     });
 
-    private CidWidget Widget()
+    /// <param name="queue">The queue of the team it speaks to, where the test has one.</param>
+    private CidWidget Widget(FakeQueue? queue = null)
     {
-        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent, _gh.RunAsync);
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
 
         // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
         widget.Page.PastedDir = Path.Combine(_root, "pasted");
@@ -2349,6 +2351,484 @@ public sealed class WidgetTests : IDisposable
         bitmap.Save(path, PngBitmapEncoderOptions.Default);
         return path;
     }
+
+    // ---- The queue ---------------------------------------------------------------------------
+
+    private const string QueueAddress = "https://queue.example.invalid";
+
+    /// <summary>Gives the repository a remote, as the clone of a team has; its address is what the tasks of the queue name.</summary>
+    private async Task<string> WithRemoteAsync()
+    {
+        var remote = Path.Combine(_root, "remote.git");
+        var git = new Git(_repo);
+        await git.RunAsync(default, "clone", "-q", "--bare", _repo, remote);
+        await git.RunAsync(default, "remote", "add", "origin", remote);
+        await git.RunAsync(default, "fetch", "-q", "origin");
+        return remote;
+    }
+
+    private void SetQueue()
+    {
+        CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, QueueAddress);
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+    }
+
+    [Fact]
+    public Task The_queue_lists_its_open_tasks_for_the_repositories_here_and_one_is_taken_only_with_Take() => Headless.Run(async () =>
+    {
+        var remote = await WithRemoteAsync();
+        var queue = new FakeQueue();
+        queue.Tasks.Add(new QueueTask
+        {
+            Id = "t1", Repository = remote, Key = "SHOP-7", Title = "Pay by invoice", Text = "Customers ask for it.\nAll of them.",
+            Link = "https://shop.atlassian.net/browse/SHOP-7", Status = QueueTaskStatus.Open,
+        });
+        queue.Tasks.Add(new QueueTask { Id = "t2", Repository = "https://github.com/team/elsewhere.git", Title = "Not for here", Status = QueueTaskStatus.Open });
+        queue.Tasks.Add(new QueueTask { Id = "t3", Repository = remote, Title = "Taken by Kim", Status = QueueTaskStatus.Taken, TakenBy = "Kim" });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        var section = window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "QueueSection");
+
+        // Without a queue in the configuration there is no section, and nothing is asked.
+        await Headless.Until(() => page.Queue.AskedAt > DateTimeOffset.MinValue, "the queue to be looked for");
+        Assert.False(section.IsEffectivelyVisible);
+        Assert.Empty(queue.Told);
+
+        // The two fields of the settings name it, in the configuration of the user; the section follows at once.
+        var options = widget.Settings.Options.OfType<WidgetTextOption>().ToList();
+        var address = options.Single(option => option.Title == "Queue address");
+        Assert.Equal("An address such as https://queue.example.com.", address.Set("queue.example.invalid"));
+        Assert.Null(options.Single(option => option.Title == "Queue token").Set(" s3cret "));
+        Assert.Null(address.Set(QueueAddress + "/"));
+        Assert.Equal((QueueAddress, "s3cret"), (address.Get(), CidConfig.Load(_store, null).QueueToken));
+
+        // Only the open task for this repository is listed, the one of another repository and the one Kim has are not.
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task of the queue for this repository");
+        Assert.True(section.IsEffectivelyVisible);
+        var entry = page.Queue.Tasks[0];
+        Assert.Equal(("SHOP-7: Pay by invoice", "Customers ask for it.", "repo"), (entry.Heading, entry.Preview, entry.Where));
+        Assert.Contains("IN THE QUEUE", window.Texts());
+        Assert.Contains("SHOP-7: Pay by invoice", window.Texts());
+        entry.OpenLink.Execute(null);
+        Assert.Equal("https://shop.atlassian.net/browse/SHOP-7", _commands.Opened[^1].ToString());
+        Headless.Picture(window, "queue");
+
+        // Listed is not taken: the queue was only asked what is open, and no run began.
+        Assert.All(queue.Told, told => Assert.StartsWith("GET /tasks", told));
+        Assert.Empty(page.Runs);
+        Assert.Empty(_store.List());
+
+        // Take takes it, and starts a run with it, which joins the list and is not brought into view.
+        entry.Take.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 1, "the run of the task");
+        var run = page.Runs[0];
+        Assert.Contains("POST /tasks/t1/take by Test", queue.Told);
+        Assert.Equal(
+            "# SHOP-7: Pay by invoice\n\nCustomers ask for it.\nAll of them.\n\nhttps://shop.atlassian.net/browse/SHOP-7",
+            run.State.Task);
+        var link = _store.Load(run.Id)!.Queue!;
+        Assert.Equal((QueueAddress, "t1", "SHOP-7", "Test"), (link.Server, link.TaskId, link.Key, link.TakenBy));
+        Assert.Null(page.Selected);
+        Assert.True(page.IsComposing);
+        await Headless.Until(() => page.Queue.IsEmpty, "the task to leave the section");
+        Assert.Contains("Nothing open in the queue for your repositories.", window.Texts());
+
+        // Aborted, its run gives it back to the queue.
+        await Headless.Until(() => run.Prompt is QuestionsPrompt, "the question of the analyst");
+        run.Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task to be given back");
+        Assert.Equal(QueueTaskStatus.Open, queue.Tasks[0].Status);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_task_someone_else_took_meanwhile_starts_no_run_and_says_who_has_it() => Headless.Run(async () =>
+    {
+        var remote = await WithRemoteAsync();
+        SetQueue();
+        var queue = new FakeQueue { TakenMeanwhileBy = "Alex" };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Repository = remote, Key = "SHOP-8", Title = "Export", Status = QueueTaskStatus.Open });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task of the queue");
+
+        page.Queue.Tasks[0].Take.Execute(null);
+
+        await Headless.Until(() => page.Queue.HasMessage, "what came of taking it");
+        Assert.Equal("Alex took SHOP-8 meanwhile.", page.Queue.Message);
+        await Headless.Until(() => page.Queue.IsEmpty, "the section to be asked anew");
+        Assert.Contains("Alex took SHOP-8 meanwhile.", window.Texts());
+        Assert.Empty(page.Runs);
+        Assert.Empty(_store.List());
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_of_a_task_of_the_queue_that_was_interrupted_and_is_aborted_gives_it_back() => Headless.Run(async () =>
+    {
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+        var queue = new FakeQueue();
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-9", Title = "Export", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-9: Export", default);
+        state.Queue = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-9", TakenBy = "Test" };
+        state.Status = RunStatus.Interrupted;
+        state.Stage(StageId.Analysis).Status = StageStatus.Running;
+        state.Stage(StageId.Analysis).Round = 1;
+        _store.Save(state);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        await Headless.Until(() => page.Attention.Any(row => row.Id == state.Id), "the interrupted run");
+        page.Attention.Single(row => row.Id == state.Id).Abort.Execute(null);
+
+        // Ending it takes no network; giving the task back does, on the way.
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task to be given back");
+        Assert.Equal(RunStatus.Aborted, _store.Load(state.Id)!.Status);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Text == "Gave SHOP-9 back to the queue, for anyone to take.");
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_task_whose_run_cannot_be_started_goes_back_to_the_queue_and_it_is_said_why() => Headless.Run(async () =>
+    {
+        var remote = await WithRemoteAsync();
+        SetQueue();
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), """{ "mutation": "bogus" }""");
+        var queue = new FakeQueue();
+        queue.Tasks.Add(new QueueTask { Id = "t1", Repository = remote, Key = "SHOP-10", Title = "Export", Status = QueueTaskStatus.Open });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task of the queue");
+
+        page.Queue.Tasks[0].Take.Execute(null);
+
+        // Taken, then the run cannot be set up: nobody works it, so it is open for anyone again.
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test") && page.Queue.HasMessage, "the task to be given back");
+        Assert.Equal(["GET /tasks", "POST /tasks/t1/take by Test", "POST /tasks/t1/release by Test"], queue.Told.Distinct());
+        Assert.StartsWith("SHOP-10 could not be started: \"mutation\" is \"bogus\"", page.Queue.Message);
+        Assert.Equal(QueueTaskStatus.Open, queue.Tasks[0].Status);
+        Assert.Empty(page.Runs);
+        Assert.Empty(_store.List());
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task back in the section");
+        Assert.Contains("SHOP-10 could not be started", window.Texts());
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_of_a_task_of_the_queue_that_was_aborted_takes_the_task_again_when_it_is_started_again() => Headless.Run(async () =>
+    {
+        SetQueue();
+
+        // Aborted, the run gave its task back; Alex took it since.
+        var queue = new FakeQueue { TakenMeanwhileBy = "Alex" };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-13", Title = "Add a greeting", Status = QueueTaskStatus.Open });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-13: Add a greeting", default);
+        state.Queue = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-13", TakenBy = "Test" };
+        state.Status = RunStatus.Aborted;
+        state.Stage(StageId.Analysis).Status = StageStatus.Failed;
+        _store.Save(state);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Started again, it is taken again first, as Take does: Alex has it, so nothing starts, and the run says so.
+        var aborted = await Open(page, run => run.Id == state.Id, "the aborted run");
+        aborted.Retry.Execute(null);
+        await Headless.Until(() => aborted.PublishError.Length > 0 && !page.IsStarting, "the task to be asked for");
+        Assert.Equal("Alex has SHOP-13 now; it was not started again.", aborted.PublishError);
+        Assert.Contains("POST /tasks/t1/take by Test", queue.Told);
+        Assert.Single(page.Runs);
+
+        // Open again, it is taken; a run that cannot be set up then gives it back once more.
+        queue.TakenMeanwhileBy = null;
+        queue.Tasks[0].Status = QueueTaskStatus.Open;
+        queue.Tasks[0].TakenBy = null;
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), """{ "mutation": "bogus" }""");
+        aborted.PublishError = "";
+        aborted.Retry.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test") && !page.IsStarting, "the task to be given back");
+        Assert.StartsWith("\"mutation\" is \"bogus\"", aborted.PublishError);
+        Assert.Equal(QueueTaskStatus.Open, queue.Tasks[0].Status);
+        Assert.Single(page.Runs);
+
+        // And with a run that begins, the task goes on with it, taken anew.
+        File.Delete(Path.Combine(_repo, ".cid.json"));
+        aborted.PublishError = "";
+        aborted.Retry.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 2 && !page.IsStarting, "the run started again", () => aborted.PublishError);
+        var retried = page.Runs.Single(run => run.Id != state.Id);
+        Assert.Equal(("t1", "Test"), (_store.Load(retried.Id)!.Queue!.TaskId, _store.Load(retried.Id)!.Queue!.TakenBy));
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+        Assert.Null(_store.Load(state.Id)!.Queue);
+        Assert.Equal(3, queue.Told.Count(told => told == "POST /tasks/t1/take by Test"));
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task Retry_of_an_aborted_run_of_the_queue_waits_until_its_task_is_given_back_and_goes_on_with_one_still_its_own() => Headless.Run(async () =>
+    {
+        SetQueue();
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var queue = new FakeQueue { HoldsRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-14", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        queue.Tasks.Add(new QueueTask { Id = "t2", Key = "SHOP-15", Title = "Add a farewell", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+
+        // Aborted while the queue was down: the task was never given back, and is still the user's.
+        var stale = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-15: Add a farewell", default);
+        stale.Queue = new QueueLink { Server = QueueAddress, TaskId = "t2", Key = "SHOP-15", TakenBy = "Test" };
+        stale.Status = RunStatus.Aborted;
+        stale.Stage(StageId.Analysis).Status = StageStatus.Failed;
+        _store.Save(stale);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Aborted here, and the queue is slow to hear that the task is given back.
+        var run = await page.StartAsync(_repo, "# SHOP-14: Add a greeting", queue: new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-14", TakenBy = "Test" });
+        await Headless.Until(() => run.Prompt is QuestionsPrompt, "the question of the analyst");
+        run.Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test") && run.Kind == RunKind.Aborted, "the task being given back");
+
+        // Started again at once, it is taken again only once it was given back, and is the user's then:
+        // taken while it is still being given back, it would be open once that went through.
+        run.Retry.Execute(null);
+        for (var waited = 0; waited < 3000 && !queue.Told.Contains("POST /tasks/t1/take by Test"); waited += 20)
+        {
+            Headless.Settle();
+            await Task.Delay(20);
+        }
+
+        Assert.DoesNotContain("POST /tasks/t1/take by Test", queue.Told);
+        queue.HoldsRelease.SetResult();
+        await Headless.Until(
+            () => page.Runs.Count(other => other.Task.StartsWith("# SHOP-14", StringComparison.Ordinal)) == 2 && !page.IsStarting,
+            "the run started again",
+            () => run.PublishError);
+        Assert.Contains("POST /tasks/t1/take by Test", queue.Told);
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+
+        // The one the queue never heard was given back: still the user's, it goes on with the new run.
+        queue.TakenMeanwhileBy = "Test";
+        var aborted = await Open(page, other => other.Id == stale.Id, "the run aborted while the queue was down");
+        aborted.Retry.Execute(null);
+        await Headless.Until(
+            () => page.Runs.Count(other => other.Task.StartsWith("# SHOP-15", StringComparison.Ordinal)) == 2 && !page.IsStarting,
+            "the run started again",
+            () => aborted.PublishError);
+        Assert.Equal("", aborted.PublishError);
+        var again = page.Runs.Single(other => other.Task.StartsWith("# SHOP-15", StringComparison.Ordinal) && other.Id != stale.Id);
+        Assert.Equal(("t2", "Test"), (_store.Load(again.Id)!.Queue!.TaskId, _store.Load(again.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(stale.Id)!.Queue);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task Retry_of_an_aborted_run_of_the_queue_starts_nothing_where_the_user_took_the_task_again_for_another_run() => Headless.Run(async () =>
+    {
+        SetQueue();
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var link = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-16", TakenBy = "Test" };
+
+        // Aborted, the run gave SHOP-16 back; the user took it again since, and another run works it.
+        var queue = new FakeQueue { TakenMeanwhileBy = "Test" };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-16", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        var aborted = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-16: Add a greeting", default);
+        aborted.Queue = link;
+        aborted.Status = RunStatus.Aborted;
+        aborted.Stage(StageId.Analysis).Status = StageStatus.Failed;
+        _store.Save(aborted);
+        var working = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-16: Add a greeting", default);
+        working.Queue = link;
+        working.Status = RunStatus.Failed;
+        working.Error = "The implementer changed nothing.";
+        working.Stage(StageId.Analysis).Status = StageStatus.Done;
+        working.Stage(StageId.Implementation).Status = StageStatus.Failed;
+        _store.Save(working);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Taken under the user's name, but by that run: two runs on one task would each report on it, so nothing starts.
+        var run = await Open(page, other => other.Id == aborted.Id, "the aborted run");
+        run.Retry.Execute(null);
+        await Headless.Until(() => run.PublishError.Length > 0 && !page.IsStarting, "the task to be asked for");
+        Assert.Equal("Another run works SHOP-16 now; it was not started again.", run.PublishError);
+        Assert.Equal(2, page.Runs.Count);
+        Assert.Equal(("t1", "t1"), (_store.Load(working.Id)!.Queue!.TaskId, _store.Load(aborted.Id)!.Queue!.TaskId));
+        Assert.DoesNotContain(queue.Told, told => told.Contains("/release", StringComparison.Ordinal));
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+
+        // Once that run was aborted as well, without the queue hearing it, the task is nobody's run's: it goes on with the retry.
+        working = _store.Load(working.Id)!;
+        working.Status = RunStatus.Aborted;
+        _store.Save(working);
+        run.PublishError = "";
+        run.Retry.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 3 && !page.IsStarting, "the run started again", () => run.PublishError);
+        var again = page.Runs.Single(other => other.Id != aborted.Id && other.Id != working.Id);
+        Assert.Equal(("t1", "Test"), (_store.Load(again.Id)!.Queue!.TaskId, _store.Load(again.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(aborted.Id)!.Queue);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task Retry_right_after_an_interrupted_run_of_the_queue_is_aborted_takes_the_task_again_once_it_is_given_back() => Headless.Run(async () =>
+    {
+        SetQueue();
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var queue = new FakeQueue { HoldsRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-17", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-17: Add a greeting", default);
+        state.Queue = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-17", TakenBy = "Test" };
+        state.Status = RunStatus.Interrupted;
+        state.Stage(StageId.Analysis).Status = StageStatus.Running;
+        state.Stage(StageId.Analysis).Round = 1;
+        _store.Save(state);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Aborted, and the queue is slow to hear that the task is given back: the list still shows the run interrupted.
+        var run = await Open(page, other => other.Id == state.Id, "the interrupted run");
+        page.Attention.Single(row => row.Id == state.Id).Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task being given back");
+        Assert.Equal(RunKind.Interrupted, run.Kind);
+
+        // Started again now, it waits until the task is given back, and takes it again then.
+        run.Retry.Execute(null);
+        for (var waited = 0; waited < 3000 && page.Runs.Count == 1; waited += 20)
+        {
+            Headless.Settle();
+            await Task.Delay(20);
+        }
+
+        Assert.Single(page.Runs);
+        queue.HoldsRelease.SetResult();
+        await Headless.Until(() => page.Runs.Count == 2 && !page.IsStarting, "the run started again", () => run.PublishError);
+        Assert.Equal(["POST /tasks/t1/release by Test", "POST /tasks/t1/take by Test"], queue.Told.Where(told => told.StartsWith("POST", StringComparison.Ordinal)));
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+        var again = page.Runs.Single(other => other.Id != state.Id);
+        Assert.Equal(("t1", "Test"), (_store.Load(again.Id)!.Queue!.TaskId, _store.Load(again.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(state.Id)!.Queue);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_of_a_task_of_the_queue_started_again_hands_the_task_on_to_the_new_run() => Headless.Run(async () =>
+    {
+        SetQueue();
+        var queue = new FakeQueue();
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-11", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-11: Add a greeting", default);
+        state.Queue = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-11", TakenBy = "Test" };
+        state.Status = RunStatus.Failed;
+        state.Error = "The implementer changed nothing.";
+        state.Stage(StageId.Analysis).Status = StageStatus.Done;
+        state.Stage(StageId.Implementation).Status = StageStatus.Failed;
+        _store.Save(state);
+        _store.AppendJournal(state.Id, new JournalEntry { Stage = StageId.Implementation, Kind = JournalKind.Open, Text = "Add a farewell", Time = DateTimeOffset.UtcNow });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Started again, the task goes on with the new run; the failed one, resumed later, tells the queue nothing.
+        var failed = await Open(page, run => run.Id == state.Id, "the failed run");
+        failed.Retry.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 2 && !page.IsStarting, "the run started again", () => failed.PublishError);
+        var retried = page.Runs.Single(run => run.Id != state.Id);
+        Assert.Equal(("t1", "Test"), (_store.Load(retried.Id)!.Queue!.TaskId, _store.Load(retried.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(state.Id)!.Queue);
+        Assert.Null(failed.State.Queue);
+
+        // What it left open is another task, not the one of the queue.
+        await Open(page, run => run.Id == state.Id, "the failed run");
+        failed.LeftOpen[0].Act.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 3 && !page.IsStarting, "the run for what was left open", () => failed.PublishError);
+        Assert.Null(_store.Load(page.Runs.Single(run => run.Task == "Add a farewell").Id)!.Queue);
+
+        // The new run tells the queue how it ends.
+        await Headless.Until(() => retried.Prompt is QuestionsPrompt, "the question of the analyst");
+        retried.Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task to be given back");
+        Assert.Single(queue.Told, told => told.StartsWith("POST", StringComparison.Ordinal));
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task What_is_written_to_a_run_of_the_queue_while_the_queue_is_told_it_is_done_takes_the_run_up_again() => Headless.Run(async () =>
+    {
+        SetQueue();
+        var queue = new FakeQueue { HoldsDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-12", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        var run = await page.StartAsync(_repo, "# SHOP-12: Add a greeting", queue: new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-12", TakenBy = "Test" });
+        await Headless.Until(() => run.Prompt is QuestionsPrompt, "the question of the analyst");
+        run.Draft = "Good morning";
+        run.Send.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+
+        // Done, and the queue is slow to hear it: the run can be written to already.
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/done by Test") && run.Kind == RunKind.Done, "the queue to be told");
+        Assert.True(run.ShowsInput);
+        var fixes = _agent.Calls.Count(call => call == "fix");
+        run.Draft = "Say it twice";
+        run.Send.Execute(null);
+        Headless.Settle();
+        queue.HoldsDone.SetResult();
+
+        // What was written is not lost on the round that ended: it takes the run up again.
+        await Headless.Until(
+            () => _agent.Calls.Count(call => call == "fix") == fixes + 1 && run.Kind == RunKind.Done && queue.Told.Count(told => told == "POST /tasks/t1/done by Test") == 2,
+            "the run taken up again",
+            () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}; told {string.Join(", ", queue.Told)}");
+        Assert.Single(_store.ReadChat(run.Id), entry => entry is { Kind: ChatKind.You, Text: "Say it twice" });
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
 
     /// <summary>
     /// The shapes the views of the plugin draw themselves, where an icon of its font belongs: those

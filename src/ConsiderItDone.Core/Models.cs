@@ -111,6 +111,12 @@ public sealed class RunState
     /// <summary>What the analyst answered, where the task asked for an answer rather than a change; null otherwise.</summary>
     public string? Answer { get; set; }
 
+    /// <summary>
+    /// The task of the queue this run works, which is told how the run ended; null for every run
+    /// that did not come from the queue, and in runs older than this.
+    /// </summary>
+    public QueueLink? Queue { get; set; }
+
     /// <summary>A run that answered its task and changed nothing: nothing to review, report or publish.</summary>
     [JsonIgnore]
     public bool IsAnswer => Answer is { Length: > 0 } && Commits == 0;

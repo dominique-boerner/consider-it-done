@@ -43,6 +43,7 @@ public sealed class CidWidget : IOverlayWidget
     }
 
     /// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
+    /// <param name="http">What speaks to the queue: a played one in tests, the client of the process otherwise.</param>
     internal CidWidget(
         IOverlayState overlayState,
         IWidgetSettingsStore settingsStore,
@@ -50,7 +51,8 @@ public sealed class CidWidget : IOverlayWidget
         IMeerkatApp app,
         RunStore store,
         Func<CidConfig, IAgentRunner> agents,
-        GhRunner? gh = null)
+        GhRunner? gh = null,
+        HttpClient? http = null)
     {
         _overlayState = overlayState;
         _settingsStore = settingsStore;
@@ -58,8 +60,8 @@ public sealed class CidWidget : IOverlayWidget
         _app = app;
         _store = store;
         _gh = gh;
-        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action), gh);
-        _page = new PageViewModel(store, _host, commands.OpenUrl);
+        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action), gh, http);
+        _page = new PageViewModel(store, _host, commands.OpenUrl, http);
         _page.RunsChanged += UpdateStatus;
         _page.RepositoryChosen += RememberRepository;
         _page.IsWatched = () => _overlayState.IsPanelOpen && _view is { IsEffectivelyVisible: true };
@@ -82,7 +84,11 @@ public sealed class CidWidget : IOverlayWidget
     /// </summary>
     public WidgetStatusCard? StatusCard { get; private set; }
 
-    public IWidgetSettings Settings => new CidSettingsPage(() => _settings, Save, _store);
+    // A queue set or changed there is asked at once, and not only with the next round.
+    public IWidgetSettings Settings => new CidSettingsPage(() => _settings, Save, _store, () => Dispatcher.UIThread.Post(() => _ = _page.Queue.RefreshAsync()));
+
+    /// <summary>How often the queue is asked while somebody looks at the page.</summary>
+    private static readonly TimeSpan QueueRound = TimeSpan.FromSeconds(30);
 
     public WidgetStatus? Status { get; private set; }
 
@@ -117,7 +123,13 @@ public sealed class CidWidget : IOverlayWidget
         // A run that waits has to be told even while the panel is closed. Only when the user has
         // hidden Meerkat and nothing runs here there is nobody to tell.
         if (!_overlayState.IsVisible && !_host.AnyActive) return;
-        if (_page.IsWatched()) _page.MarkSeen();
+        if (_page.IsWatched())
+        {
+            _page.MarkSeen();
+
+            // What others put into the queue or took from it meanwhile; nobody else needs to know.
+            if (DateTimeOffset.UtcNow - _page.Queue.AskedAt >= QueueRound) _ = _page.Queue.RefreshAsync();
+        }
 
         // The clocks of the stages move every second; the disk is read less often, and GitHub once a minute.
         if (++_ticks % 3 == 0) _ = ReadAsync();

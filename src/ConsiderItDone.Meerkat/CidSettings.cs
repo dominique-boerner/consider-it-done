@@ -27,7 +27,8 @@ public sealed class CidSettings
 /// The page of the settings: the repositories as a section of its own, since a folder is chosen
 /// with a dialog and not typed, and below it the options Meerkat draws.
 /// </summary>
-public sealed class CidSettingsPage(Func<CidSettings> read, Action<CidSettings> save, RunStore store) : IWidgetSettings
+/// <param name="queueChanged">Called when the address of the queue or its token was stored.</param>
+public sealed class CidSettingsPage(Func<CidSettings> read, Action<CidSettings> save, RunStore store, Action? queueChanged = null) : IWidgetSettings
 {
     public string? Description => "Runs a coding agent from analysis to pull request while you keep working.";
 
@@ -48,7 +49,7 @@ public sealed class CidSettingsPage(Func<CidSettings> read, Action<CidSettings> 
                 // A configuration that cannot be read is not written over; the switch shows it off.
                 try
                 {
-                    CidConfig.SetApproveAll(store, value);
+                    CidConfig.SetForUser(store, CidConfig.ApproveAllKey, value);
                 }
                 catch (PipelineException)
                 {
@@ -81,7 +82,50 @@ public sealed class CidSettingsPage(Func<CidSettings> read, Action<CidSettings> 
                 save(settings);
             },
         },
+
+        // The queue is a setting of cid as well, in the configuration of the user: the terminal
+        // takes from the same one. A repository cannot name it, so that it cannot have the token
+        // sent elsewhere.
+        new WidgetTextOption
+        {
+            Title = "Queue address",
+            Hint = "Where the queue of your team is, such as https://queue.example.com. Its open tasks for your repositories are listed below the runs, and one is taken only when you press Take. Empty, there is no queue.",
+            Placeholder = "https://queue.example.com",
+            IsCode = true,
+            Get = () => CidConfig.ForUser(store, CidConfig.QueueUrlKey),
+            Set = value =>
+            {
+                value = value.Trim().TrimEnd('/');
+                if (value.Length > 0 && !(Uri.TryCreate(value, UriKind.Absolute, out var address) && address.Scheme is "http" or "https"))
+                    return "An address such as https://queue.example.com.";
+                return StoreForUser(CidConfig.QueueUrlKey, value);
+            },
+        },
+        new WidgetTextOption
+        {
+            Title = "Queue token",
+            Hint = "The token the queue was started with. It is kept in config.json in plain text, as the rest of the configuration of cid is.",
+            IsCode = true,
+            Get = () => CidConfig.ForUser(store, CidConfig.QueueTokenKey),
+            Set = value => StoreForUser(CidConfig.QueueTokenKey, value.Trim()),
+        },
     ];
+
+    /// <summary>Writes a text to the user's configuration, or takes the key out where it is empty. Says what went wrong, or null.</summary>
+    private string? StoreForUser(string key, string value)
+    {
+        try
+        {
+            CidConfig.SetForUser(store, key, value.Length > 0 ? value : null);
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+
+        queueChanged?.Invoke();
+        return null;
+    }
 
     // A fresh view every time the settings open, on what is stored at that moment.
     public Control CreateSection() => new CidRepositoriesView { DataContext = new RepositoriesViewModel(read, save, store) };

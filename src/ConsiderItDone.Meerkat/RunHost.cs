@@ -9,7 +9,8 @@ namespace ConsiderItDone.Meerkat;
 /// called on the UI thread, and everything it raises is raised there.
 /// </summary>
 /// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
-public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, GhRunner? gh = null)
+/// <param name="http">For tests: what speaks to the queue a run of one of its tasks tells how it ended. The client of the process otherwise.</param>
+public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, GhRunner? gh = null, HttpClient? http = null)
 {
     private readonly Dictionary<string, Hosted> _runs = [];
 
@@ -26,7 +27,8 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
     public bool AnyActive => _runs.Values.Any(run => !run.Work.IsCompleted);
 
     /// <param name="images">Images that come with the task, such as mockups; the run keeps copies of them.</param>
-    public async Task<RunState> StartAsync(string repository, string task, IReadOnlyList<string>? images = null)
+    /// <param name="queue">The task of the queue the run works, which is told how it ended; null for any other run.</param>
+    public async Task<RunState> StartAsync(string repository, string task, IReadOnlyList<string>? images = null, QueueLink? queue = null)
     {
         // Setting a run up reads the repository and adds a worktree; neither belongs on the UI thread.
         var (config, state) = await Task.Run(async () =>
@@ -39,7 +41,15 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
             // tied to whatever the checkout happens to stand on.
             var points = await StartPoints.FindAsync(repository, loaded, CancellationToken.None);
             var from = points.Remote ?? points.Here;
-            return (loaded, await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from, images));
+            var created = await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from, images);
+            if (queue is not null)
+            {
+                // Saved before the pipeline begins, so that whoever takes the run up tells the queue how it ended.
+                created.Queue = queue;
+                store.Save(created);
+            }
+
+            return (loaded, created);
         });
 
         var (pipeline, hosted) = Host(config, state);
@@ -50,12 +60,13 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     /// <summary>
     /// Tells a run this Meerkat works what the user wrote: the agent at work reads it at its next
-    /// step, or a question it waits on gives way to it.
+    /// step, or a question it waits on gives way to it. False for a run that ended, though it may
+    /// still be telling the queue: nobody there reads it any more.
     /// </summary>
     public bool Say(string id, string text)
     {
-        if (!_runs.TryGetValue(id, out var run) || run.Work.IsCompleted) return false;
-        run.Pipeline!.Say(text);
+        if (!_runs.TryGetValue(id, out var run) || run.Work.IsCompleted || run.Pipeline is not { HasEnded: false } pipeline) return false;
+        pipeline.Say(text);
         return true;
     }
 
@@ -65,6 +76,8 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
     /// </summary>
     public async Task<RunState> ContinueAsync(RunState done, string text)
     {
+        // The round that ended may still be telling the queue: the next begins once that is through.
+        var before = _runs.TryGetValue(done.Id, out var ended) ? ended.Work : Task.CompletedTask;
         var (config, state) = await Task.Run(() =>
         {
             var loaded = CidConfig.Load(store, done.RepoPath);
@@ -72,9 +85,14 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         });
         if (state.Status != RunStatus.Done) throw new InvalidOperationException("Only a run that is done can be taken up again.");
 
+        // Hosted at once, so that what is written meanwhile goes to the round to come.
         var (pipeline, hosted) = Host(config, state);
         pipeline.Say(text);
-        hosted.Work = Task.Run(() => pipeline.ContinueAsync(hosted.Cancel.Token));
+        hosted.Work = Task.Run(async () =>
+        {
+            await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await pipeline.ContinueAsync(hosted.Cancel.Token);
+        });
         Changed?.Invoke();
         return state;
     }
@@ -129,7 +147,8 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
     {
-        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, gh: gh);
+        var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, http) : null;
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, gh: gh, queue: queue);
         pipeline.Changed += _ => post(() => Changed?.Invoke());
         var hosted = new Hosted(state, new CancellationTokenSource()) { Pipeline = pipeline };
         _runs[state.Id] = hosted;
@@ -148,16 +167,53 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
             return;
         }
 
-        _ = AbandonAsync(id, run?.State);
+        _ending[id] = AbandonAsync(id, run?.State);
+    }
+
+    /// <summary>Runs that were interrupted and are being ended for good, by what does it.</summary>
+    private readonly Dictionary<string, Task> _ending = [];
+
+    /// <summary>
+    /// Once what this Meerkat still does for a run that ended is through, such as telling the queue
+    /// that its task is given back: its pipeline, or the abort of a run nothing worked on.
+    /// </summary>
+    public Task EndedAsync(string id)
+    {
+        var work = _runs.TryGetValue(id, out var run) ? run.Work : Task.CompletedTask;
+        var ending = _ending.GetValueOrDefault(id) ?? Task.CompletedTask;
+        return Both();
+
+        async Task Both()
+        {
+            await work.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await ending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
     }
 
     private async Task AbandonAsync(string id, RunState? known)
     {
-        var state = await Task.Run(() =>
+        var state = await Task.Run(async () =>
         {
             var loaded = store.Load(id) ?? known;
             if (loaded is null || !loaded.IsInterrupted()) return null;
             Pipeline.Abandon(store, loaded);
+
+            // Ending it takes no network; giving its task back to the queue does, here.
+            if (loaded.Queue is { } link)
+            {
+                CidConfig config;
+                try
+                {
+                    config = CidConfig.Load(store, loaded.RepoPath);
+                }
+                catch (PipelineException)
+                {
+                    config = new CidConfig();
+                }
+
+                await QueueReport.TellAsync(store, config, loaded, QueueClient.To(link.Server, config, http));
+            }
+
             return loaded;
         });
         if (state is null) return;

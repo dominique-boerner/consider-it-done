@@ -261,7 +261,7 @@ public sealed partial class RunViewModel : Observable
     private (DateTime Journal, DateTime Pr) _loaded;
     private readonly Action<RunViewModel, string>? _say;
     private string _draft = "";
-    private readonly Action<RunViewModel, string, IReadOnlyList<string>?>? _startFrom;
+    private readonly Action<RunViewModel, string?, IReadOnlyList<string>?>? _startFrom;
     private (long Chat, long Journal, bool FromJournal)? _chatLoaded;
     private DateTimeOffset? _lastSaid;
     private string _outcomeMeta = "";
@@ -278,14 +278,14 @@ public sealed partial class RunViewModel : Observable
 
     /// <param name="startFrom">
     /// Starts a new run in the repository of this one, with the task and the images given: to retry
-    /// it, with its images, or for what it left open, without them.
+    /// it, with its own task where none is given and its images, or for what it left open, without them.
     /// </param>
     /// <param name="say">Takes what the user writes to the run; null where nobody can.</param>
     /// <param name="resume">Takes the run up again where it stopped, where it was interrupted or failed; null where nobody can.</param>
     /// <param name="catchUp">Brings its open pull request up to date, where that has conflicts; null where nobody can.</param>
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
-        Action<RunViewModel, string, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null,
+        Action<RunViewModel, string?, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null,
         Action<RunViewModel>? resume = null, Action<RunViewModel>? catchUp = null)
     {
         _say = say;
@@ -299,7 +299,7 @@ public sealed partial class RunViewModel : Observable
             },
             () => CanCatchUp);
         Send = new Command(SendDraft, () => CanSend);
-        Retry = new Command(() => startFrom?.Invoke(this, state.Task, store.Attachments(state)), () => CanRetry);
+        Retry = new Command(() => startFrom?.Invoke(this, null, store.Attachments(state)), () => CanRetry);
         Resume = new Command(
             () =>
             {

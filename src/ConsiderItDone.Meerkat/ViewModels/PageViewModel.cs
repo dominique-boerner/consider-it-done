@@ -102,7 +102,8 @@ public sealed class RunGroup(string path) : Observable
 /// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
 /// that is started joins the list as well: no start opens it, so that the next task can be written
 /// meanwhile. It knows the runs of this Meerkat from the host and all others, such as those started
-/// at a terminal, from disk.
+/// at a terminal, from disk. Below the runs, where a queue is set, are the tasks waiting in it for
+/// the repositories here (<see cref="Queue"/>).
 /// </summary>
 public sealed class PageViewModel : Observable
 {
@@ -111,6 +112,7 @@ public sealed class PageViewModel : Observable
     private readonly RunStore _store;
     private readonly RunHost _host;
     private readonly Action<Uri> _openUrl;
+    private readonly HttpClient? _http;
     private IReadOnlyList<RunState> _onDisk = [];
     private RunViewModel? _selected;
     private RepositoryChoice? _repository;
@@ -120,15 +122,21 @@ public sealed class PageViewModel : Observable
     private string _query = "";
     private bool _earlierOpen;
 
-    public PageViewModel(RunStore store, RunHost host, Action<Uri> openUrl)
+    /// <param name="http">For tests: what speaks to the queue. The client of the process otherwise.</param>
+    public PageViewModel(RunStore store, RunHost host, Action<Uri> openUrl, HttpClient? http = null)
     {
         _store = store;
         _host = host;
         _openUrl = openUrl;
+        _http = http;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
+        Queue = new QueueViewModel(store, (repository, task, link) => StartAsync(repository, task, queue: link), openUrl, http);
         Images.CollectionChanged += (_, _) => Raise(nameof(HasImages));
         _host.Changed += Merge;
     }
+
+    /// <summary>The section below the runs with the open tasks of the queue for the repositories here.</summary>
+    public QueueViewModel Queue { get; }
 
     /// <summary>Raised when the runs changed in a way the status bar may show.</summary>
     public event Action? RunsChanged;
@@ -503,6 +511,7 @@ public sealed class PageViewModel : Observable
         foreach (var path in paths) Repositories.Add(new RepositoryChoice(path));
         Repository = Repositories.FirstOrDefault(r => Same(r.Path, chosen)) ?? Repositories.FirstOrDefault();
         Raise(nameof(HasRepositories));
+        Queue.SetRepositories(Repositories);
     }
 
     /// <summary>Paths are one where the system takes them as one: on Windows whatever their case.</summary>
@@ -519,9 +528,10 @@ public sealed class PageViewModel : Observable
     /// view: the user opens it from its row. Throws with a reason for the user when it cannot.
     /// </summary>
     /// <param name="images">Images that come with the task, such as mockups.</param>
-    public async Task<RunViewModel> StartAsync(string repository, string task, IReadOnlyList<string>? images = null)
+    /// <param name="queue">The task of the queue the run works, which is told how it ended; null for any other run.</param>
+    public async Task<RunViewModel> StartAsync(string repository, string task, IReadOnlyList<string>? images = null, QueueLink? queue = null)
     {
-        var state = await _host.StartAsync(repository, task, images);
+        var state = await _host.StartAsync(repository, task, images, queue);
         Merge();
         return Runs.First(r => r.Id == state.Id);
     }
@@ -632,18 +642,42 @@ public sealed class PageViewModel : Observable
     }
 
     /// <summary>
-    /// Starts a new run in the repository of the one given: its own task again, with its images, or
-    /// what it left open. Once it is set up, the page goes back to the list, where the new run is at
-    /// work; it is not brought into view. A start that fails leaves the run in view, which says why.
+    /// Starts a new run in the repository of the one given: its own task again where no task is
+    /// given, with its images, or what it left open. A task of the queue started again goes on with
+    /// the new run, which tells the queue how it ended; the old one, aborted or resumed later, no
+    /// longer does. One whose run was aborted went back to the queue then, and is taken again first,
+    /// as Take does: taken by someone else since, nothing starts. Once it is set up, the page goes
+    /// back to the list, where the new run is at work; it is not brought into view. A start that
+    /// fails leaves the run in view, which says why.
     /// </summary>
-    private async Task StartFromAsync(RunViewModel run, string task, IReadOnlyList<string>? images)
+    private async Task StartFromAsync(RunViewModel run, string? task, IReadOnlyList<string>? images)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
         if (IsStarting) return;
         IsStarting = true;
+        (QueueClient Queue, QueueLink Link)? taken = null;
+        var asked = false;
         try
         {
-            await StartAsync(run.State.RepoPath, task, images);
+            // The run may still be ending, such as one that was interrupted and is aborted, which gives its
+            // task back meanwhile while the list still shows it interrupted. Once that is through, the disk
+            // says how it ended, and with which task of the queue.
+            await _host.EndedAsync(run.Id);
+            var ended = await Task.Run(() => _store.Load(run.Id)) ?? run.State;
+            var queue = task is null ? ended.Queue : null;
+            if (queue is not null && ended.Status == RunStatus.Aborted)
+            {
+                // Given back with the abort: it is taken again first.
+                asked = true;
+                taken = await TakeAgainAsync(run.Id, run.State.RepoPath, queue);
+                queue = taken.Value.Link;
+            }
+
+            await StartAsync(run.State.RepoPath, task ?? run.State.Task, images, queue);
+
+            // The new run works the task from here, and tells the queue how it ends.
+            taken = null;
+            if (queue is not null) Unlink(run);
 
             // Whoever turned to another run meanwhile stays with it.
             if (Selected == run) NewRun();
@@ -651,10 +685,64 @@ public sealed class PageViewModel : Observable
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
             run.PublishError = e.Message;
+
+            // Taken again for a run that did not begin: nobody works it, so it goes back once more.
+            if (taken is { } again)
+            {
+                try
+                {
+                    await again.Queue.ReleaseAsync(again.Link.TaskId, again.Link.TakenBy, CancellationToken.None);
+                }
+                catch (PipelineException)
+                {
+                    run.PublishError += $" {again.Link.Name} stays taken in the queue; give it back by hand.";
+                }
+            }
         }
         finally
         {
             IsStarting = false;
+
+            // What was taken again, or given back once more, is so in the section below the runs as well.
+            if (asked) _ = Queue.RefreshAsync();
+        }
+    }
+
+    /// <summary>
+    /// Takes the task of the queue an aborted run gave back, for the run that starts it anew. One
+    /// that is still the user's goes on as it is, where giving it back did not reach the queue; not
+    /// where the user took it again since for another run, which works it now.
+    /// </summary>
+    /// <param name="aborted">The run that gave it back.</param>
+    /// <exception cref="PipelineException">Someone else took it since, another run works it, it is done, or the queue cannot be reached.</exception>
+    private async Task<(QueueClient Queue, QueueLink Link)> TakeAgainAsync(string aborted, string repository, QueueLink link)
+    {
+        var (queue, by) = await Task.Run(async () =>
+            (QueueClient.To(link.Server, CidConfig.Load(_store, repository), _http), await QueueViewModel.WhoAsync(repository)));
+        var take = await queue.TakeAsync(link.TaskId, by, CancellationToken.None);
+        if (!take.Accepted)
+        {
+            if (take.Task.Status == QueueTaskStatus.Done) throw new PipelineException($"{link.Name} is done already.");
+            if (take.Task.Status != QueueTaskStatus.Taken || take.Task.TakenBy != by)
+                throw new PipelineException($"{take.Task.TakenBy} has {link.Name} now; it was not started again.");
+
+            // Still the user's by name: as two runs on one task would report on it each, only where no other run works it.
+            var elsewhere = await Task.Run(() => _store.List().FirstOrDefault(other =>
+                other.Id != aborted && other.Status != RunStatus.Aborted && other.Queue is { } held && held.Server == link.Server && held.TaskId == link.TaskId));
+            if (elsewhere is not null) throw new PipelineException($"Another run works {link.Name} now; it was not started again.");
+        }
+
+        return (queue, new QueueLink { Server = link.Server, TaskId = link.TaskId, Key = link.Key, Link = link.Link, TakenBy = by });
+    }
+
+    /// <summary>Takes the task of the queue from a run whose task another run works now.</summary>
+    private void Unlink(RunViewModel run)
+    {
+        run.State.Queue = null;
+        if (_store.Load(run.Id) is { Queue: not null } saved)
+        {
+            saved.Queue = null;
+            _store.Save(saved);
         }
     }
 
@@ -804,7 +892,8 @@ public sealed class PageViewModel : Observable
             await System.Threading.Tasks.Task.Run(async () =>
             {
                 var config = CidConfig.Load(_store, state.RepoPath);
-                await Publisher.PublishLaterAsync(_store, config, state, _ => { }, CancellationToken.None);
+                var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, _http) : null;
+                await Publisher.PublishLaterAsync(_store, config, state, _ => { }, CancellationToken.None, queue);
             });
         }
         catch (PipelineException e)

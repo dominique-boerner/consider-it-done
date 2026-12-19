@@ -1,5 +1,12 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 using ConsiderItDone.Cli;
 using ConsiderItDone.Core;
+using Spectre.Console;
+using Spectre.Console.Rendering;
 
 namespace ConsiderItDone.Tests;
 
@@ -76,6 +83,193 @@ public sealed class CommandsTests : IDisposable
         Assert.Equal(1, await Commands.RunAsync(["--attach", Path.Combine(_root, "gone.png"), "Add a greeting"]));
         Assert.Equal(1, await Commands.RunAsync(["run", "Add a greeting", "--attach", notes]));
         Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public async Task Without_a_queue_nothing_is_taken_and_it_is_said_where_to_name_one()
+    {
+        var said = new StringWriter();
+        var console = Console.Out;
+        Console.SetOut(said);
+        int take, list;
+        try
+        {
+            take = await Commands.RunAsync(["take"]);
+            list = await Commands.RunAsync(["queue"]);
+        }
+        finally
+        {
+            Console.SetOut(console);
+        }
+
+        Assert.Equal((2, 2), (take, list));
+        Assert.Contains("\"queue_url\"", said.ToString());
+        Assert.Contains("\"queue_token\"", said.ToString());
+        Assert.Contains("config.json", said.ToString());
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public async Task Take_without_a_name_offers_the_oldest_open_task_for_this_repository_and_takes_nothing_unasked()
+    {
+        await new Git(_repo).RunAsync(_ct, "remote", "add", "origin", "https://github.com/team/shop.git");
+        var now = DateTimeOffset.UtcNow;
+        using var queue = new ListedQueue(
+            new QueueTask { Id = "t2", Repository = "https://github.com/team/shop.git", Key = "SHOP-2", Title = "Pay by invoice", CreatedAt = now },
+            new QueueTask { Id = "t1", Repository = "git@github.com:team/shop.git", Key = "SHOP-1", Title = "Add a dark theme", CreatedAt = now.AddDays(-1) },
+            new QueueTask { Id = "t0", Repository = "https://github.com/team/elsewhere.git", Key = "WEB-1", Title = "Not for here", CreatedAt = now.AddDays(-2) });
+        CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, queue.Address);
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+
+        // Whoever is at the console reads the task, and says no.
+        var (oldest, offered) = await AtTheConsoleAsync(["take"], "n");
+        var (named, offeredByName) = await AtTheConsoleAsync(["take", "shop-2"], "n");
+        var (elsewhere, saidElsewhere) = await AtTheConsoleAsync(["take", "WEB-1"], "n");
+
+        Assert.Equal((1, 1, 1), (oldest, named, elsewhere));
+        Assert.Contains("# SHOP-1: Add a dark theme", offered);
+        Assert.DoesNotContain("Pay by invoice", offered);
+        Assert.Contains("Work this task?", offered);
+        Assert.Contains("# SHOP-2: Pay by invoice", offeredByName);
+        Assert.Contains("WEB-1 is for https://github.com/team/elsewhere.git, not for this repository.", saidElsewhere);
+
+        // The queue was only asked what is open: nothing was taken, and no run began.
+        Assert.Equal(["GET /tasks?status=open"], queue.Told.Distinct());
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public void The_end_of_a_run_at_the_terminal_says_what_came_of_telling_the_queue()
+    {
+        // Given back by hand and taken by Kim meanwhile: the run left the queue as it is, and says so where it ended.
+        var run = new RunState { Id = "20261219-shop-1", Status = RunStatus.Done, PrUrl = "https://example.invalid/pull/1" };
+        var said = new StringWriter();
+        var console = AnsiConsole.Console;
+        AnsiConsole.Console = new Answering(said, "");
+        try
+        {
+            Views.Outcome(run, "Kim has SHOP-1 now; the queue was left as it is.");
+            Views.Outcome(run);
+        }
+        finally
+        {
+            AnsiConsole.Console = console;
+        }
+
+        var lines = said.ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(
+            [
+                "Done. https://example.invalid/pull/1",
+                "queue     Kim has SHOP-1 now; the queue was left as it is.",
+                "journal   cid show 20261219-shop-1",
+                "Done. https://example.invalid/pull/1",
+                "journal   cid show 20261219-shop-1",
+            ],
+            lines);
+    }
+
+    /// <summary>A command of cid in the repository, with someone at the console who answers what it asks; what it said.</summary>
+    private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer)
+    {
+        var said = new StringWriter();
+        var (console, output, directory) = (AnsiConsole.Console, Console.Out, Directory.GetCurrentDirectory());
+        AnsiConsole.Console = new Answering(said, answer);
+        Console.SetOut(said);
+        Directory.SetCurrentDirectory(_repo);
+        Commands.Answering = true;
+        try
+        {
+            return (await Commands.RunAsync(args), said.ToString());
+        }
+        finally
+        {
+            Commands.Answering = null;
+            Directory.SetCurrentDirectory(directory);
+            Console.SetOut(output);
+            AnsiConsole.Console = console;
+        }
+    }
+
+    /// <summary>A console of the tests: writes to a text, and types the answer given, then Enter, whenever it is asked.</summary>
+    private sealed class Answering(TextWriter writer, string answer) : IAnsiConsole, IAnsiConsoleInput
+    {
+        private readonly IAnsiConsole _inner = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Ansi = AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.NoColors,
+            Interactive = InteractionSupport.Yes,
+            Out = new AnsiConsoleOutput(writer),
+        });
+
+        private readonly Queue<ConsoleKeyInfo> _keys = new(
+            answer.Select(key => new ConsoleKeyInfo(key, ConsoleKey.NoName, false, false, false))
+                .Append(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false)));
+
+        public Profile Profile => _inner.Profile;
+        public IAnsiConsoleCursor Cursor => _inner.Cursor;
+        public IAnsiConsoleInput Input => this;
+        public IExclusivityMode ExclusivityMode => _inner.ExclusivityMode;
+        public RenderPipeline Pipeline => _inner.Pipeline;
+        public void Clear(bool home) => _inner.Clear(home);
+        public void Write(IRenderable renderable) => _inner.Write(renderable);
+        public void WriteAnsi(Action<AnsiWriter> action) => _inner.WriteAnsi(action);
+        public bool IsKeyAvailable() => _keys.Count > 0;
+
+        public ConsoleKeyInfo? ReadKey(bool intercept) =>
+            _keys.TryDequeue(out var key) ? key : throw new InvalidOperationException("Asked more than the test answers.");
+
+        public Task<ConsoleKeyInfo?> ReadKeyAsync(bool intercept, CancellationToken cancellationToken) => Task.FromResult(ReadKey(intercept));
+    }
+
+    /// <summary>A queue at an address on this machine that lists the tasks it holds, and notes what it was asked.</summary>
+    private sealed class ListedQueue : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly QueueTask[] _tasks;
+
+        public ListedQueue(params QueueTask[] tasks)
+        {
+            _tasks = tasks;
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            Address = $"http://localhost:{port}";
+            _listener.Prefixes.Add(Address + "/");
+            _listener.Start();
+            _ = AnswerAsync();
+        }
+
+        public string Address { get; }
+
+        public ConcurrentQueue<string> Told { get; } = new();
+
+        private async Task AnswerAsync()
+        {
+            while (_listener.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = await _listener.GetContextAsync();
+                }
+                catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+                {
+                    return;
+                }
+
+                Told.Enqueue($"{context.Request.HttpMethod} {context.Request.Url!.PathAndQuery}");
+                var allowed = context.Request.Headers["Authorization"] == "Bearer s3cret";
+                var listed = allowed && context.Request is { HttpMethod: "GET", Url.AbsolutePath: "/tasks" };
+                context.Response.StatusCode = listed ? 200 : allowed ? 405 : 401;
+                var body = Encoding.UTF8.GetBytes(listed ? JsonSerializer.Serialize(_tasks, Json.Line) : "{}");
+                context.Response.ContentType = "application/json";
+                await context.Response.OutputStream.WriteAsync(body);
+                context.Response.Close();
+            }
+        }
+
+        public void Dispose() => _listener.Close();
     }
 }
 

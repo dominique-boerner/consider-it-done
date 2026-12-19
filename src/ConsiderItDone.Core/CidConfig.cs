@@ -5,7 +5,8 @@ namespace ConsiderItDone.Core;
 
 /// <summary>
 /// Settings of the pipeline. Read from <c>config.json</c> in the home folder, then from
-/// <c>.cid.json</c> in the repository, which wins where both set a value.
+/// <c>.cid.json</c> in the repository, which wins where both set a value. What only the user can
+/// say, such as <see cref="ApproveAllKey"/> and the queue, the repository's file does not.
 /// </summary>
 public sealed class CidConfig
 {
@@ -121,6 +122,25 @@ public sealed class CidConfig
     public List<string> ImplementerDeniedTools { get; set; } =
         ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"];
 
+    /// <summary>
+    /// The address of the queue the user takes tasks from, such as <c>https://queue.example.com</c>;
+    /// empty for none. Only the configuration of the user can name it, as with
+    /// <see cref="QueueToken"/>: a repository that could would have the token sent where it likes.
+    /// </summary>
+    public string QueueUrl { get; set; } = "";
+
+    /// <summary>The token the queue was started with, sent along with every request to it. Only the configuration of the user can say it.</summary>
+    public string QueueToken { get; set; } = "";
+
+    public const string QueueUrlKey = "queue_url";
+    public const string QueueTokenKey = "queue_token";
+
+    /// <summary>
+    /// What only the configuration of the user can say, and the <c>.cid.json</c> of a repository
+    /// never: in any case of its letters, since the keys are read so.
+    /// </summary>
+    private static readonly HashSet<string> UsersOwn = new(StringComparer.OrdinalIgnoreCase) { ApproveAllKey, QueueUrlKey, QueueTokenKey };
+
     public string? ModelFor(string stage) =>
         Models.TryGetValue(stage, out var model) ? (model.Length > 0 ? model : null) : DefaultModels.GetValueOrDefault(stage);
 
@@ -128,8 +148,21 @@ public sealed class CidConfig
     {
         var merged = new JsonObject();
         Overlay(merged, store.ConfigPath);
-        if (repoRoot is not null) Overlay(merged, Path.Combine(repoRoot, ".cid.json"), except: ApproveAllKey);
-        return merged.Deserialize<CidConfig>(Json.Indented) ?? new CidConfig();
+        var users = merged.Deserialize<UsersQueue>(Json.Indented) ?? new UsersQueue();
+        if (repoRoot is not null) Overlay(merged, Path.Combine(repoRoot, ".cid.json"), except: UsersOwn);
+        var config = merged.Deserialize<CidConfig>(Json.Indented) ?? new CidConfig();
+
+        // From the user's file alone, however a repository writes the keys: where the token goes is the user's to say.
+        config.QueueUrl = users.QueueUrl;
+        config.QueueToken = users.QueueToken;
+        return config;
+    }
+
+    /// <summary>The queue as the configuration of the user names it.</summary>
+    private sealed class UsersQueue
+    {
+        public string QueueUrl { get; set; } = "";
+        public string QueueToken { get; set; } = "";
     }
 
     /// <summary>
@@ -148,13 +181,31 @@ public sealed class CidConfig
         }
     }
 
-    /// <summary>Turns <see cref="ApproveAllKey"/> on or off in the user's configuration, and keeps everything else in it.</summary>
-    public static void SetApproveAll(RunStore store, bool value)
+    /// <summary>
+    /// Sets one key of the user's configuration, such as <see cref="ApproveAllKey"/> or
+    /// <see cref="QueueUrlKey"/>, and keeps everything else in it. Null takes the key out.
+    /// </summary>
+    /// <exception cref="PipelineException">The configuration is there and cannot be read: it is not written over.</exception>
+    public static void SetForUser(RunStore store, string key, JsonNode? value)
     {
         var config = Read(store.ConfigPath) ?? new JsonObject();
-        config[ApproveAllKey] = value;
+        if (value is null) config.Remove(key);
+        else config[key] = value;
         Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
         File.WriteAllText(store.ConfigPath, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+    }
+
+    /// <summary>The text one key of the user's configuration holds; empty where it holds none, or where the file cannot be read.</summary>
+    public static string ForUser(RunStore store, string key)
+    {
+        try
+        {
+            return Read(store.ConfigPath)?[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+        }
+        catch (PipelineException)
+        {
+            return "";
+        }
     }
 
     private static JsonObject? Read(string path)
@@ -174,12 +225,12 @@ public sealed class CidConfig
         }
     }
 
-    private static void Overlay(JsonObject target, string path, string? except = null)
+    private static void Overlay(JsonObject target, string path, IReadOnlySet<string>? except = null)
     {
         if (Read(path) is not { } source) return;
         foreach (var (key, value) in source)
         {
-            if (key == except) continue;
+            if (except?.Contains(key) == true) continue;
             // Models merge per stage; everything else is replaced as a whole.
             if (value is JsonObject inner && target[key] is JsonObject existing)
             {

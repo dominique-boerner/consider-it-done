@@ -20,6 +20,9 @@ public static class Commands
                                   it goes to, resolving the conflicts; --all: every one here that
                                   has conflicts
           cid clean [run|--all]   remove the worktree of a run (its branch and record stay)
+          cid queue               the tasks of the queue for the repository of the current folder
+          cid take [key|id]       take a task of the queue and work it here: the one named, or
+                                  else the oldest open one for this repository
 
         Ctrl+C interrupts a run: 'cid resume' takes it up there. x aborts it, and an aborted run
         stays ended.
@@ -38,6 +41,11 @@ public static class Commands
 
         Without [run], the newest run of the current repository is meant. A run can be named by
         any part of its id.
+
+        The queue holds tasks for a team, put there with a POST by hand or by any tool.
+        queue_url and queue_token in your config.json say where it is. A task is only taken
+        with 'cid take', and the queue is told when its run is done, with the pull request, or
+        aborted.
 
         The pipeline: an analyst takes the task apart and asks you what the code cannot answer;
         you approve its plan; an implementer builds it; a reviewer who has not seen the
@@ -91,6 +99,8 @@ public static class Commands
                 ["publish", .. var rest] => await PublishAsync([.. rest]),
                 ["update", .. var rest] => await UpdateAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
+                ["queue"] => await QueueAsync(),
+                ["take", .. var rest] => rest.Count <= 1 ? await TakeAsync(rest.FirstOrDefault(), begin) : Print(Help, 2),
                 ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
                 ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file), begin, images, confirm: false),
@@ -121,8 +131,7 @@ public static class Commands
 
         // An image that cannot be handed over is said before anything is asked.
         Attachments.Check(images);
-        if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected)
-            return Print("cid needs a terminal: it asks you questions on the way.", 2);
+        if (!IsTerminal) return Print(NeedsTerminal, 2);
 
         var store = new RunStore();
         var directory = Directory.GetCurrentDirectory();
@@ -137,21 +146,169 @@ public static class Commands
             if (!AnsiConsole.Confirm("Work this task?")) return 1;
         }
 
-        var from = await ChooseStartAsync(root, config, begin);
+        var from = await WhereToBeginAsync(git, root, config, begin);
         if (from is null) return 1;
+
+        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default, from, images);
+        return await WorkRunAsync(store, config, state);
+    }
+
+    private static bool IsTerminal => Answering ?? (AnsiConsole.Profile.Capabilities.Interactive && !Console.IsInputRedirected);
+
+    private const string NeedsTerminal = "cid needs a terminal: it asks you questions on the way.";
+
+    /// <summary>Where the run begins, as the user says or is asked; null when they would rather not start.</summary>
+    private static async Task<StartPoint?> WhereToBeginAsync(Git git, string root, CidConfig config, Begin begin)
+    {
+        var from = await ChooseStartAsync(root, config, begin);
+        if (from is null) return null;
 
         if (from.Ref == "HEAD" && await git.IsDirtyAsync(default))
         {
             AnsiConsole.MarkupLine(
                 "[yellow]There are uncommitted changes here.[/] The run starts from the last commit and will not see them.");
-            if (!AnsiConsole.Confirm("Start anyway?")) return 1;
+            if (!AnsiConsole.Confirm("Start anyway?")) return null;
         }
 
-        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default, from, images);
+        return from;
+    }
+
+    private static async Task<int> WorkRunAsync(RunStore store, CidConfig config, RunState state)
+    {
         var tui = new Tui();
         var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config), tui, state);
         return await tui.RunAsync(pipeline, state, pipeline.RunAsync);
     }
+
+    // ---- The queue ---------------------------------------------------------------------------
+
+    private const string NoQueue =
+        "No queue is set. Name it in your config.json with \"queue_url\" (such as https://queue.example.com) and \"queue_token\".";
+
+    /// <summary>The queue of the user's configuration, or null where it names none.</summary>
+    private static QueueClient? Queue(RunStore store, string? root, out CidConfig config)
+    {
+        config = CidConfig.Load(store, root);
+        return QueueClient.From(config);
+    }
+
+    /// <summary>The tasks of the queue for the repository of the current folder; outside a repository, all of them.</summary>
+    private static async Task<int> QueueAsync()
+    {
+        var store = new RunStore();
+        var root = TryRoot();
+        if (Queue(store, root, out var config) is not { } queue) return Print(NoQueue, 2);
+
+        var here = root is null ? null : await Remotes.OfAsync(root, config.Remote, default);
+        var tasks = await queue.ListAsync(default);
+        if (here is not null) tasks = tasks.Where(task => Remotes.Normal(task.Repository) == here).ToList();
+        AnsiConsole.MarkupLine(here is null
+            ? $"[grey]All tasks in the queue at {Markup.Escape(queue.Server)}[/]"
+            : $"[grey]Tasks in the queue at {Markup.Escape(queue.Server)} for {Markup.Escape(here)}[/]");
+        if (tasks.Count == 0) return Print("None.");
+
+        var table = new Table().Border(TableBorder.Rounded).BorderColor(Color.Grey35);
+        table.AddColumns("Task", "Title", "Status", "Who", "Pull request");
+        foreach (var task in tasks.OrderBy(task => task.Status).ThenBy(task => task.CreatedAt))
+        {
+            var title = task.Title.ReplaceLineEndings(" ");
+            table.AddRow(
+                Markup.Escape(task.Name),
+                Markup.Escape(title.Length > 50 ? title[..49] + "…" : title),
+                task.Status switch
+                {
+                    QueueTaskStatus.Open => "[bold]open[/]",
+                    QueueTaskStatus.Taken => "[yellow]taken[/]",
+                    _ => "[green]done[/]",
+                },
+                Markup.Escape(task.TakenBy ?? ""),
+                Markup.Escape(task.PrUrl ?? ""));
+        }
+
+        AnsiConsole.Write(table);
+        return 0;
+    }
+
+    /// <summary>
+    /// Takes a task of the queue on purpose and works it here, as a task typed at the terminal: it
+    /// is shown and asked about first, since its text comes from outside, and taken only then.
+    /// </summary>
+    /// <param name="name">The key of the task or any part of its id; null for the oldest open task for this repository.</param>
+    private static async Task<int> TakeAsync(string? name, Begin begin)
+    {
+        var store = new RunStore();
+        var root = TryRoot();
+        if (Queue(store, root, out var config) is not { } queue) return Print(NoQueue, 2);
+        if (!IsTerminal) return Print(NeedsTerminal, 2);
+        if (root is null) return Print("A task of the queue is worked in its repository: go to a checkout of it first.", 2);
+
+        var here = await Remotes.OfAsync(root, config.Remote, default);
+        if (here is null) return Print($"This repository has no remote '{config.Remote}', so no task of the queue can be said to be for it.", 1);
+
+        var open = await queue.ListAsync(default, QueueTaskStatus.Open);
+        var mine = open.Where(candidate => Remotes.Normal(candidate.Repository) == here).ToList();
+        var task = name is null ? mine.MinBy(candidate => candidate.CreatedAt) : Named(mine, name);
+        if (task is null && name is not null && Named(open, name) is { } elsewhere)
+            return Print($"{elsewhere.Name} is for {elsewhere.Repository}, not for this repository. Take it in a checkout of that one.", 1);
+        if (task is null)
+        {
+            return Print(name is null
+                ? $"No open task in the queue for {here}. 'cid queue' lists what there is."
+                : $"No open task '{name}' in the queue. 'cid queue' lists what there is.", 1);
+        }
+
+        // The text comes from whoever posted it: read it before an agent does.
+        AnsiConsole.Write(Views.Task(task.RunTask(), []));
+        if (!AnsiConsole.Confirm("Work this task?")) return 1;
+
+        var git = new Git(root);
+        var from = await WhereToBeginAsync(git, root, config, begin);
+        if (from is null) return 1;
+
+        var by = await git.TryLineAsync(default, "config", "user.name") is { Length: > 0 } user ? user : Environment.UserName;
+        var take = await queue.TakeAsync(task.Id, by, default);
+        if (!take.Accepted)
+        {
+            return Print(take.Task.Status == QueueTaskStatus.Done
+                ? $"{task.Name} is done already."
+                : $"{take.Task.TakenBy} took {task.Name} meanwhile.", 1);
+        }
+
+        RunState state;
+        try
+        {
+            state = await Pipeline.CreateRunAsync(store, config, root, task.RunTask(), default, from);
+            state.Queue = new QueueLink { Server = queue.Server, TaskId = task.Id, Key = task.Key, Link = task.Link, TakenBy = by };
+            store.Save(state);
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
+        {
+            // Nobody works it: it goes back for someone else.
+            try
+            {
+                await queue.ReleaseAsync(task.Id, by, default);
+            }
+            catch (PipelineException)
+            {
+                AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(task.Name)} stays taken in the queue; give it back by hand.[/]");
+            }
+
+            throw;
+        }
+
+        return await WorkRunAsync(store, config, state);
+    }
+
+    /// <summary>The task of that key, or else the first whose id holds what was given.</summary>
+    private static QueueTask? Named(IReadOnlyList<QueueTask> tasks, string name) =>
+        tasks.FirstOrDefault(task => task.Key.Length > 0 && task.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
+        ?? tasks.FirstOrDefault(task => task.Id.Contains(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// For tests: whether someone at the console answers what cid asks, where the process cannot
+    /// tell, as with a console of the tests in place of the terminal. Null: the terminal says.
+    /// </summary>
+    internal static bool? Answering { get; set; }
 
     /// <summary>
     /// Takes a run that was interrupted or failed up again where it stopped, in this terminal,
@@ -322,8 +479,9 @@ public static class Commands
         if (!AnsiConsole.Confirm($"Push {run.Branch} and open this pull request?", defaultValue: false)) return 1;
 
         var config = CidConfig.Load(store, run.RepoPath);
-        var url = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
+        var (url, told) = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
         AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(url)}");
+        Views.QueueTold(told);
         return 0;
     }
 

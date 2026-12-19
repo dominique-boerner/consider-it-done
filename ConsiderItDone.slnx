@@ -3,9 +3,11 @@
     <Project Path="src/ConsiderItDone.Cli/ConsiderItDone.Cli.csproj" />
     <Project Path="src/ConsiderItDone.Core/ConsiderItDone.Core.csproj" />
     <Project Path="src/ConsiderItDone.Meerkat/ConsiderItDone.Meerkat.csproj" />
+    <Project Path="src/ConsiderItDone.Queue/ConsiderItDone.Queue.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ConsiderItDone.Meerkat.Tests/ConsiderItDone.Meerkat.Tests.csproj" />
+    <Project Path="tests/ConsiderItDone.Queue.Tests/ConsiderItDone.Queue.Tests.csproj" />
     <Project Path="tests/ConsiderItDone.Tests/ConsiderItDone.Tests.csproj" />
   </Folder>
 </Solution>
