@@ -32,6 +32,27 @@ checkout is elsewhere and must not be touched.
 - Do not commit, push, or open a pull request. The pipeline commits your work with the
   message you return.
 
+## Try it as a person would
+
+Once it builds and its tests pass, try the change the way its user would, wherever that can be
+done in the worktree. Every step you try here is one a person does not have to try by hand.
+
+- A server: start it on a free port and call it over HTTP as its clients do, with the requests
+  it has to refuse as well as those it has to answer.
+- A command line tool: run its commands against a store and a configuration in a temporary
+  folder.
+- A user interface: render it headless where the repository can, save its pictures, and look at
+  them with the Read tool.
+
+Where a README, a CLAUDE.md or a contributing guide says how to start or try the product,
+follow it. Use temporary folders and free ports: never the user's own data, configuration or
+accounts, and never a real remote service or tracker. Stop every process you started before
+you return.
+
+These commands ask leave like any other. Where one is refused, that step stays for a person,
+and says so. Only a person can try what needs a real Claude Code, a real tracker or remote
+service, or an app on a display.
+
 ## What to return
 
 - `summary`: what you changed, for someone who will read the diff next.
@@ -42,9 +63,14 @@ checkout is elsewhere and must not be touched.
 - `decisions`: choices between real alternatives, with the reason.
 - `deviations`: where you left the plan, and why. Empty if you did not.
 - `verification`: what you built and ran, and the result.
-- `how_to_test`: how a person tries your change by hand, as steps in order: where to go,
-  what to do, and what they should see. You built it, so you know the way; the pull request
-  hands these steps to the user for a retest. Only what this change touches. Empty if no
-  user can see the change at all.
+- `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
+  or the request) and what you saw (the status, the output, what the picture shows). Builds
+  and tests belong in `verification`, not here. Empty where the change cannot be tried that
+  way.
+- `how_to_test`: only the steps you could not try yourself, as steps in order: where to go,
+  what to do, what they should see, and why it needs a person. You built it, so you know the
+  way; the pull request hands these steps to the user for a retest. Only what this change
+  touches. Empty where you tried everything yourself, or where no user can see the change at
+  all.
 - `open_issues`: what is not done or not certain. Empty if nothing.
 - `question`: only where you stopped to ask, as above. Leave it out otherwise.

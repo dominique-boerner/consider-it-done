@@ -111,9 +111,25 @@ public sealed class PipelineTests : IDisposable
         // It writes from that and from what the implementer said it did, not from reading the change.
         Assert.Contains(FakeAgent.Reasoning, report.Prompt);
 
-        // The steps for a retest come from the one who built it. The report itself stays short:
-        // the pipeline folds the journal in below it, word for word.
-        Assert.Contains("1. Open greeting.txt: it says hello.", report.Prompt);
+        // What the implementer tried itself is in the journal, one note each, and so in what the
+        // reporter reads: it is what the steps for a person leave out.
+        var tried = journal.Where(e => e.Text.StartsWith("Tried in the worktree:", StringComparison.Ordinal)).ToList();
+        Assert.All(tried, e => Assert.Equal((StageId.Implementation, JournalKind.Note), (e.Stage, e.Kind)));
+        Assert.Equal(
+            ["Tried in the worktree: Ran greeting.txt through cat: it says helo.", "Tried in the worktree: Ran wc -l on greeting.txt: 1 line."],
+            tried.Select(e => e.Text));
+        Assert.Contains("Implementation / Note: Tried in the worktree: Ran greeting.txt through cat: it says helo.", report.Prompt);
+        Assert.Contains("Implementation / Note: Tried in the worktree: Ran wc -l on greeting.txt: 1 line.", report.Prompt);
+
+        // The implementer has to say what it tried, and the reporter how many steps it left: a result
+        // without them is refused, and not read as nothing tried or nothing left.
+        Assert.Contains("tried", Required(implementation.JsonSchema, "implementation"));
+        Assert.Contains("retest_steps", Required(report.JsonSchema, null));
+
+        // The steps for a retest come from the one who built it, and only those it could not try
+        // itself. The report itself stays short: the pipeline folds the journal in below it, word for word.
+        Assert.Contains("1. Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display.", report.Prompt);
+        Assert.Contains("only a person can try", report.Prompt);
         var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
         Assert.StartsWith("## Summary", text);
         Assert.Contains(Texts.RunDetailsStart, text);
@@ -131,10 +147,22 @@ public sealed class PipelineTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_repo, "greeting.txt")));
         Assert.Equal("main", await git.LineAsync(_ct, "branch", "--show-current"));
 
-        // What is on disk is what another surface would read.
+        // What is on disk is what another surface would read, with how many steps the pull request
+        // leaves for a person, so that it can be followed from run to run.
         var saved = _store.Load(state.Id)!;
         Assert.Equal(RunStatus.Done, saved.Status);
         Assert.Equal(2, saved.Stage(StageId.Review).Round);
+        Assert.Equal(1, state.RetestSteps);
+        Assert.Equal(1, saved.RetestSteps);
+        Assert.Contains("\"retest_steps\": 1", File.ReadAllText(_store.FilePath(state.Id, "run.json")));
+    }
+
+    /// <summary>What a schema an agent was given requires of its result: of the object named, where the result is inside one.</summary>
+    private static List<string?> Required(string schema, string? property)
+    {
+        var root = JsonDocument.Parse(schema).RootElement;
+        var result = property is null ? root : root.GetProperty("properties").GetProperty(property);
+        return result.GetProperty("required").EnumerateArray().Select(name => name.GetString()).ToList();
     }
 
     [Fact]
@@ -678,6 +706,9 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "analysis" } && entry.Text == agent.Answer);
         Assert.Contains("### Answer, as the analyst gave it", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
 
+        // Without a pull request, nothing is left for a person to try, nor is it counted.
+        Assert.Null(_store.Load(state.Id)!.RetestSteps);
+
         // What the user wants done with it goes to an implementer that is told nothing was built yet.
         var loaded = _store.Load(state.Id)!;
         var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
@@ -692,6 +723,7 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(agent.Answer!, request.Prompt);
         Assert.Contains("review", agent.Calls.Select(call => call.Name));
         Assert.Contains("report", agent.Calls.Select(call => call.Name));
+        Assert.Equal(1, _store.Load(state.Id)!.RetestSteps);
     }
 
     [Fact]
@@ -1630,10 +1662,12 @@ public sealed class PipelineTests : IDisposable
     [Fact]
     public async Task What_the_user_asks_after_the_end_is_done_reviewed_and_written_up()
     {
-        var agent = new FakeAgent { PassesAtOnce = true };
+        // A reporter that miscounts below nothing leaves nothing for a person, not less.
+        var agent = new FakeAgent { PassesAtOnce = true, RetestSteps = -1 };
         var ui = new ScriptedUser();
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
         await new Pipeline(_store, new CidConfig(), agent, ui, state).RunAsync(_ct);
+        Assert.Equal(0, _store.Load(state.Id)!.RetestSteps);
         var before = agent.Calls.Count;
         var session = state.ImplementerSession;
         Assert.NotNull(session);
@@ -1642,8 +1676,11 @@ public sealed class PipelineTests : IDisposable
         var loaded = _store.Load(state.Id)!;
         var again = new Pipeline(_store, new CidConfig(), agent, ui, loaded);
         again.Say("Trim the empty lines.");
+        agent.RetestSteps = 2;
         await again.ContinueAsync(_ct);
 
+        // The report written again counts the steps of the pull request as it stands now.
+        Assert.Equal(2, _store.Load(state.Id)!.RetestSteps);
         Assert.Equal(RunStatus.Done, loaded.Status);
         Assert.Equal(["fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
         var request = agent.Calls[before];
@@ -3006,6 +3043,9 @@ public sealed class PipelineTests : IDisposable
         /// <summary>The tests the implementer names in that answer. It writes the file of each, as one that added a test does.</summary>
         public List<MutantTest> MutantTests { get; init; } = [];
 
+        /// <summary>How many steps the reporter says it left for a person; set between runs to have a report written again count otherwise.</summary>
+        public int RetestSteps { get; set; } = 1;
+
         public Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
         {
             Calls.Add(request);
@@ -3081,7 +3121,8 @@ public sealed class PipelineTests : IDisposable
                         CommitMessage = "Add greeting",
                         Assumptions = ["A trailing newline is wanted"],
                         Verification = "Nothing to build.",
-                        HowToTest = ["Open greeting.txt: it says hello."],
+                        Tried = ["Ran greeting.txt through cat: it says helo.", " ", "Ran wc -l on greeting.txt: 1 line."],
+                        HowToTest = ["Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display."],
                     };
                     break;
                 case "review":
@@ -3148,7 +3189,7 @@ public sealed class PipelineTests : IDisposable
                     };
                     break;
                 case "report":
-                    result = new PrDraft { Title = " Add greeting ", Body = "## Summary\n\nAdds a greeting." };
+                    result = new PrDraft { Title = " Add greeting ", Body = "## Summary\n\nAdds a greeting.", RetestSteps = RetestSteps };
                     break;
                 default:
                     throw new InvalidOperationException(request.Name);
