@@ -443,6 +443,7 @@ public sealed class PipelineReviewTests : PipelineTestBase
             Assert.Contains(asked, prompt);
         Assert.Contains("say \"Nothing of this kind here.\" and return no findings", prompt);
         Assert.Contains("A finding without a scenario you can write down is a guess: leave it out.", prompt);
+        Assert.Contains("A slow or unreachable network, a remote service that answers late, a process the user ends, a click while something is still on its way, and two windows or terminals of the same user are normal use", prompt);
         Assert.Contains("review-failures", Prompts.Names);
     }
 }

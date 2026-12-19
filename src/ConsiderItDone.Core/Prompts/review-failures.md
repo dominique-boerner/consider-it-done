@@ -51,3 +51,8 @@ or waits:
   - `blocking`: the scenario can happen in normal use, and leaves wrong data, a wrong answer, or
     a run that hangs or is lost.
   - `minor`: it needs an unusual failure, or what comes out wrong mends itself.
+
+  A slow or unreachable network, a remote service that answers late, a process the user ends,
+  a click while something is still on its way, and two windows or terminals of the same user
+  are normal use, not unusual failures. A full disk or a file locked by another program is
+  unusual.
