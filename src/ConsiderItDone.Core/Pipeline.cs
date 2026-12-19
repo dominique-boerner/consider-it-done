@@ -190,8 +190,16 @@ public sealed class Pipeline
         }
 
         // After the end is saved: the queue can only learn of it, never change it.
-        if (await QueueReport.TellAsync(_store, _config, _state, _queue)) Publish();
+        QueueTold = await QueueReport.TellAsync(_store, _config, _state, _queue);
+        if (QueueTold is not null) Publish();
     }
+
+    /// <summary>
+    /// What the run wrote of telling the queue at its last end: that it was told, that it was left
+    /// as it is and why, or that it could not be told. Null for a run that is not of a task of the
+    /// queue, or one that told it nothing.
+    /// </summary>
+    public string? QueueTold { get; private set; }
 
     /// <summary>The run from its analysis to its end. Taken up again, the analysis goes on where it stopped.</summary>
     private async Task FromAnalysisAsync(Stopped? stopped, CancellationToken ct)
@@ -2257,12 +2265,12 @@ public static class Publisher
     /// of a task of the queue tells the queue the pull request it has now.
     /// </summary>
     /// <param name="queue">The queue to tell; the one the task came from where none is given.</param>
-    public static async Task<string> PublishLaterAsync(
+    /// <returns>The address of the pull request, and what the run wrote of telling the queue, null where it told it nothing.</returns>
+    public static async Task<(string Url, string? QueueTold)> PublishLaterAsync(
         RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct, QueueClient? queue = null)
     {
         var url = await PublishAsync(store, config, state, onActivity, ct);
-        await PublishedAsync(store, config, state, url, queue);
-        return url;
+        return (url, await PublishedAsync(store, config, state, url, queue));
     }
 
     /// <summary>
@@ -2270,7 +2278,8 @@ public static class Publisher
     /// a run of a task of the queue tells the queue.
     /// </summary>
     /// <param name="queue">The queue to tell; the one the task came from where none is given.</param>
-    public static async Task PublishedAsync(RunStore store, CidConfig config, RunState state, string prUrl, QueueClient? queue = null)
+    /// <returns>What the run wrote of telling the queue; null where it told it nothing.</returns>
+    public static async Task<string?> PublishedAsync(RunStore store, CidConfig config, RunState state, string prUrl, QueueClient? queue = null)
     {
         state.PrUrl = prUrl;
         var stage = state.Stage(StageId.Publish);
@@ -2284,7 +2293,7 @@ public static class Publisher
             Kind = JournalKind.Human,
             Text = $"Pushed and opened {state.PrUrl}.",
         });
-        await QueueReport.TellAsync(store, config, state, queue);
+        return await QueueReport.TellAsync(store, config, state, queue);
     }
 
     /// <returns>The address of the pull request.</returns>

@@ -428,8 +428,9 @@ public static class Commands
         if (!AnsiConsole.Confirm($"Push {run.Branch} and open this pull request?", defaultValue: false)) return 1;
 
         var config = CidConfig.Load(store, run.RepoPath);
-        var url = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
+        var (url, told) = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
         AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(url)}");
+        Views.QueueTold(told);
         return 0;
     }
 

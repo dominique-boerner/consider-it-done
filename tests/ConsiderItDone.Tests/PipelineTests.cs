@@ -2153,7 +2153,8 @@ public sealed class PipelineTests : IDisposable
         var state = await QueuedAsync();
 
         // Kept local: done, without a pull request.
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state, queue: Client(queue)).RunAsync(_ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state, queue: Client(queue));
+        await pipeline.RunAsync(_ct);
 
         Assert.Equal(RunStatus.Done, state.Status);
         var told = Assert.Single(queue.Told);
@@ -2161,6 +2162,7 @@ public sealed class PipelineTests : IDisposable
             ("POST", "/tasks/t1/done", "Alex", state.Id, (string?)null),
             (told.Method, told.Path, Text(told.Body, "by"), Text(told.Body, "run_id"), Text(told.Body, "pr_url")));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "Told the queue that SHOP-1 is done." });
+        Assert.Equal("Told the queue that SHOP-1 is done.", pipeline.QueueTold);
         Assert.Equal(state.Queue!.TaskId, _store.Load(state.Id)!.Queue!.TaskId);
 
         // As after a pull request, a question after the end: done again, now with the pull request.
@@ -2177,8 +2179,10 @@ public sealed class PipelineTests : IDisposable
 
         // A run that did not come from the queue tells it nothing.
         var other = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a farewell", _ct);
-        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), other, queue: Client(queue)).RunAsync(_ct);
+        var untold = new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), other, queue: Client(queue));
+        await untold.RunAsync(_ct);
         Assert.Equal(2, queue.Told.Count);
+        Assert.Null(untold.QueueTold);
     }
 
     [Fact]
@@ -2223,8 +2227,9 @@ public sealed class PipelineTests : IDisposable
         _store.Save(state);
 
         // Kept local at its end, and pushed later from the list of runs or with cid publish.
-        await Publisher.PublishedAsync(_store, new CidConfig(), state, "https://example.invalid/pull/2", Client(queue));
+        var said = await Publisher.PublishedAsync(_store, new CidConfig(), state, "https://example.invalid/pull/2", Client(queue));
 
+        Assert.Equal("Told the queue that SHOP-1 is done, with https://example.invalid/pull/2.", said);
         var told = Assert.Single(queue.Told);
         Assert.Equal(("/tasks/t1/done", "Alex", "https://example.invalid/pull/2"), (told.Path, Text(told.Body, "by"), Text(told.Body, "pr_url")));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry.Text == "Told the queue that SHOP-1 is done, with https://example.invalid/pull/2.");
@@ -2239,11 +2244,16 @@ public sealed class PipelineTests : IDisposable
         // Given back by hand while the run was interrupted, and taken by Kim since; the run of Alex is then done.
         var kim = new FakeQueue { Meanwhile = new QueueTask { Id = "t1", Key = "SHOP-1", Status = QueueTaskStatus.Taken, TakenBy = "Kim" } };
         var taken = await QueuedAsync();
-        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), taken, queue: Client(kim)).RunAsync(_ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), taken, queue: Client(kim));
+        await pipeline.RunAsync(_ct);
 
         Assert.Equal(RunStatus.Done, taken.Status);
         Assert.Equal(("/tasks/t1/done", "Alex"), (Assert.Single(kim.Told).Path, Text(kim.Told[0].Body, "by")));
         Assert.Contains(_store.ReadChat(taken.Id), entry => entry is { Kind: ChatKind.Note, Text: "Kim has SHOP-1 now; the queue was left as it is." });
+
+        // At a terminal, where nobody reads the conversation, the journal says it, and so does the end of the run.
+        Assert.Contains(_store.ReadJournal(taken.Id), entry => entry is { Kind: JournalKind.Note, Text: "Kim has SHOP-1 now; the queue was left as it is." });
+        Assert.Equal("Kim has SHOP-1 now; the queue was left as it is.", pipeline.QueueTold);
 
         // Given back and not taken since: it stays open for anyone.
         var open = new FakeQueue { Meanwhile = new QueueTask { Id = "t1", Key = "SHOP-1", Status = QueueTaskStatus.Open } };
@@ -2252,6 +2262,7 @@ public sealed class PipelineTests : IDisposable
 
         Assert.Equal(RunStatus.Done, given.Status);
         Assert.Contains(_store.ReadChat(given.Id), entry => entry.Text == "SHOP-1 was given back to the queue meanwhile; the queue was left as it is.");
+        Assert.Contains(_store.ReadJournal(given.Id), entry => entry is { Kind: JournalKind.Note, Text: "SHOP-1 was given back to the queue meanwhile; the queue was left as it is." });
         Assert.DoesNotContain(_store.ReadJournal(given.Id), entry => entry.Text.StartsWith("The queue could not be told", StringComparison.Ordinal));
     }
 
@@ -2260,7 +2271,8 @@ public sealed class PipelineTests : IDisposable
     {
         var state = await QueuedAsync();
 
-        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), state, queue: Client(new FakeQueue { Unreachable = true })).RunAsync(_ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), state, queue: Client(new FakeQueue { Unreachable = true }));
+        await pipeline.RunAsync(_ct);
 
         Assert.Equal((RunStatus.Done, (string?)null), (state.Status, state.Error));
         Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
@@ -2268,6 +2280,7 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(JournalKind.Note, note.Kind);
         Assert.Contains("cannot be reached: No such host is known.", note.Text);
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note } && entry.Text == note.Text);
+        Assert.Equal(note.Text, pipeline.QueueTold);
     }
 
     [Fact]

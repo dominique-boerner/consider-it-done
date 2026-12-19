@@ -665,7 +665,7 @@ public sealed class PageViewModel : Observable
                 // The aborted run may still be giving the task back: it is taken again once that is through.
                 asked = true;
                 await _host.EndedAsync(run.Id);
-                taken = await TakeAgainAsync(run.State.RepoPath, queue);
+                taken = await TakeAgainAsync(run.Id, run.State.RepoPath, queue);
                 queue = taken.Value.Link;
             }
 
@@ -706,19 +706,26 @@ public sealed class PageViewModel : Observable
 
     /// <summary>
     /// Takes the task of the queue an aborted run gave back, for the run that starts it anew. One
-    /// that is still the user's, as where giving it back did not reach the queue, goes on as it is.
+    /// that is still the user's goes on as it is, where giving it back did not reach the queue; not
+    /// where the user took it again since for another run, which works it now.
     /// </summary>
-    /// <exception cref="PipelineException">Someone else took it since, it is done, or the queue cannot be reached.</exception>
-    private async Task<(QueueClient Queue, QueueLink Link)> TakeAgainAsync(string repository, QueueLink link)
+    /// <param name="aborted">The run that gave it back.</param>
+    /// <exception cref="PipelineException">Someone else took it since, another run works it, it is done, or the queue cannot be reached.</exception>
+    private async Task<(QueueClient Queue, QueueLink Link)> TakeAgainAsync(string aborted, string repository, QueueLink link)
     {
         var (queue, by) = await Task.Run(async () =>
             (QueueClient.To(link.Server, CidConfig.Load(_store, repository), _http), await QueueViewModel.WhoAsync(repository)));
         var take = await queue.TakeAsync(link.TaskId, by, CancellationToken.None);
-        if (!take.Accepted && !(take.Task.Status == QueueTaskStatus.Taken && take.Task.TakenBy == by))
+        if (!take.Accepted)
         {
-            throw new PipelineException(take.Task.Status == QueueTaskStatus.Done
-                ? $"{link.Name} is done already."
-                : $"{take.Task.TakenBy} has {link.Name} now; it was not started again.");
+            if (take.Task.Status == QueueTaskStatus.Done) throw new PipelineException($"{link.Name} is done already.");
+            if (take.Task.Status != QueueTaskStatus.Taken || take.Task.TakenBy != by)
+                throw new PipelineException($"{take.Task.TakenBy} has {link.Name} now; it was not started again.");
+
+            // Still the user's by name: as two runs on one task would report on it each, only where no other run works it.
+            var elsewhere = await Task.Run(() => _store.List().FirstOrDefault(other =>
+                other.Id != aborted && other.Status != RunStatus.Aborted && other.Queue is { } held && held.Server == link.Server && held.TaskId == link.TaskId));
+            if (elsewhere is not null) throw new PipelineException($"Another run works {link.Name} now; it was not started again.");
         }
 
         return (queue, new QueueLink { Server = link.Server, TaskId = link.TaskId, Key = link.Key, Link = link.Link, TakenBy = by });

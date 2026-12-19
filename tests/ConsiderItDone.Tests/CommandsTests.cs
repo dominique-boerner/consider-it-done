@@ -138,6 +138,36 @@ public sealed class CommandsTests : IDisposable
         Assert.Empty(_store.List());
     }
 
+    [Fact]
+    public void The_end_of_a_run_at_the_terminal_says_what_came_of_telling_the_queue()
+    {
+        // Given back by hand and taken by Kim meanwhile: the run left the queue as it is, and says so where it ended.
+        var run = new RunState { Id = "20261219-shop-1", Status = RunStatus.Done, PrUrl = "https://example.invalid/pull/1" };
+        var said = new StringWriter();
+        var console = AnsiConsole.Console;
+        AnsiConsole.Console = new Answering(said, "");
+        try
+        {
+            Views.Outcome(run, "Kim has SHOP-1 now; the queue was left as it is.");
+            Views.Outcome(run);
+        }
+        finally
+        {
+            AnsiConsole.Console = console;
+        }
+
+        var lines = said.ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(
+            [
+                "Done. https://example.invalid/pull/1",
+                "queue     Kim has SHOP-1 now; the queue was left as it is.",
+                "journal   cid show 20261219-shop-1",
+                "Done. https://example.invalid/pull/1",
+                "journal   cid show 20261219-shop-1",
+            ],
+            lines);
+    }
+
     /// <summary>A command of cid in the repository, with someone at the console who answers what it asks; what it said.</summary>
     private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer)
     {

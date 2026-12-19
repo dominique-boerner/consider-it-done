@@ -2546,6 +2546,58 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task Retry_of_an_aborted_run_of_the_queue_starts_nothing_where_the_user_took_the_task_again_for_another_run() => Headless.Run(async () =>
+    {
+        SetQueue();
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var link = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-16", TakenBy = "Test" };
+
+        // Aborted, the run gave SHOP-16 back; the user took it again since, and another run works it.
+        var queue = new FakeQueue { TakenMeanwhileBy = "Test" };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-16", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        var aborted = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-16: Add a greeting", default);
+        aborted.Queue = link;
+        aborted.Status = RunStatus.Aborted;
+        aborted.Stage(StageId.Analysis).Status = StageStatus.Failed;
+        _store.Save(aborted);
+        var working = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-16: Add a greeting", default);
+        working.Queue = link;
+        working.Status = RunStatus.Failed;
+        working.Error = "The implementer changed nothing.";
+        working.Stage(StageId.Analysis).Status = StageStatus.Done;
+        working.Stage(StageId.Implementation).Status = StageStatus.Failed;
+        _store.Save(working);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Taken under the user's name, but by that run: two runs on one task would each report on it, so nothing starts.
+        var run = await Open(page, other => other.Id == aborted.Id, "the aborted run");
+        run.Retry.Execute(null);
+        await Headless.Until(() => run.PublishError.Length > 0 && !page.IsStarting, "the task to be asked for");
+        Assert.Equal("Another run works SHOP-16 now; it was not started again.", run.PublishError);
+        Assert.Equal(2, page.Runs.Count);
+        Assert.Equal(("t1", "t1"), (_store.Load(working.Id)!.Queue!.TaskId, _store.Load(aborted.Id)!.Queue!.TaskId));
+        Assert.DoesNotContain(queue.Told, told => told.Contains("/release", StringComparison.Ordinal));
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+
+        // Once that run was aborted as well, without the queue hearing it, the task is nobody's run's: it goes on with the retry.
+        working = _store.Load(working.Id)!;
+        working.Status = RunStatus.Aborted;
+        _store.Save(working);
+        run.PublishError = "";
+        run.Retry.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 3 && !page.IsStarting, "the run started again", () => run.PublishError);
+        var again = page.Runs.Single(other => other.Id != aborted.Id && other.Id != working.Id);
+        Assert.Equal(("t1", "Test"), (_store.Load(again.Id)!.Queue!.TaskId, _store.Load(again.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(aborted.Id)!.Queue);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
     public Task A_run_of_a_task_of_the_queue_started_again_hands_the_task_on_to_the_new_run() => Headless.Run(async () =>
     {
         SetQueue();

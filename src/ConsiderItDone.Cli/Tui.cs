@@ -80,7 +80,7 @@ public sealed class Tui : IRunInteraction
         }
 
         AnsiConsole.WriteLine();
-        Views.Outcome(state);
+        Views.Outcome(state, pipeline.QueueTold);
         return state.Status == RunStatus.Done ? 0 : 1;
     }
 
@@ -321,7 +321,8 @@ public static class Views
     public static IRenderable PullRequest(string title, string body) =>
         Box("Pull request", new Rows(new Markup($"[bold]{Markup.Escape(title)}[/]"), Text.Empty, new Text(body.Trim())));
 
-    public static void Outcome(RunState state)
+    /// <param name="queueTold">What the run wrote of telling the queue at its end, where it is of a task of the queue.</param>
+    public static void Outcome(RunState state, string? queueTold = null)
     {
         switch (state.Status)
         {
@@ -354,7 +355,17 @@ public static class Views
                 break;
         }
 
+        QueueTold(queueTold);
         AnsiConsole.MarkupLine($"  [grey]journal[/]   cid show {Markup.Escape(state.Id)}");
+    }
+
+    /// <summary>
+    /// What the queue was told at the end of a run of one of its tasks, or why it was left as it
+    /// is: nobody at a terminal reads the conversation, where the run wrote it.
+    /// </summary>
+    public static void QueueTold(string? told)
+    {
+        if (told is not null) AnsiConsole.MarkupLine($"  [grey]queue[/]     {Markup.Escape(told)}");
     }
 
     public static void Journal(IReadOnlyList<JournalEntry> entries)

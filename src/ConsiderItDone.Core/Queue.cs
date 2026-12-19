@@ -283,16 +283,17 @@ public static class QueueReport
     /// gives its task back. One that failed or was interrupted says nothing: it can be taken up
     /// again, and its task stays taken meanwhile. A task that is no longer the run's, given back
     /// by hand and maybe taken by someone else, stays as it is. What the queue answered goes into the
-    /// conversation; that it could not be told goes into the journal as well. Nothing here
-    /// changes how the run stands.
+    /// conversation; where the queue was left as it is, or could not be told, into the journal as
+    /// well. Nothing here changes how the run stands.
     /// </summary>
     /// <param name="queue">The queue to tell; the one the run came from, with the token of the configuration, where none is given.</param>
-    /// <returns>Whether anything was written to the run.</returns>
-    public static async Task<bool> TellAsync(RunStore store, CidConfig config, RunState state, QueueClient? queue = null)
+    /// <returns>What was written to the run, for the place it ended to show as well; null where nothing was.</returns>
+    public static async Task<string?> TellAsync(RunStore store, CidConfig config, RunState state, QueueClient? queue = null)
     {
-        if (state.Queue is not { } link || state.Status is not (RunStatus.Done or RunStatus.Aborted)) return false;
+        if (state.Queue is not { } link || state.Status is not (RunStatus.Done or RunStatus.Aborted)) return null;
 
         var stage = state.Current.Id;
+        string said;
         try
         {
             queue ??= QueueClient.To(link.Server, config);
@@ -301,30 +302,30 @@ public static class QueueReport
             if (state.Status == RunStatus.Done)
             {
                 var done = await queue.DoneAsync(link.TaskId, by, state.Id, state.PrUrl, patience.Token);
-                Chat(store, state, stage, done.Accepted
+                said = done.Accepted
                     ? state.PrUrl is { } url
                         ? $"Told the queue that {link.Name} is done, with {url}."
                         : $"Told the queue that {link.Name} is done."
-                    : Elsewhere(link, done.Task));
-                return true;
+                    : Noted(store, state, stage, Elsewhere(link, done.Task));
             }
-
-            var answer = await queue.ReleaseAsync(link.TaskId, by, patience.Token);
-            Chat(store, state, stage, answer.Accepted
-                ? $"Gave {link.Name} back to the queue, for anyone to take."
-                : answer.Task.Status == QueueTaskStatus.Done
-                    ? $"{link.Name} stays done in the queue."
-                    : Elsewhere(link, answer.Task));
-            return true;
+            else
+            {
+                var answer = await queue.ReleaseAsync(link.TaskId, by, patience.Token);
+                said = answer.Accepted
+                    ? $"Gave {link.Name} back to the queue, for anyone to take."
+                    : Noted(store, state, stage, answer.Task.Status == QueueTaskStatus.Done
+                        ? $"{link.Name} stays done in the queue."
+                        : Elsewhere(link, answer.Task));
+            }
         }
         catch (Exception e) when (e is PipelineException or OperationCanceledException or HttpRequestException or IOException)
         {
             var reason = e is OperationCanceledException ? $"it did not answer within {Patience.TotalSeconds:0} seconds." : e.Message;
-            var note = $"The queue could not be told: {reason}";
-            store.AppendJournal(state.Id, new JournalEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = JournalKind.Note, Text = note });
-            Chat(store, state, stage, note);
-            return true;
+            said = Noted(store, state, stage, $"The queue could not be told: {reason}");
         }
+
+        store.AppendChat(state.Id, new ChatEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = ChatKind.Note, Text = said });
+        return said;
     }
 
     /// <summary>Why the queue was left as it is: the task is no longer this run's to report on.</summary>
@@ -333,6 +334,13 @@ public static class QueueReport
             ? $"{link.Name} was given back to the queue meanwhile; the queue was left as it is."
             : $"{task.TakenBy} has {link.Name} now; the queue was left as it is.";
 
-    private static void Chat(RunStore store, RunState state, StageId stage, string text) =>
-        store.AppendChat(state.Id, new ChatEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = ChatKind.Note, Text = text });
+    /// <summary>
+    /// Writes into the journal what the queue did not do, which 'cid show' reads, and hands it on
+    /// for the conversation.
+    /// </summary>
+    private static string Noted(RunStore store, RunState state, StageId stage, string text)
+    {
+        store.AppendJournal(state.Id, new JournalEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = JournalKind.Note, Text = text });
+        return text;
+    }
 }
