@@ -98,7 +98,8 @@ public sealed class RunGroup(string path) : Observable
 /// were interrupted, have a pull request with conflicts, or ended while nobody looked; then those
 /// at work. Where the runs in the list work in more than one repository, those at work are grouped by their repository, under its
 /// name, and each of those that need the user names its own. What ended and was looked at waits in a menu
-/// behind the clock next to the heading; what was aborted is not shown at all. Runs work side by
+/// behind the clock next to the heading; what was aborted is not shown at all. Left of the clock, a
+/// pill says how much of the limits of the user's Claude plan is left. Runs work side by
 /// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
 /// that is started joins the list as well: no start opens it, so that the next task can be written
 /// meanwhile. It knows the runs of this Meerkat from the host and all others, such as those started
@@ -132,11 +133,21 @@ public sealed class PageViewModel : Observable
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
         Queue = new QueueViewModel(store, (repository, task, link) => StartAsync(repository, task, queue: link), openUrl, http);
         Images.CollectionChanged += (_, _) => Raise(nameof(HasImages));
+        Usage.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(UsageViewModel.IsKnown)) Raise(nameof(ShowsUsage));
+        };
         _host.Changed += Merge;
     }
 
     /// <summary>The section below the runs with the open tasks of the queue for the repositories here.</summary>
     public QueueViewModel Queue { get; }
+
+    /// <summary>
+    /// How much of the limits of the user's Claude plan is left, as Claude Code last reported it with
+    /// the steps of the agents of any run: a pill left of the clock, with a menu of its own.
+    /// </summary>
+    public UsageViewModel Usage { get; } = new();
 
     /// <summary>Raised when the runs changed in a way the status bar may show.</summary>
     public event Action? RunsChanged;
@@ -173,8 +184,9 @@ public sealed class PageViewModel : Observable
             if (!Set(ref _selected, value)) return;
             if (previous is not null) previous.IsSelected = false;
             if (value is not null) value.IsSelected = true;
-            Raise(nameof(HasSelected), nameof(IsComposing), nameof(ShowsEarlier));
+            Raise(nameof(HasSelected), nameof(IsComposing), nameof(ShowsEarlier), nameof(ShowsUsage));
             IsEarlierOpen = false;
+            Usage.IsOpen = false;
             RefreshList();
             if (value is null) return;
             value.LoadDetails();
@@ -246,6 +258,9 @@ public sealed class PageViewModel : Observable
         get => _earlierOpen;
         set => Set(ref _earlierOpen, value);
     }
+
+    /// <summary>The pill is next to the heading of the field for a task, once there is a report; a run in view has no use for it.</summary>
+    public bool ShowsUsage => IsComposing && Usage.IsKnown;
 
     /// <summary>
     /// The runs that wait for an answer besides the one in view. Only one run is in view, so these

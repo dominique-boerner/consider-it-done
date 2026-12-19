@@ -23,6 +23,9 @@ public sealed class RunStore
     public string WorktreesDir => Path.Combine(Home, "worktrees");
     public string ConfigPath => Path.Combine(Home, "config.json");
 
+    /// <summary>What Claude Code last reported of the limits of the user's plan, for Meerkat to show.</summary>
+    public string UsagePath => Path.Combine(Home, "usage.json");
+
     public string RunDir(string id) => Path.Combine(RunsDir, id);
     public string FilePath(string id, string name) => Path.Combine(RunDir(id), name);
 
@@ -67,6 +70,71 @@ public sealed class RunStore
             return JsonSerializer.Deserialize<RunState>(ReadShared(path), Json.Indented);
         }
         catch (Exception e) when (e is JsonException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Keeps what Claude Code reported of the limits of the user's plan with a step of an agent. Every
+    /// run writes here, at a terminal and in Meerkat, so the file holds the newest report of any of
+    /// them: a window the report leaves out keeps what was known of it, and a report older than what
+    /// is on file changes nothing. Never throws for the disk: a run must not fail over this.
+    /// </summary>
+    public void SaveUsage(PlanUsage report)
+    {
+        lock (_gate)
+        {
+            // Terminals and Meerkat write this one file side by side, so each its own temp file.
+            var temp = $"{UsagePath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                var known = LoadUsage();
+                if (known is not null && known.ReportedAt > report.ReportedAt) return;
+
+                var merged = report with { Session = report.Session ?? known?.Session, Week = report.Week ?? known?.Week };
+                Directory.CreateDirectory(Home);
+                File.WriteAllText(temp, JsonSerializer.Serialize(merged, Json.Indented));
+
+                // Another surface may be reading the file at this moment; on Windows that blocks the swap.
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(temp, UsagePath, overwrite: true);
+                        return;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException && attempt < 5)
+                    {
+                        Thread.Sleep(20);
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The next step of an agent reports again.
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temp)) File.Delete(temp);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>What Claude Code last reported of the limits of the user's plan; null before any report, and for a file that cannot be read.</summary>
+    public PlanUsage? LoadUsage()
+    {
+        try
+        {
+            return File.Exists(UsagePath) ? JsonSerializer.Deserialize<PlanUsage>(ReadShared(UsagePath), Json.Indented) : null;
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }

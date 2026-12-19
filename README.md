@@ -260,6 +260,7 @@ Nothing is written into your repository except the branch.
 ```
 ~/.consider-it-done/
   config.json                 settings for all repositories
+  usage.json                  what Claude Code last reported of the limits of your plan
   prompts/                    your own versions of the agents' instructions
   worktrees/<run>/            where the implementer works
   runs/<run>/
@@ -506,6 +507,15 @@ release is the same for every system and is started with `dotnet`.
   or to what is left open. The last card says how the run ended, with the way to the pull request
   and what is left open, each point with the way to it: a round of its own for a run that is done,
   a new run for one that is not. Other runs that wait for an answer are named above the one in view.
+- **The usage** of your Claude plan is a pill left of the clock: a small bar, how much of the
+  current session is left, and when it starts anew ("18% · 42m"). The session is the five hours
+  that `/usage` in Claude Code calls "Current session". A click opens the session and the week, each
+  with what is left as a bar and when it resets, and when the numbers came in. Each bar takes its
+  color from what is left: green above 80 %, blue from 40 % to 80 %, orange below 40 %, red below
+  20 %. Claude Code reports the numbers, as percentages and not as tokens, with the steps of the
+  agents of any run, at a terminal or in Meerkat, and the page follows within seconds. Between runs
+  the last report stands; a window whose time is up counts as started anew. Before the first report,
+  or where Claude Code is signed in by API key and the plan has no limits, there is no pill.
 - **The repository** chosen in the field stays chosen when Meerkat starts again.
 - **The settings** name the repositories runs may work in. "Edit" opens what holds for the runs
   in one: the language, and mutation testing with the commands for it. "Save" writes it to the
