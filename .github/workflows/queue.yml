@@ -1,0 +1,54 @@
+name: Queue
+
+# Puts an issue into the queue of consider-it-done once it gets the label "cid", so that a developer
+# takes it in Meerkat (or with cid take) and cid works it on their machine.
+#
+# The label is the go-ahead: anyone may open an issue in this repository, but only who may label
+# issues decides that an agent works on one. The queue is the one in the secrets CID_QUEUE_URL (such
+# as https://queue.example.com) and CID_QUEUE_TOKEN. The task is the issue as it is: its title, its
+# text with a line that has the pull request close it, GH-<number> as its key, and its link.
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  queue:
+    name: Put the issue into the queue
+    if: github.event.label.name == 'cid'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post it to the queue
+        # What the issue says comes in through the environment alone, never into the script itself,
+        # so that no issue can put a command of its own into it.
+        env:
+          CID_QUEUE_URL: ${{ secrets.CID_QUEUE_URL }}
+          CID_QUEUE_TOKEN: ${{ secrets.CID_QUEUE_TOKEN }}
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}.git
+          NUMBER: ${{ github.event.issue.number }}
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+          LINK: ${{ github.event.issue.html_url }}
+        run: |
+          if [ -z "$CID_QUEUE_URL" ] || [ -z "$CID_QUEUE_TOKEN" ]; then
+            echo "::error::Set the secrets CID_QUEUE_URL and CID_QUEUE_TOKEN of this repository to the queue."
+            exit 1
+          fi
+
+          text="$BODY"$'\n\n'"The pull request closes this issue: write 'Closes #$NUMBER' in its text."
+          jq -n --arg repository "$REPOSITORY" --arg title "$TITLE" --arg text "$text" \
+                --arg key "GH-$NUMBER" --arg link "$LINK" \
+                '{repository: $repository, title: $title, text: $text, key: $key, link: $link}' > "$RUNNER_TEMP/task.json"
+
+          # A queue that is starting again answers 502 for a moment; that is tried again.
+          status=$(curl -sS --retry 3 --retry-connrefused -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $CID_QUEUE_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/task.json" "${CID_QUEUE_URL%/}/tasks")
+          if [ "$status" != 201 ]; then
+            echo "::error::The queue answered $status: $(head -c 500 "$RUNNER_TEMP/answer.json")"
+            exit 1
+          fi
+
+          echo "Put into the queue as GH-$NUMBER, task $(jq -r .id "$RUNNER_TEMP/answer.json")." >> "$GITHUB_STEP_SUMMARY"
