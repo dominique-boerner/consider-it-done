@@ -304,20 +304,23 @@ runs. Above all it says how many needed no correction, such as "8 of 10 runs nee
 correction in the last 30 days".
 
 What you write to a run in Meerkat after its end, also while it resolves the conflicts of its
-pull request, goes to the implementer, which also says what it was: a **correction**, where it
-fixes what the run did wrong or adds what the task, the requirements or the plan asked for and
-the run left out, or a **wish**, where it asks for more than was agreed, changes your mind, or
-asks a question that turns up nothing wrong. It decides by what the run owed, not by how you
-put it, and where in doubt it is a correction. The journal keeps which it was; only
-corrections count against a run. What you write while a run works, or when it asks whether to
-push, is no correction.
+pull request, becomes a request to the implementer, which also says what it was: a
+**correction**, where it fixes what the run did wrong or adds what the task, the requirements or
+the plan asked for and the run left out, or a **wish**, where it asks for more than was agreed,
+changes your mind, or asks a question that turns up nothing wrong. It decides by what the run
+owed, not by how you put it, and where in doubt it is a correction. The journal keeps which it
+was; only corrections count against a run. What you write while a run works, or when it asks
+whether to push, is no correction. What you write after the end while an agent of that round
+is at work, that agent reads as it works, as in any run; it becomes no request, and nobody says
+what it was.
 
-Runs from before this, and runs whose implementer was not asked (as with your own copy of the
-`requests` prompt), cannot tell a correction from a wish. Where such a run had something worked
-after its end, it is left out of the share, and `cid stats` says how many were; one that was
-corrected all the same counts as corrected. A run with nothing written after its end counts as
-one that needed no correction. Runs that failed, were aborted or interrupted, or are at work
-count in nothing, and are named as a number.
+Runs from before this, runs whose implementer was not asked (as with your own copy of the
+`requests` prompt), and runs where an agent at work read what you wrote after the end cannot
+tell a correction from a wish. Where such a run had something written to it after its end, it
+is left out of the share, and `cid stats` says how many were; one that was corrected all the
+same counts as corrected. A run with nothing written after its end counts as one that needed no
+correction. Runs that failed, were aborted or interrupted, or are at work count in nothing, and
+are named as a number.
 
 For the 30 days and each week since Monday, a table shows the runs, how many needed no
 correction, the corrections, the changes you asked for to the plan, the review rounds, the

@@ -243,6 +243,9 @@ public static partial class Texts
     /// <summary>How the journal begins the user's feedback on the plan.</summary>
     public const string PlanChange = "Asked for a change to the plan: ";
 
+    /// <summary>How the journal begins what the user wrote to the run, whoever read it: the agent at work, or the implementer as a request.</summary>
+    public const string WroteToTheRun = "Wrote to the run: ";
+
     /// <summary>The journal at the end of a run the user kept local.</summary>
     public const string KeptLocal = "Kept the result local; nothing was pushed.";
 

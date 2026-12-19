@@ -530,8 +530,8 @@ public static class Commands
         if (stats.LeftOut > 0)
         {
             AnsiConsole.MarkupLine(stats.LeftOut == 1
-                ? "[grey]1 run is left out: what was written to it after its end was not told apart, as in runs from before cid stats.[/]"
-                : $"[grey]{stats.LeftOut} runs are left out: what was written to them after their end was not told apart, as in runs from before cid stats.[/]");
+                ? "[grey]1 run is left out: what was written to it after its end was not told apart, as in runs from before cid stats, or as an agent at work read it.[/]"
+                : $"[grey]{stats.LeftOut} runs are left out: what was written to them after their end was not told apart, as in runs from before cid stats, or as an agent at work read it.[/]");
         }
 
         NotCounted(stats);

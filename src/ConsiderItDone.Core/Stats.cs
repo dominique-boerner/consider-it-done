@@ -19,8 +19,10 @@ public sealed partial class RunFigures
 
     /// <summary>
     /// Something the user wrote after the end was worked without being told apart into a correction
-    /// or a wish: in runs from before that was asked, and where an own copy of the prompt of the
-    /// requests round does not ask for it. A run with nothing worked after its end never is.
+    /// or a wish: in runs from before that was asked, where an own copy of the prompt of the
+    /// requests round does not ask for it, and where an agent at work read the message as it worked
+    /// rather than the implementer taking it as a request. A run with nothing written to it after
+    /// its end never is.
     /// </summary>
     public bool NotToldApart { get; init; }
 
@@ -75,10 +77,17 @@ public sealed partial class RunFigures
 
         // What the pipeline has always written at the end of a run; a request worked after it was written after the end.
         var end = journal.ToList().FindIndex(Texts.EndsTheRun);
-        var notToldApart = end >= 0 && journal.Skip(end + 1).Any(entry =>
+        var afterEnd = end >= 0 ? journal.Skip(end + 1).ToList() : [];
+        var untold = afterEnd.Any(entry =>
             entry.Kind is JournalKind.Fixed or JournalKind.Rejected or JournalKind.Open
             && Texts.IsRequest(entry.Ref)
             && !toldRefs.Contains(entry.Ref!));
+
+        // Each message the implementer takes as a request becomes one of its own, with an id. One that
+        // an agent at work read instead, as it works, has none, and nobody said what it was.
+        var written = afterEnd.Count(entry => entry.Kind == JournalKind.Human && entry.Text.StartsWith(Texts.WroteToTheRun, StringComparison.Ordinal));
+        var requests = afterEnd.Select(entry => entry.Ref).Where(Texts.IsRequest).Distinct().Count();
+        var notToldApart = untold || written > requests;
 
         var reviews = Reviews(store, run.Id);
         var mutants = ReadJson<List<Mutant>>(store, run.Id, "mutation.json") ?? [];

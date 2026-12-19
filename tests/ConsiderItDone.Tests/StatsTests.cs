@@ -166,6 +166,44 @@ public sealed class StatsTests : IDisposable
     }
 
     [Fact]
+    public void A_message_after_the_end_that_an_agent_at_work_read_leaves_the_run_out_of_the_share()
+    {
+        // Written after the end and read by the agent at work as it worked: no request came of it, and nobody said what it was.
+        var read = Saved("Read as it worked", daysAgo: 2);
+        Journal(read, StageId.Publish, JournalKind.Human, "Pushed and opened https://example.invalid/pull/3.");
+        Journal(read, StageId.Implementation, JournalKind.Human, "Wrote to the run: Use a capital H.");
+
+        // Each message a request of its own, told apart as a wish: it counts, as one that needed no correction.
+        var asked = Saved("Asked after it", daysAgo: 2);
+        Journal(asked, StageId.Publish, JournalKind.Human, "Kept the result local; nothing was pushed.");
+        Journal(asked, StageId.Publish, JournalKind.Human, "Wrote to the run: Also say goodbye.");
+        Journal(asked, StageId.Implementation, JournalKind.Wish, "Also say goodbye.", "U1");
+        Journal(asked, StageId.Implementation, JournalKind.Fixed, "Added a goodbye.", "U1");
+
+        // A correction, and a second message an agent read as it worked: it needed a correction all the same.
+        var corrected = Saved("Corrected, and read as it worked", daysAgo: 3);
+        Journal(corrected, StageId.Publish, JournalKind.Human, "Kept the result local; nothing was pushed.");
+        Journal(corrected, StageId.Publish, JournalKind.Human, "Wrote to the run: It says helo.");
+        Journal(corrected, StageId.Implementation, JournalKind.Correction, "It says helo.", "U1");
+        Journal(corrected, StageId.Implementation, JournalKind.Human, "Wrote to the run: And trim it.");
+        Journal(corrected, StageId.Implementation, JournalKind.Fixed, "Spelled it right.", "U1");
+
+        // Written while the run worked, before its end: whoever read it, it is no correction.
+        var during = Saved("Written while it worked", daysAgo: 4);
+        Journal(during, StageId.Implementation, JournalKind.Human, "Wrote to the run: Use a capital H.");
+        Journal(during, StageId.Publish, JournalKind.Human, "Kept the result local; nothing was pushed.");
+
+        var stats = RunStats.Read(_store, _now, _repo);
+        var figures = stats.Runs.ToDictionary(run => run.Run.Id);
+
+        Assert.Equal((true, true, false), (figures[read.Id].NotToldApart, figures[read.Id].IsLeftOut, figures[read.Id].IsCorrected));
+        Assert.Equal((false, false, false), (figures[asked.Id].NotToldApart, figures[asked.Id].IsLeftOut, figures[asked.Id].IsCorrected));
+        Assert.Equal((true, false, true), (figures[corrected.Id].NotToldApart, figures[corrected.Id].IsLeftOut, figures[corrected.Id].IsCorrected));
+        Assert.Equal((false, false, false), (figures[during.Id].NotToldApart, figures[during.Id].IsLeftOut, figures[during.Id].IsCorrected));
+        Assert.Equal((1, 3, 2), (stats.LeftOut, stats.Counted, stats.WithoutCorrection));
+    }
+
+    [Fact]
     public void The_runs_are_grouped_by_calendar_week_from_Monday_the_oldest_week_first()
     {
         Saved("Thursday", daysAgo: 0);

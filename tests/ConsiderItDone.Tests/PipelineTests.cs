@@ -1811,6 +1811,34 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task A_message_an_implementer_at_work_reads_after_the_end_leaves_the_run_out_of_the_share()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "wish" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // While the implementer works on the first, the user writes a second: it reads that as it works.
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), _store.Load(state.Id)!);
+        var written = false;
+        agent.During = request =>
+        {
+            if (written || !request.Prompt.Contains("## What the user asks")) return;
+            written = true;
+            again.Say("And trim the empty lines.");
+        };
+        again.Say("Also say goodbye.");
+        await again.ContinueAsync(_ct);
+
+        // The first is a wish; of the second no request came, and nobody said what it was. Whether the
+        // run needed a correction is not known, so it is not counted as one that did not.
+        Assert.Equal(["And trim the empty lines."], agent.Read);
+        var told = Assert.Single(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        Assert.Equal((JournalKind.Wish, "U1"), (told.Kind, told.Ref));
+        var figures = RunFigures.Read(_store, _store.Load(state.Id)!);
+        Assert.Equal((true, true), (figures.NotToldApart, figures.IsLeftOut));
+    }
+
+    [Fact]
     public async Task A_request_after_the_end_that_the_implementer_does_not_tell_apart_leaves_the_run_out_of_the_share()
     {
         // As with an own copy of the prompt, which asks for no kind.

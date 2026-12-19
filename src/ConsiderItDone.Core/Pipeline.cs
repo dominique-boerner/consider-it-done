@@ -257,7 +257,7 @@ public sealed class Pipeline
         if (text.Length == 0) return;
         var stage = _state.Current.Id;
         Chat(stage, ChatKind.You, text);
-        Journal(stage, JournalKind.Human, $"Wrote to the run: {text}");
+        Journal(stage, JournalKind.Human, Texts.WroteToTheRun + text);
         Inbox.Post(text);
     }
 
