@@ -17,4 +17,11 @@
     <!-- What a task is and how it is written, as cid reads it. -->
     <ProjectReference Include="..\ConsiderItDone.Core\ConsiderItDone.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!--
+      The one file the queue keeps everything in; SQLite comes along for every system. Nothing
+      before 10.0.11: those bring a SQLite with a known hole (GHSA-2m69-gcr7-jv3q).
+    -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
 </Project>
