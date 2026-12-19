@@ -155,6 +155,12 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         return (pipeline, hosted);
     }
 
+    /// <summary>Lets a run of this Meerkat that waits for the limit of the plan go on now. Nothing happens for any other.</summary>
+    public void ContinueNow(string id)
+    {
+        if (_runs.TryGetValue(id, out var run)) run.Pipeline?.ContinueNow();
+    }
+
     /// <summary>
     /// Aborts a run: one at work here is cancelled, and one that was interrupted, which nothing
     /// works on, is ended for good.

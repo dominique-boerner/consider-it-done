@@ -1534,6 +1534,8 @@
                                                     <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" IsVisible="{Binding CanPublish}" VerticalAlignment="Center" />
                                                     <!-- Takes the run up again where it stopped; Retry starts the task anew as a run of its own. -->
                                                     <Button x:Name="ResumeButton" Theme="{StaticResource Primary}" Content="Resume" Command="{Binding Resume}" IsVisible="{Binding CanResume}" VerticalAlignment="Center" />
+                                                    <!-- A run that waits for the limit of the plan goes on by itself; this is for a user who changed their plan or added credit. -->
+                                                    <Button x:Name="ContinueNowButton" Theme="{StaticResource Primary}" Content="Continue now" Command="{Binding ContinueNow}" IsVisible="{Binding CanContinueNow}" VerticalAlignment="Center" />
                                                     <Button x:Name="RetryButton" Content="Retry" Command="{Binding Retry}" IsVisible="{Binding CanRetry}" VerticalAlignment="Center" />
                                                     <!-- Ends the run; asked again over the page, since it throws work away. -->
                                                     <Button x:Name="AbortButton"

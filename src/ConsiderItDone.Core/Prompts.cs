@@ -189,15 +189,48 @@ public static partial class Texts
         _ => "the pull request",
     };
 
+    /// <summary>Why a run stopped where it waited for the limit of the user's plan: its agent is told so when it goes on.</summary>
+    public const string StoppedByLimit = "the usage limit of the plan";
+
+    /// <summary>The limit of the plan as a run names it: of the session, of the week, or of the plan where Claude Code did not say.</summary>
+    public static string LimitName(string window) => window switch
+    {
+        "session" => "the session limit of the plan",
+        "week" => "the weekly limit of the plan",
+        _ => "the usage limit of the plan",
+    };
+
+    /// <summary>A time as the user reads it: the hour where it is on the day of <paramref name="from"/>, with the day otherwise.</summary>
+    public static string At(DateTimeOffset time, DateTimeOffset from)
+    {
+        var local = time.ToLocalTime();
+        return local.Date == from.ToLocalTime().Date
+            ? local.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            : local.ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>What a run that waits for the limit of the plan shows in a line: in Meerkat and at the terminal.</summary>
+    public static string WaitingForLimit(LimitPause pause, DateTimeOffset now) => $"Waiting for the usage limit · goes on at {At(pause.GoesOnAt, now)}";
+
+    /// <summary>What a run says when it begins to wait for the limit of the plan.</summary>
+    public static string WaitsForLimit(LimitPause pause) =>
+        $"Stopped by {LimitName(pause.Window)} at {At(pause.Since, pause.Since)}. Goes on by itself at {At(pause.GoesOnAt, pause.Since)}.";
+
+    /// <summary>What the journal keeps once a run went on after the limit of the plan: the pull request shows it.</summary>
+    public static string WentOnAfterLimit(LimitPause pause, DateTimeOffset now) =>
+        $"Stopped by {LimitName(pause.Window)} at {At(pause.Since, pause.Since)}; went on at {At(now, pause.Since)}.";
+
     /// <summary>
     /// What an agent is told when its session is taken up again: its work stopped before it handed
     /// back its result, because the program that ran it ended or, for a run that failed, for the
     /// reason given.
     /// </summary>
     public static string Interrupted(string? reason) =>
-        (reason is { Length: > 0 } why && why.Trim().Length > 0
-            ? $"Your work stopped before it was done: the run failed here. The reason: {why.Trim()}"
-            : "Your work stopped before you returned your result: the program that ran you ended.")
+        (reason == StoppedByLimit
+            ? "You were stopped by the usage limit of the plan, which has started anew since."
+            : reason is { Length: > 0 } why && why.Trim().Length > 0
+                ? $"Your work stopped before it was done: the run failed here. The reason: {why.Trim()}"
+                : "Your work stopped before you returned your result: the program that ran you ended.")
         + "\n\nThe run has been taken up again where it stopped. What you changed so far is still in the worktree, "
         + "uncommitted; `git status` and `git diff` show it. Go on from where you stopped, and return your result when you are done.";
 

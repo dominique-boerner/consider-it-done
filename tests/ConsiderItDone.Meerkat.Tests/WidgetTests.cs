@@ -1021,6 +1021,68 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task A_run_that_waits_for_the_usage_limit_does_not_call_for_the_user_is_taken_up_by_itself_after_Meerkat_ended_and_goes_on_with_Continue_now() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var until = DateTimeOffset.Now.AddHours(2);
+        _agent.LimitUntil = until;
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var page = widget.Page;
+        page.TaskText = "Add a greeting";
+        page.Start.Execute(null);
+        var run = await Open(page, started => started.Prompt is QuestionsPrompt, "the question of the analyst");
+        ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.WaitsForLimit, "the run to wait for the usage limit", () => $"{run.State.Status}: {run.State.Error}");
+
+        // It waits, and goes on by itself: it is at work, and does not call for the user.
+        var goesOn = Texts.At(until.AddMinutes(1), DateTimeOffset.Now);
+        Assert.Equal(RunKind.Running, run.Kind);
+        Assert.False(run.NeedsYou);
+        Assert.Contains(run, page.Working);
+        Assert.DoesNotContain(run, page.Attention);
+        Assert.Equal("Waiting for the usage limit", run.StatusLabel);
+        Assert.Equal($"Waiting for the usage limit · goes on at {goesOn}", run.Preview);
+        Assert.True(run.CanContinueNow);
+        Assert.Equal(["analysis", "analysis", "implementation"], _agent.Calls);
+        Assert.Single(_store.ReadChat(run.Id), entry => entry.Text.Contains("Goes on by itself"));
+
+        // Meerkat ends while it waits. Started again, it takes the run up by itself, and the run waits on.
+        await widget.StopAsync(default);
+        await Headless.Until(() => _store.Load(run.Id) is { Status: RunStatus.Interrupted, Limit: not null }, "the run to be interrupted, waiting");
+        widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 1 && page.Runs[0] is { IsHosted: true, WaitsForLimit: true, Kind: RunKind.Running }, "the run taken up");
+        run = page.Runs[0];
+        Assert.Single(_store.ReadChat(run.Id), entry => entry.Text.Contains("Goes on by itself"));
+        Assert.Empty(page.Attention);
+        Assert.Equal(["analysis", "analysis", "implementation"], _agent.Calls);
+        run.Select.Execute(null);
+        Headless.Settle();
+        var texts = window.Texts();
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(texts, $"Goes on by itself at {goesOn}\\."));
+        Assert.Contains("Stopped by the session limit of the plan at ", texts);
+        Assert.DoesNotContain(run.Conversation.Items.OfType<AgentMessage>(), message => message.IsWorking);
+        var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ContinueNowButton");
+        Assert.True(button.IsEffectivelyVisible);
+        Assert.False(window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ResumeButton").IsEffectivelyVisible);
+        Headless.Picture(window, "waiting-for-the-limit");
+
+        // Continue now: the implementer goes on in its session, and the run to its end.
+        button.Command!.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error}");
+        Assert.False(run.WaitsForLimit);
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
+        Assert.Equal(["analysis", "analysis", "implementation", "implementation", "review", "fix", "report"], _agent.Calls);
+        Assert.Contains(run.Conversation.Items.OfType<NoteMessage>(), note => note.Text.StartsWith("Stopped by the session limit of the plan at ", StringComparison.Ordinal) && note.Text.Contains("; went on at "));
+    });
+
+    [Fact]
     public Task A_run_at_work_when_Meerkat_ended_waits_at_the_top_and_is_resumed_where_it_stopped() => Headless.Run(async () =>
     {
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });

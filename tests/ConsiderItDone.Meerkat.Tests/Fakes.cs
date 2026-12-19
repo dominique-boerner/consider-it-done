@@ -215,8 +215,20 @@ internal sealed class FakeAgent : IAgentRunner
     /// <summary>Where the analyst says the plan extends code that has outgrown its place.</summary>
     public List<string> Structure { get; set; } = ["README.md lists every file: a task of its own afterwards."];
 
+    /// <summary>Where set, the implementer runs into the session limit of the plan in its first call, until this time.</summary>
+    public DateTimeOffset? LimitUntil { get; set; }
+    private bool _limited;
+
     public async Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
     {
+        if (request.Name == "implementation" && LimitUntil is { } until && !_limited)
+        {
+            _limited = true;
+            Calls.Add(request.Name);
+            const string said = "You've hit your 5-hour limit";
+            return new AgentResult(false, null, said, 0.01, said) { Limit = new UsageLimit("session", until) };
+        }
+
         // Where it has someone to ask, the implementer asks before it writes and before it runs the tests.
         if (Asks && request is { Name: "implementation", Permission: { } ask })
         {

@@ -637,6 +637,14 @@ prompts keeps the rules it had when you made it.
   `cid resume`. What was agreed and committed stays, and the step that was cut off or failed is
   done again; the analyst and the implementer go on in their sessions, and a question that waited
   for you is asked again. A run that was aborted stays ended; Retry starts its task anew.
+- A run that runs into the usage limit of your plan does not fail: it waits until the limit
+  starts anew, a minute past the time Claude Code gave, and goes on by itself where it stopped,
+  the implementer in its session. Its clock stands still meanwhile, and the journal keeps when it
+  stopped and went on. Other runs learn of it from `usage.json` and wait without asking their
+  agent; extra credit that takes over is no limit, and the run works on. A run whose program
+  ended while it waited is taken up by Meerkat when it starts, or by `cid resume`, and waits on.
+  In Meerkat, Continue now lets it go on at once, as after you changed your plan; refused again,
+  it waits again.
 - A task of the queue is text from anyone who can post to it, or write what a tool posts there,
   such as an issue, and the agents read it as their task. The questions and the plan stay with you,
   and `cid take` shows the task before anything starts; but with `approve_all` on, the commands an
@@ -679,7 +687,8 @@ release is the same for every system and is started with `dotnet`.
   it is resumed or aborted; one whose pull request has conflicts with what was merged since, with
   Resolve conflicts, until they are resolved; and one that ended, done or failed, while you were
   not looking, until you have opened it once, with Resume beside Retry where it failed. Below are
-  the runs at work, each with what its agent does right now. Where the runs work in more than one repository, those
+  the runs at work, each with what its agent does right now; one that waits for the usage limit
+  of your plan is among them, with when it goes on, since it goes on by itself. Where the runs work in more than one repository, those
   at work are grouped by their repository, under its name, the one whose run spoke last first;
   what needs you stays together at the top, and each of its runs names its repository. With one
   repository the list has no such names. A search narrows it. What ended and was looked at is in

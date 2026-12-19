@@ -402,6 +402,36 @@ public sealed class CommandsTests : IDisposable
         return run;
     }
 
+    [Fact]
+    public async Task Show_and_runs_say_that_a_run_waits_for_the_usage_limit_and_when_it_goes_on()
+    {
+        var now = DateTimeOffset.Now;
+        var pause = new LimitPause("session", now, now.AddHours(2));
+        var at = Texts.At(pause.GoesOnAt, now);
+
+        // At work in this process, it waits; its program ended, it waits on once taken up.
+        var waiting = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        waiting.Status = RunStatus.Running;
+        waiting.OwnerPid = Environment.ProcessId;
+        waiting.Limit = pause;
+        _store.Save(waiting);
+        var interrupted = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a farewell", _ct);
+        interrupted.Status = RunStatus.Interrupted;
+        interrupted.Limit = pause;
+        _store.Save(interrupted);
+
+        var (code, said) = await AtTheConsoleAsync(["show", waiting.Id], "", width: 200);
+        Assert.Equal(0, code);
+        Assert.Contains($"waiting for the usage limit · goes on at {at}", said);
+        (code, said) = await AtTheConsoleAsync(["show", interrupted.Id], "", width: 200);
+        Assert.Equal(0, code);
+        Assert.Contains($"interrupted · waits for the usage limit until {at}, once taken up", said);
+        (code, said) = await AtTheConsoleAsync(["runs"], "", width: 240);
+        Assert.Equal(0, code);
+        Assert.Contains("waiting for the usage limit", said);
+        Assert.Contains("waits for the usage limit until", said);
+    }
+
     /// <summary>A command of cid in the repository, with someone at the console who answers what it asks; what it said.</summary>
     /// <param name="width">How wide the console is; that of a console that is no terminal where none is given.</param>
     private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer, int? width = null)
