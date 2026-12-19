@@ -158,7 +158,10 @@ textarea { resize: none; }
 
 /* ---- The small pages: joining a machine, one's machine ----------------------------------------- */
 .brand { font: 700 19px/1 var(--mono); color: var(--accent); text-decoration: none; letter-spacing: -0.01em; }
-main.first { padding: 28px; display: grid; gap: 16px; justify-items: start; max-width: 760px; }
+main.first { position: relative; z-index: 1; padding: 28px; display: grid; gap: 16px; justify-items: start; max-width: 760px; }
+main.first h1.brand { margin: 0; }
+main.first input { font-family: var(--mono); letter-spacing: 0.06em; }
+body > .dots { position: fixed; }
 main.first h2 { font-size: 16px; margin-top: 8px; }
 .line.machine { display: flex; gap: 24px; align-items: center; justify-content: space-between; width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .avatar { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--hover); border: 1px solid var(--border); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
