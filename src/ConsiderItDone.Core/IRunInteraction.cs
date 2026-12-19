@@ -36,6 +36,10 @@ public sealed record PermissionQuestion(StageId Stage, string Agent, string Tool
 /// <param name="ForTheRun">With leave for a change of the worktree: every further one of the run is allowed unasked.</param>
 public sealed record PermissionAnswer(bool Allowed, string Reason = "", bool ForTheRun = false);
 
+/// <param name="Keep">Whether the lesson is kept as a rule of the repository.</param>
+/// <param name="Text">The rule in the user's words, where they changed those of the proposal; empty keeps the proposal as it is.</param>
+public sealed record RuleDecision(bool Keep, string Text = "");
+
 /// <summary>
 /// The points where a run needs its user. The TUI answers them at the terminal; another surface,
 /// such as a Meerkat widget, answers them in its own way. The pipeline waits for each answer.
@@ -59,4 +63,12 @@ public interface IRunInteraction
     /// ask; each question is one for the user to answer, and no surface answers in their place.
     /// </summary>
     Task<PermissionAnswer> AllowAsync(PermissionQuestion question, CancellationToken ct);
+
+    /// <summary>
+    /// The user found a fault after the run had ended, and the implementer fixed it and found the
+    /// lesson in it: a rule for the repository, which later runs follow and their review checks.
+    /// Nothing is kept before the user says so, and they may change its words first.
+    /// </summary>
+    /// <param name="rule">The lesson as the implementer put it.</param>
+    Task<RuleDecision> ConfirmRuleAsync(string rule, CancellationToken ct);
 }

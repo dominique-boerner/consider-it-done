@@ -67,6 +67,13 @@ public sealed class FindingResponse
     /// Where the tests are run, the pipeline puts the fault in place again and runs these too.
     /// </summary>
     public List<MutantTest> Tests { get; set; } = [];
+
+    /// <summary>
+    /// For a fault the user found after the run had ended, and that this answer fixed: the lesson in
+    /// it, in a line or two that hold for other changes too. The user decides whether it is kept as
+    /// a rule of the repository. Empty for everything else.
+    /// </summary>
+    public string Lesson { get; set; } = "";
 }
 
 public sealed class FixResult
@@ -91,6 +98,9 @@ public sealed class Finding
     public int? Line { get; set; }
     public string Title { get; set; } = "";
     public string Detail { get; set; } = "";
+
+    /// <summary>The rule of the repository or of the user that the change breaks, word for word; empty for every other finding.</summary>
+    public string Rule { get; set; } = "";
 
     public bool IsBlocking => string.Equals(Severity, "blocking", StringComparison.OrdinalIgnoreCase);
 
@@ -151,7 +161,8 @@ public static class Schemas
           "responses":{"type":"array","items":{"type":"object","properties":{
             "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"},
             "tests":{"type":"array","items":{"type":"object","properties":{
-              "file":{"type":"string"},"selector":{"type":"string"}},"required":["file","selector"]}} },
+              "file":{"type":"string"},"selector":{"type":"string"}},"required":["file","selector"]}},
+            "lesson":{"type":"string"} },
             "required":["finding_id","action","note"]}},
           "assumptions":{{{Strings}}} ,
           "verification":{"type":"string"}},
@@ -175,7 +186,8 @@ public static class Schemas
             "file":{"type":"string"},
             "line":{"type":["integer","null"]},
             "title":{"type":"string"},
-            "detail":{"type":"string"}},
+            "detail":{"type":"string"},
+            "rule":{"type":"string"}},
             "required":["severity","file","title","detail"]}}},
          "required":["summary","findings"]}
         """;

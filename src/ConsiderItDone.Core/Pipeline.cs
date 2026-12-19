@@ -269,6 +269,7 @@ public sealed class Pipeline
     public Task ContinueAsync(CancellationToken ct) => WorkAsync(
         async () =>
         {
+            _afterTheEnd = true;
             _state.Status = RunStatus.Running;
             _state.Error = null;
             _state.OwnerPid = Environment.ProcessId;
@@ -294,6 +295,14 @@ public sealed class Pipeline
             _state.Status = RunStatus.Done;
         },
         ct);
+
+    /// <summary>
+    /// Whether the run is worked after its end: what the user writes now was found once the run was
+    /// done, and where the implementer fixes a fault in it, the lesson in it is put to the user as a
+    /// rule for the repository. Set by <see cref="ContinueAsync"/> and <see cref="UpdateAsync"/>, and
+    /// where a run is taken up again while such a rule waits for the user.
+    /// </summary>
+    private bool _afterTheEnd;
 
     /// <summary>Review, report and publish are to come again: what the implementer changed after them is not in them.</summary>
     private void ReopenTheEnd()
@@ -353,6 +362,7 @@ public sealed class Pipeline
 
     private async Task UpdateWorkAsync(CancellationToken ct)
     {
+        _afterTheEnd = true;
         _state.Status = RunStatus.Running;
         _state.Error = null;
         _state.OwnerPid = Environment.ProcessId;
@@ -483,6 +493,21 @@ public sealed class Pipeline
             case StageId.Analysis:
                 await FromAnalysisAsync(stopped, ct);
                 break;
+
+            case StageId.Implementation when stopped.Waits(AskKind.Rule):
+            {
+                // What the user asked for after the end is done and committed; the lessons not decided
+                // yet are put to them again. Then the fix, and any rule kept, are reviewed, written up
+                // and pushed, as they would have been.
+                _afterTheEnd = true;
+                Begin(StageId.Implementation, "a rule for this repository", resumed: true);
+                await ProposeRulesAsync(ReadJson<List<string>>(LessonsFile) ?? [], ct);
+                End(StageId.Implementation, StageStatus.Done);
+                if (_state.Stages.Where(s => s.Id is StageId.Review or StageId.Report or StageId.Publish).All(s => s.Status is StageStatus.Done or StageStatus.Skipped))
+                    ReopenTheEnd();
+                await FinishAsync(requirements, [], ct);
+                break;
+            }
 
             case StageId.Implementation when stage.Round <= 1 && _state.Answer is null:
                 // Its first implementation; one that never began begins as it would have.
@@ -936,7 +961,7 @@ public sealed class Pipeline
             Publish();
             result = await CallAsync<ImplementationResult>(
                 StageId.Implementation,
-                Writing("implementation", _prompts.Fill("implementation", ("requirements", requirements)), "implementation", _state.ImplementerSession),
+                Writing("implementation", WithRules("implementation", ("requirements", requirements)), "implementation", _state.ImplementerSession),
                 ct);
         }
 
@@ -1005,7 +1030,7 @@ public sealed class Pipeline
 
         _state.ImplementerSession = Guid.NewGuid().ToString();
         Publish();
-        var prompt = _prompts.Fill("implementation", ("requirements", requirements))
+        var prompt = WithRules("implementation", ("requirements", requirements))
                      + "\n\n## An earlier attempt\n\nAn earlier session worked on this task and stopped before it was done. "
                      + "The worktree may hold what it changed, uncommitted: `git status` and `git diff` show it. "
                      + "Build on what is sound in it.";
@@ -1411,7 +1436,8 @@ public sealed class Pipeline
                 + "the implementer after your review, so do not report them again; weigh what they say about the tests.\n\n"
                 + Texts.Findings(unnoticed)).Trim();
         }
-        var prompt = _prompts.Fill(
+        // The rules as the branch has them now: one kept after the end, or brought in by catching up, counts.
+        var prompt = WithRules(
             "review",
             ("requirements", requirements),
             ("diff_path", _store.FilePath(_state.Id, diffName)),
@@ -1513,8 +1539,16 @@ public sealed class Pipeline
             .ToList();
         Begin(StageId.Implementation, requests.Count == 1 ? "doing what you asked" : $"doing {requests.Count} things you asked");
         var before = await _git.LineAsync(ct, "rev-parse", "HEAD");
+
+        // Only what is found after the end is asked for its lesson: before it, the run is still at work on its own change.
+        // A text of the user's own without a place for it gets it at its end.
+        var lesson = _afterTheEnd ? Texts.Lesson(Rules.ForAgents(_store, _state.WorktreePath)) : "";
         var fix = await ImplementerCallAsync(
-            context => _prompts.Fill("requests", ("context", context), ("requests", Texts.Requests(requests))),
+            context =>
+            {
+                var prompt = _prompts.Fill("requests", ("context", context), ("requests", Texts.Requests(requests)), ("lesson", lesson));
+                return lesson.Length == 0 || prompt.Contains(lesson, StringComparison.Ordinal) ? prompt : prompt + "\n\n" + lesson;
+            },
             ct);
 
         _history.AppendLine("Asked for by the user:");
@@ -1543,8 +1577,99 @@ public sealed class Pipeline
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after what the user asked for: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, "Do what the user asked for"), ct);
         await MeasureAsync(ct);
+        var changed = await _git.LineAsync(ct, "rev-parse", "HEAD") != before;
+
+        // What the user found after the end should not be found again: the lesson in a fault that was
+        // fixed is put to them, to keep as a rule that the next runs follow. A question, or what was
+        // not done, has none.
+        if (_afterTheEnd && changed)
+        {
+            var lessons = fix.Responses
+                .Where(response => !Rejected(response) && requests.Any(request => request.Id == response.FindingId.Trim()))
+                .Select(response => (response.Lesson ?? "").Trim())
+                .Where(text => text.Length > 0)
+                .Distinct()
+                .ToList();
+            await ProposeRulesAsync(lessons, ct);
+        }
+
         End(StageId.Implementation, StageStatus.Done);
-        return await _git.LineAsync(ct, "rev-parse", "HEAD") != before;
+        return changed;
+    }
+
+    /// <summary>The lessons that wait for the user's word, in the folder of the run: asked again where the run is taken up meanwhile.</summary>
+    private const string LessonsFile = "lessons.json";
+
+    /// <summary>
+    /// Puts the lessons the implementer found in what the user found after the end to the user, one
+    /// after the other. Each the user keeps goes into <c>.cid/rules.md</c> on the branch of the run,
+    /// in a commit of its own, and comes with its pull request; nothing is kept without their word.
+    /// </summary>
+    private async Task ProposeRulesAsync(IReadOnlyList<string> lessons, CancellationToken ct)
+    {
+        for (var i = 0; i < lessons.Count; i++)
+        {
+            _store.Write(_state.Id, LessonsFile, JsonSerializer.Serialize(lessons.Skip(i).ToList(), Json.Indented));
+            await ProposeRuleAsync(lessons[i], ct);
+        }
+
+        try
+        {
+            File.Delete(_store.FilePath(_state.Id, LessonsFile));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Asked again after an interruption, a lesson that was decided on is asked once more; nothing is kept twice.
+        }
+    }
+
+    /// <summary>
+    /// Asks the user whether a lesson is kept as a rule of the repository, in their words where they
+    /// change it, and keeps it where they say so. What they declined leaves the repository as it was.
+    /// </summary>
+    private async Task ProposeRuleAsync(string lesson, CancellationToken ct)
+    {
+        var asked = DateTimeOffset.Now;
+        var decision = await AskAsync(StageId.Implementation, AskKind.Rule, "keep a rule for this repository?", () => _ui.ConfirmRuleAsync(lesson, ct));
+        Chat(StageId.Implementation, ChatKind.Question, $"{Texts.RuleQuestion}\n\n{lesson}", "fix", time: asked);
+        var text = decision.Text.Trim().Length > 0 ? decision.Text.Trim() : lesson;
+        if (!decision.Keep)
+        {
+            Chat(StageId.Implementation, ChatKind.Decided, "Do not keep it as a rule.");
+            return;
+        }
+
+        Chat(StageId.Implementation, ChatKind.Decided, $"Keep it as a rule for this repository: {text}");
+        if (!Rules.Keep(_state.WorktreePath, text))
+        {
+            Chat(StageId.Implementation, ChatKind.Note, "This rule stands in .cid/rules.md already: nothing was changed.");
+            return;
+        }
+
+        // Only the rules: everything else of the round is committed already. Forced, as a repository may ignore .cid.
+        var file = Path.GetRelativePath(_state.WorktreePath, Rules.RepositoryPath(_state.WorktreePath)).Replace('\\', '/');
+        var first = text.ReplaceLineEndings("\n").Split('\n')[0].Trim();
+        await _git.RunAsync(ct, "add", "--force", "--", file);
+        await _git.RunAsync(ct, "commit", "-m", $"Keep as a rule for this repository: {first}", "--", file);
+        await MeasureAsync(ct);
+
+        // The pull request says why .cid/rules.md changed, and so does the history the next reviewer reads.
+        var kept = $"Kept as a rule for this repository, in .cid/rules.md: {text.ReplaceLineEndings(" ")}";
+        Journal(StageId.Implementation, JournalKind.Human, kept);
+        _history.AppendLine($"{kept} (the user's word, after what they asked for)").AppendLine();
+        KeepHistory();
+    }
+
+    /// <summary>
+    /// Fills an instruction of the implementer or the reviewer with the rules of the repository and
+    /// of the user, read anew. A text of the user's own that has no <c>{{rules}}</c> gets them at its end,
+    /// so that an older copy of an instruction does not leave them out.
+    /// </summary>
+    private string WithRules(string name, params (string Key, object Value)[] values)
+    {
+        var rules = Rules.ForAgents(_store, _state.WorktreePath);
+        var prompt = _prompts.Fill(name, [.. values, ("rules", rules)]);
+        return rules.Length == 0 || prompt.Contains(rules, StringComparison.Ordinal) ? prompt : prompt + "\n\n" + rules;
     }
 
     private Task<FixResult> ImplementerCallAsync(string prompt, CancellationToken ct) => ImplementerCallAsync(_ => prompt, ct);
@@ -1573,7 +1698,8 @@ public sealed class Pipeline
                             + "what the user asks for now is the first change on the branch of this worktree."
                           : "You are the implementer of this task. Your earlier work is committed on the branch of this worktree; "
                             + $"`git log {_state.BaseCommit}..HEAD` and `git diff {_state.BaseCommit}` show it.")
-                      + $"\n\n## Requirements\n\n{_requirements.Trim()}";
+                      + $"\n\n## Requirements\n\n{_requirements.Trim()}"
+                      + (Rules.ForAgents(_store, _state.WorktreePath) is { Length: > 0 } rules ? $"\n\n{rules}" : "");
         var fresh = prompt(context);
         if (!fresh.Contains(context, StringComparison.Ordinal)) fresh = context + "\n\n" + fresh;
         return await CallAsync<FixResult>(StageId.Implementation, Writing("fix", fresh, "fix", _state.ImplementerSession), ct);

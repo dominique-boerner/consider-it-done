@@ -160,6 +160,10 @@ public sealed class FindingRow(Finding finding)
     public string Title { get; } = finding.Title;
     public string Location { get; } = finding.Location;
     public string Detail { get; } = finding.Detail.Trim();
+
+    /// <summary>"Breaks the rule: …", for a finding that names a rule of the repository or of the user; empty for any other.</summary>
+    public string Rule { get; } = Texts.BrokenRule(finding);
+    public bool HasRule => Rule.Length > 0;
 }
 
 public sealed class EscalationPrompt(IReadOnlyList<Finding> open, int rounds, Action<EscalationChoice> answer)
@@ -208,4 +212,37 @@ public sealed class PublishPrompt(PrDraft draft, Action<PublishChoice> answer)
     public string Title { get; } = draft.Title;
     public Command Publish { get; } = new(() => answer(PublishChoice.Publish));
     public Command KeepLocal { get; } = new(() => answer(PublishChoice.KeepLocal));
+}
+
+/// <summary>
+/// The implementer fixed what the user found after the run had ended, and proposes the lesson in it
+/// as a rule for the repository. Nothing is kept before the user says so; they may change its words.
+/// </summary>
+public sealed class RulePrompt : Observable
+{
+    private string _text;
+
+    public RulePrompt(string proposal, Action<RuleDecision> answer)
+    {
+        Proposal = proposal.Trim();
+        _text = Proposal;
+        Keep = new Command(() => answer(new RuleDecision(true, Text.Trim())), () => Text.Trim().Length > 0);
+        Decline = new Command(() => answer(new RuleDecision(false)));
+    }
+
+    /// <summary>The lesson as the implementer put it.</summary>
+    public string Proposal { get; }
+
+    /// <summary>The rule as it would be kept: the proposal, until the user changes its words.</summary>
+    public string Text
+    {
+        get => _text;
+        set
+        {
+            if (Set(ref _text, value ?? "")) Keep.Refresh();
+        }
+    }
+
+    public Command Keep { get; }
+    public Command Decline { get; }
 }

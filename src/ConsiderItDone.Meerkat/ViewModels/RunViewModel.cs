@@ -387,6 +387,7 @@ public sealed partial class RunViewModel : Observable
         PermissionPrompt => "Or say why not; the agent is told …",
         EscalationPrompt => "Or say what to do about the findings …",
         PublishPrompt => "Or ask for a change before anything is pushed …",
+        RulePrompt => "What you write now is done once you have decided on the rule …",
         _ when IsActive => "Message or hint for the agent at work …",
         _ => "Ask something or ask for a change …",
     };
@@ -927,6 +928,7 @@ public sealed partial class RunViewModel : Observable
             PermissionPrompt permission => (asker, $"Asks first: {permission.Tool} {permission.Subject}", mark, null, 1),
             EscalationPrompt escalation => ("Reviewer", escalation.Heading, mark, null, Math.Max(escalation.Findings.Count, 1)),
             PublishPrompt publish => ("Reporter", $"The pull request is written: {publish.Title}", mark, null, 1),
+            RulePrompt => ("Implementer", Texts.RuleQuestion, mark, null, 1),
 
             // Not asked here, or not yet: what the pipeline says the run waits for.
             _ => (asker, Waits(current.Detail), mark, null, LeadingCount().Match(current.Detail ?? "") is { Success: true } count ? int.Parse(count.Value, CultureInfo.InvariantCulture) : 1),

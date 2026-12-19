@@ -276,6 +276,9 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         public Task<PermissionAnswer> AllowAsync(PermissionQuestion question, CancellationToken ct) =>
             Ask<PermissionAnswer>(answer => new PermissionPrompt(question, answer), ct);
 
+        public Task<RuleDecision> ConfirmRuleAsync(string rule, CancellationToken ct) =>
+            Ask<RuleDecision>(answer => new RulePrompt(rule, answer), ct);
+
         private async Task<T> Ask<T>(Func<Action<T>, object> prompt, CancellationToken ct)
         {
             var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);

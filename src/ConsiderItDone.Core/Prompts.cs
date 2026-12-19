@@ -248,6 +248,7 @@ public static partial class Texts
             if (finding.Location.Length > 0) text.Append($" {finding.Location}");
             text.AppendLine($": {finding.Title}");
             text.AppendLine($"  {finding.Detail.ReplaceLineEndings("\n  ")}");
+            if (BrokenRule(finding) is { Length: > 0 } rule) text.AppendLine($"  {rule}");
         }
 
         return text.ToString().TrimEnd();
@@ -256,8 +257,34 @@ public static partial class Texts
     public static string Finding(Finding finding)
     {
         var location = finding.Location.Length > 0 ? $" {finding.Location}" : "";
-        return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}";
+        var rule = BrokenRule(finding) is { Length: > 0 } broken ? $" {broken}" : "";
+        return $"[{finding.Severity}]{location}: {finding.Title}. {finding.Detail}{rule}";
     }
+
+    /// <summary>"Breaks the rule: …", for a finding that names a rule of the repository or of the user; empty for any other.</summary>
+    public static string BrokenRule(Finding finding) =>
+        finding.Rule?.Trim() is { Length: > 0 } rule ? $"Breaks the rule: {OneLine(rule)}" : "";
+
+    /// <summary>The question the user is asked about a lesson, as the conversation keeps it.</summary>
+    public const string RuleQuestion = "Keep this as a rule for this repository?";
+
+    /// <summary>
+    /// What the implementer is told below what the user asks after the run ended: where it fixes a
+    /// fault the user found in what the run built, it says the lesson in it, which the user may keep
+    /// as a rule of the repository. The rules there are already follow, so that none is proposed twice.
+    /// </summary>
+    /// <param name="rules">The rules of the repository and of the user, as <see cref="Rules.ForAgents"/> gives them; empty where there are none.</param>
+    public static string Lesson(string rules) =>
+        ("## The lesson in it\n\n"
+         + "The run had ended when the user wrote this. Where a request names a fault in what this run built, and you fixed it, "
+         + "put the lesson in it in `lesson` of that response: one or two lines, general enough to hold for other changes in this "
+         + "repository, said as what to do. For example: \"Change state held in memory only after it was written; a write that "
+         + "fails leaves both as they were.\" The user decides whether it is kept as a rule of this repository, in `.cid/rules.md`, "
+         + "which the implementer and the reviewer of every later run are given.\n\n"
+         + "Write it in the language of `.cid/rules.md`, or of the commit history where there is none. Leave `lesson` empty for a "
+         + "question, a new wish, a matter of taste, and for a lesson the rules below already state."
+         + (rules.Trim().Length > 0 ? "\n\n" + rules.Trim() : "\n\nThere are no rules yet."))
+        .ReplaceLineEndings("\n");
 
     /// <summary>A mutant in a line: where, and what was changed to what.</summary>
     public static string Mutant(Mutant mutant) =>

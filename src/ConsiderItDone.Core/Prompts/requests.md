@@ -17,6 +17,8 @@ after it ended; the change is not final until you are done with it.
 
 Do not commit or push; the pipeline commits.
 
+{{lesson}}
+
 ## What to return
 
 The result of a round of fixes:
@@ -26,6 +28,6 @@ The result of a round of fixes:
 - `responses`: one per request, with its `finding_id`, `action` (`fixed` when you did it or
   answered it, `rejected` when you did not) and a `note`. The user reads the note as your
   reply: say what you changed, answer their question, or say why not, in a sentence or two.
-  Leave `tests` empty.
+  Leave `tests` empty, and `lesson` too unless it is asked for above.
 - `assumptions`: new ones you made, if any.
 - `verification`: what you built and ran, and the result; empty if you changed nothing.

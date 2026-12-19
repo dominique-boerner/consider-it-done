@@ -28,6 +28,11 @@ public enum AskKind
     Publish,
     /// <summary>Leave for something the agent at work wants to do.</summary>
     Permission,
+    /// <summary>
+    /// Whether the lesson in a fault the user found after the end is kept as a rule of the
+    /// repository. The lessons not decided yet are in <c>lessons.json</c> of the run.
+    /// </summary>
+    Rule,
 }
 
 /// <summary>One step of the pipeline, as every surface (TUI, plugin) shows it.</summary>
