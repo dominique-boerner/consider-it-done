@@ -2328,6 +2328,69 @@ public sealed class WidgetTests : IDisposable
         await widget.StopAsync(default);
     });
 
+    [Theory]
+    [InlineData(900)]
+    [InlineData(640)]
+    [InlineData(460)]
+    public Task The_head_of_a_run_keeps_its_parts_apart_however_narrow_the_page(double width) => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, width: 900);
+        var page = widget.Page;
+        page.TaskText = "Turn what a person finds after a run has ended into a rule that the agents keep from then on";
+        page.Start.Execute(null);
+        var run = await Open(page, started => started.Prompt is QuestionsPrompt, "the question of the analyst");
+        ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
+        window.Width = width;
+        Headless.Settle();
+
+        Rect Of(Control control) => new(control.TranslatePoint(default, window)!.Value, control.Bounds.Size);
+        var head = window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "Head");
+        var state = Of(head.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "State"));
+        var heading = Of(head.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Name == "Heading"));
+        // Measured by its texts, which run on past the bounds of their panel where it is too narrow for them.
+        var where = head.GetVisualDescendants().OfType<Control>().Single(control => control.Name == "Where")
+            .GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).Select(Of).ToList();
+        var line = head.GetVisualDescendants().OfType<Panel>().Single(panel => panel.Name == "StageLine");
+        var stages = line.Children.OfType<ContentControl>().Where(stage => stage.IsVisible).Select(Of).ToList();
+        var links = line.Children.OfType<Border>().Where(link => link.IsVisible).Select(Of).ToList();
+        Headless.Picture(window, $"head-{width}");
+
+        // The title and the line of the branch end before the state, which stays whole.
+        Assert.True(heading.Right <= state.Left, $"the title ends at {heading.Right}, the state begins at {state.Left}");
+        Assert.True(where.Max(text => text.Right) <= state.Left, $"the line of the branch ends at {where.Max(text => text.Right)}, the state begins at {state.Left}");
+        Assert.True(where.Max(text => text.Right) <= Of(head).Right, "the line of the branch ends within the head");
+        Assert.True(state.Right <= Of(head).Right, $"the state ends at {state.Right}, the head at {Of(head).Right}");
+
+        // Each stage keeps a link of its own to the next, and the last ends within the line.
+        Assert.All(line.Children.OfType<ContentControl>().Where(stage => stage.IsVisible), stage => Assert.NotNull(stage.Content));
+        Assert.Equal(stages.Count - 1, links.Count);
+        for (var i = 0; i < links.Count; i++)
+        {
+            Assert.True(stages[i].Right <= links[i].Left && links[i].Right <= stages[i + 1].Left, $"stage {i + 1} ends at {stages[i].Right}, the next begins at {stages[i + 1].Left}");
+            // The least link is 28 wide; the layout rounds each edge to a whole pixel.
+            Assert.True(stages[i + 1].Left - stages[i].Right >= 27, $"stage {i + 1} is {stages[i + 1].Left - stages[i].Right} from the next");
+            Assert.True(links[i].Width >= 8, $"the link after stage {i + 1} is {links[i].Width} wide");
+        }
+
+        Assert.True(stages[^1].Right <= Of(line).Right + 0.5, $"the last stage ends at {stages[^1].Right}, the line at {Of(line).Right}");
+
+        // Where there is room, no caption of a stage is cut short; where there is not, the widest is.
+        var cut = line.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible && text.TextLayout.TextLines.Any(row => row.HasCollapsed)).Select(text => text.Text).ToList();
+        if (width >= 900) Assert.Empty(cut);
+        else if (width <= 460) Assert.Contains(run.Line.OfType<StageRow>().Select(stage => stage.Caption).MaxBy(caption => caption.Length), cut);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
     [Fact]
     public Task The_pictures_the_implementer_looked_at_show_in_its_message_and_one_goes_along_with_what_the_user_writes_about_it() => Headless.Run(async () =>
     {
