@@ -1,11 +1,20 @@
-@* The frame of every page: the runs of one's machine at the left, as the list of Meerkat, and the page beside it. *@
-<div class="shell">
+@* The frame of every page: the runs of one's machine at the left, as the list of Meerkat, and the page beside it, with its dots behind. *@
+<div class="shell @(_folded ? "folded" : "")">
     <aside class="side" aria-label="Your runs">
-        <a class="brand" href="/">cid</a>
-        <div class="search">
+        <div class="top">
+            <a class="brand" href="/">cid</a>
+            <button type="button" class="bare" id="fold" aria-label="@(_folded ? "Show the list of runs" : "Hide the list of runs")"
+                    title="@(_folded ? "Show the list of runs" : "Hide the list of runs")" aria-expanded="@(_folded ? "false" : "true")" @onclick="() => _folded = !_folded">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+                    <rect x="1.65" y="2.65" width="12.7" height="10.7" rx="2.2" />
+                    <path d="M6.1 2.9v10.2" />
+                </svg>
+            </button>
+        </div>
+        <label class="search">
             <span class="icon" aria-hidden="true">@RunLines.Search</span>
             <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" />
-        </div>
+        </label>
         <nav class="runs">
             @foreach (var group in Enum.GetValues<RunGroup>())
             {
@@ -15,23 +24,17 @@
                     <h2>@RunLines.Name(group) <span class="count">@runs.Count</span></h2>
                     @foreach (var run in runs.Take(group == RunGroup.Done && !_all ? MostDone : int.MaxValue))
                     {
-                        var stage = run.State.Stages.Count > 0 ? RunLines.Agent(run.State.Current.Id) : "analyst";
-                        <a class="run @(run.State.Id == Selected ? "selected" : "")" href="@($"/runs/{Uri.EscapeDataString(run.State.Id)}")" aria-current="@(run.State.Id == Selected ? "page" : null)">
-                            <span class="icon mark @stage @(run.State.Status == RunStatus.Running && run.Prompt is null ? "spins" : "")" aria-hidden="true">@RunLines.Icon(run)</span>
+                        var (role, who, what) = RunLines.Says(run);
+                        var selected = run.State.Id == Selected;
+                        <a class="run @role @(group == RunGroup.NeedsYou ? "needs" : "") @(selected ? "selected" : "")" href="@($"/runs/{Uri.EscapeDataString(run.State.Id)}")" aria-current="@(selected ? "page" : null)">
+                            <span class="tile icon" aria-hidden="true">@(role == "cid" ? RunLines.Icon(run) : Talk.MarkOf(role))</span>
                             <span class="what">
-                                <span class="top">
-                                    @if (RunLines.Key(run.State) is { Length: > 0 } key)
-                                    {
-                                        <span class="key">@key</span>
-                                    }
+                                <span class="first">
+                                    <span class="key">@(RunLines.Key(run.State) is { Length: > 0 } key ? key : run.Repository)</span>
                                     <span class="age">@RunLines.Ago(run.State.CreatedAt, Now)</span>
-                                    @if (View.Repositories.Count > 1)
-                                    {
-                                        <span class="repo">@run.Repository</span>
-                                    }
                                 </span>
                                 <span class="title">@RunLines.Title(run.State)</span>
-                                <span class="state">@RunLines.Line(run)</span>
+                                <span class="state">@if (who.Length > 0) {<b>@who:</b>}@(who.Length > 0 ? $" {what}" : what)</span>
                             </span>
                         </a>
                     }
@@ -51,10 +54,16 @@
             <span class="name">@Me.Name</span>
             <span id="machine" class="dot @(View.Connected ? "on" : "off")" role="img"
                   aria-label="@MachineSays" title="@MachineSays"></span>
-            <a class="gear" href="/machine" aria-label="Your machine and signing out" title="Your machine and signing out">⚙</a>
+            <a class="gear" href="/machine" aria-label="Your machine and signing out" title="Your machine and signing out">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="2.1" />
+                    <path d="M6.7 1.6h2.6l.4 1.7 1 .6 1.7-.5 1.3 2.2-1.3 1.2v1.2l1.3 1.2-1.3 2.2-1.7-.5-1 .6-.4 1.7H6.7l-.4-1.7-1-.6-1.7.5-1.3-2.2 1.3-1.2V6.8L2.3 5.6l1.3-2.2 1.7.5 1-.6z" />
+                </svg>
+            </a>
         </footer>
     </aside>
     <main class="page">
+        <div class="dots" aria-hidden="true"></div>
         @ChildContent
     </main>
 </div>
@@ -74,6 +83,7 @@
 
     private string _search = "";
     private bool _all;
+    private bool _folded;
 
     private IEnumerable<RunReport> Shown => _search.Trim() is { Length: > 0 } words
         ? View.Runs.Where(run => $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase))

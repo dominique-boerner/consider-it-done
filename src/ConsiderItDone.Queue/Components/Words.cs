@@ -50,10 +50,39 @@ public static partial class Words
 
     private static string Inline(string text)
     {
-        var safe = WebUtility.HtmlEncode(text);
-        safe = Code().Replace(safe, "<code>$1</code>");
-        return Bold().Replace(safe, "<strong>$1</strong>");
+        // What stands between backticks is code, and stays as written: an address in it is no link.
+        var parts = Code().Split(WebUtility.HtmlEncode(text));
+        var markup = new StringBuilder();
+        for (var at = 0; at < parts.Length; at++)
+        {
+            if (at % 2 == 1) markup.Append("<code>").Append(parts[at]).Append("</code>");
+            else markup.Append(Bold().Replace(Address().Replace(parts[at], Linked), "<strong>$1</strong>"));
+        }
+
+        return markup.ToString();
     }
+
+    /// <summary>
+    /// An address of the web as a link that opens beside the page. Of a pull or merge request the
+    /// repository and its number are enough to read: "shop/pull/53".
+    /// </summary>
+    private static string Linked(Match address)
+    {
+        var encoded = address.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')');
+        var rest = address.Value[encoded.Length..];
+        if (RunLines.Link(WebUtility.HtmlDecode(encoded)) is not { } link) return address.Value;
+        var shown = Request().Match(encoded) is { Success: true } request ? $"{request.Groups[1].Value}/{request.Groups[2].Value}/{request.Groups[3].Value}" : Scheme().Replace(encoded, "");
+        return $"<a href=\"{WebUtility.HtmlEncode(link)}\" target=\"_blank\" rel=\"noopener noreferrer\">{shown}</a>{rest}";
+    }
+
+    [GeneratedRegex(@"https?://[^\s<>]+")]
+    private static partial Regex Address();
+
+    [GeneratedRegex(@"^https?://")]
+    private static partial Regex Scheme();
+
+    [GeneratedRegex(@"/([^/]+)/(?:-/)?(pull|merge_requests)/(\d+)/?$")]
+    private static partial Regex Request();
 
     [GeneratedRegex(@"^\s*(?:[-*]|\d+\.)\s+(.*)$")]
     private static partial Regex Item();

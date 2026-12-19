@@ -254,10 +254,20 @@ public sealed class SteeringTests : IAsyncDisposable
         Act(() => page.Find("#say").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true }));
         page.WaitForAssertion(() => Assert.Equal((RunCommand.Say, "Are empty lines trimmed?"), (runner.Commands.Last().Verb, runner.Commands.Last().Text)));
 
+        // What the run left open is listed on its last card, and done by asking the run for it in the words it was left with.
+        await runner.JournalAsync("run-1",
+            new JournalEntry { Stage = StageId.Implementation, Kind = JournalKind.Open, Text = "The greeting of the invoice is not trimmed." },
+            new JournalEntry { Stage = StageId.Implementation, Kind = JournalKind.Rejected, Ref = "R1-2", Text = "Renaming `Greeting` is a change of its own." });
+        page.WaitForAssertion(() => Assert.Equal("LEFT OPEN · 2 FOLLOW-UPS", page.Find("#left-open").TextContent));
+        Assert.Contains("2 left open", page.Find("#ended .facts").TextContent);
+        Act(() => page.FindAll(".do-it")[1].Click());
+        page.WaitForAssertion(() => Assert.Equal((RunCommand.Say, "Renaming `Greeting` is a change of its own."), (runner.Commands.Last().Verb, runner.Commands.Last().Text)));
+
         // Done with a pull request: brought up to date with what was merged since.
         await runner.RunAsync("run-1", RunStatus.Done, more: report => report.State.PrUrl = "https://github.com/team/shop/pull/53");
         page.WaitForAssertion(() => Assert.Equal(["Resolve conflicts"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
-        Assert.Contains("PR #53 is open", page.Find("#ended").TextContent);
+        Assert.Contains("PR #53 open", page.Find("#ended .facts").TextContent);
+        Assert.Equal("Open PR", page.Find("#ended-pr").TextContent);
         Act(() => page.Find("#do-update").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Update, runner.Commands.Last().Verb));
 

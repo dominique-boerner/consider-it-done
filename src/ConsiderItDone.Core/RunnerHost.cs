@@ -41,6 +41,7 @@ public sealed class RunnerHost(
     private readonly Dictionary<string, (DateTime Written, RunState State)> _read = [];
     private readonly Dictionary<string, string> _sentRuns = [];
     private readonly Dictionary<string, int> _watched = [];
+    private readonly Dictionary<string, string> _sentJournals = [];
     private readonly Dictionary<string, (DateTimeOffset At, string? Remote)> _remotes = new(PathComparer);
     private readonly HashSet<string> _taking = [];
     private readonly SemaphoreSlim _sync = new(1, 1);
@@ -119,6 +120,7 @@ public sealed class RunnerHost(
         {
             _sentHello = "";
             _sentRuns.Clear();
+            _sentJournals.Clear();
             foreach (var id in _watched.Keys.ToList()) _watched[id] = 0;
         }
 
@@ -200,6 +202,16 @@ public sealed class RunnerHost(
             lock (_gate) watched = [.. _watched.Keys];
             foreach (var id in watched)
             {
+                // The journal first: what it holds belongs among what is said, and is put there once both are known.
+                var journal = RunnerProtocol.Write(store.ReadJournal(id));
+                bool told;
+                lock (_gate) told = _sentJournals.GetValueOrDefault(id) == journal;
+                if (!told)
+                {
+                    if (!await link.SendAsync(RunnerProtocol.Journal, id, journal)) return;
+                    lock (_gate) _sentJournals[id] = journal;
+                }
+
                 var chat = store.ReadChat(id);
                 int from;
                 lock (_gate) from = _watched.GetValueOrDefault(id);
@@ -268,7 +280,12 @@ public sealed class RunnerHost(
     /// <summary>The server looks at the conversation of a run: it is sent from its beginning, and what is added to it from then on.</summary>
     public void Watch(string runId)
     {
-        lock (_gate) _watched[runId] = 0;
+        lock (_gate)
+        {
+            _watched[runId] = 0;
+            _sentJournals.Remove(runId);
+        }
+
         Wake();
     }
 

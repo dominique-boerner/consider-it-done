@@ -50,6 +50,15 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, ILogge
         }
     }
 
+    /// <summary>What the agents of a run wrote down on the way, as the runner sent it; empty until it did, and from a runner older than that.</summary>
+    public IReadOnlyList<JournalEntry> JournalOf(string person, string runId)
+    {
+        lock (_gate)
+        {
+            return _runners.TryGetValue(person, out var runner) && runner.Journals.TryGetValue(runId, out var journal) ? journal : [];
+        }
+    }
+
     // ---- What a runner says -------------------------------------------------------------------
 
     internal void Connected(Person person, string connection)
@@ -93,6 +102,7 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, ILogge
             {
                 runner.Runs.Remove(gone);
                 runner.Chats.Remove(gone);
+                runner.Journals.Remove(gone);
             }
         }
 
@@ -132,6 +142,17 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, ILogge
 
         Changed?.Invoke(person.Id);
         return true;
+    }
+
+    internal void Journal(Person person, string connection, string runId, List<JournalEntry> entries)
+    {
+        lock (_gate)
+        {
+            if (!Current(person, connection, out var runner)) return;
+            runner.Journals[runId] = entries;
+        }
+
+        Changed?.Invoke(person.Id);
     }
 
     private bool Current(Person person, string connection, out Runner runner) =>
@@ -188,6 +209,7 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, ILogge
         public RunnerHello Hello { get; set; } = new();
         public Dictionary<string, RunReport> Runs { get; } = [];
         public Dictionary<string, List<ChatEntry>> Chats { get; } = [];
+        public Dictionary<string, IReadOnlyList<JournalEntry>> Journals { get; } = [];
     }
 }
 
@@ -226,6 +248,11 @@ public sealed class RunnerHub(Runners runners) : Hub
     public void Run(string json)
     {
         if (Person is { } person && RunnerProtocol.Read<RunReport>(json) is { } report) runners.Run(person, Context.ConnectionId, report);
+    }
+
+    public void Journal(string runId, string json)
+    {
+        if (Person is { } person && RunnerProtocol.Read<List<JournalEntry>>(json) is { } entries) runners.Journal(person, Context.ConnectionId, runId, entries);
     }
 
     public async Task Chat(string runId, int from, string json)

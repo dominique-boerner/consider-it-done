@@ -50,6 +50,12 @@ public class RunnerHostTests : PipelineTestBase
             return chat;
         }
 
+        /// <summary>What the agents of a run wrote down, as the server last heard it; null while it heard nothing of it.</summary>
+        public List<JournalEntry>? Journal(string id) =>
+            Of(RunnerProtocol.Journal).LastOrDefault(got => (string)got[0]! == id) is { } last ? RunnerProtocol.Read<List<JournalEntry>>((string)last[1]!) : null;
+
+        public int Journals(string id) => Of(RunnerProtocol.Journal).Count(got => (string)got[0]! == id);
+
         private List<object?[]> Of(string method)
         {
             lock (_got) return [.. _got.Where(got => got.Method == method).Select(got => got.Arguments)];
@@ -257,13 +263,24 @@ public class RunnerHostTests : PipelineTestBase
         var state = await runner.StartAsync(_repo, "Add a greeting");
         var questions = await AsksAsync(runner, state.Id, RunPrompt.Questions);
 
-        // Nobody looks at it: nothing of its conversation is sent.
+        // Nobody looks at it: nothing of its conversation is sent, nor of what its agents wrote down.
         Assert.Empty(_server.Chat(state.Id));
+        Assert.Null(_server.Journal(state.Id));
 
         runner.Watch(state.Id);
         await runner.SyncAsync();
         var before = _server.Chat(state.Id);
         Assert.Equal(_store.ReadChat(state.Id).Select(entry => entry.Text), before.Select(entry => entry.Text));
+
+        // With it what the agents wrote down, which the page puts among what was said: once, until it changes.
+        Assert.Equal(_store.ReadJournal(state.Id).Select(entry => (entry.Kind, entry.Text)), _server.Journal(state.Id)!.Select(entry => (entry.Kind, entry.Text)));
+        var told = _server.Journals(state.Id);
+        await runner.SyncAsync();
+        Assert.Equal(told, _server.Journals(state.Id));
+        _store.AppendJournal(state.Id, new JournalEntry { Time = DateTimeOffset.UtcNow, Stage = StageId.Implementation, Kind = JournalKind.Deviation, Text = "Left the plan in one point." });
+        await runner.SyncAsync();
+        Assert.Equal(told + 1, _server.Journals(state.Id));
+        Assert.Contains(_server.Journal(state.Id)!, entry => entry is { Kind: JournalKind.Deviation, Text: "Left the plan in one point." });
 
         Assert.Null(runner.Answer(Answered(questions, new[] { "hello" })));
         await AsksAsync(runner, state.Id, RunPrompt.Plan);
@@ -273,8 +290,10 @@ public class RunnerHostTests : PipelineTestBase
         Assert.Contains(after, entry => entry is { Kind: ChatKind.You, Text: "hello" });
 
         // After the connection was made anew, the server gets it from its beginning again.
+        var journals = _server.Journals(state.Id);
         await runner.ConnectedAsync();
         Assert.Equal(_store.ReadChat(state.Id).Count, _server.Chat(state.Id).Count);
+        Assert.Equal(journals + 1, _server.Journals(state.Id));
     }
 
     [Fact]

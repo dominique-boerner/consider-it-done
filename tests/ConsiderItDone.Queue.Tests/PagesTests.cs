@@ -219,8 +219,13 @@ public sealed class PagesTests : IDisposable
         Assert.Equal(("SHOP-1", "Add a greeting", "Implementer: Question for you"),
             (asks.QuerySelector(".key")!.TextContent, asks.QuerySelector(".title")!.TextContent, asks.QuerySelector(".state")!.TextContent));
         Assert.Contains("Interrupted", needs.QuerySelector("a[href='/runs/run-terminal'] .state")!.TextContent);
-        Assert.Equal("Implementation ×2 · writes the tests", page.Find("#group-working a[href='/runs/run-works'] .state").TextContent);
-        Assert.Equal("Done · PR #53", page.Find("#group-done a[href='/runs/run-done'] .state").TextContent);
+        Assert.Equal("Implementer: writes the tests", page.Find("#group-working a[href='/runs/run-works'] .state").TextContent);
+        Assert.Equal("Reporter: Done · PR #53", page.Find("#group-done a[href='/runs/run-done'] .state").TextContent);
+
+        // What needs its user is marked at its left; each run is in the colour of the agent it is with.
+        Assert.Contains("needs", asks.ClassList);
+        Assert.DoesNotContain("needs", page.Find("a[href='/runs/run-done']").ClassList);
+        Assert.Contains("reporter", page.Find("a[href='/runs/run-done']").ClassList);
 
         // Kim sees none of Alex's runs.
         using var kims = Pages(Kim);
@@ -243,33 +248,133 @@ public sealed class PagesTests : IDisposable
         Assert.Equal("https://github.com/team/shop/pull/53", page.Find("#open-pr").GetAttribute("href"));
         Assert.Contains("Open PR #53", page.Find("#open-pr").TextContent);
         Assert.Equal(["Analysis", "Implementation ×2", "Review"], page.FindAll(".stage .cap").Select(caption => caption.TextContent));
-        Assert.Equal("1m 05s", page.Find(".stage.analyst .detail").TextContent);
+        // Between two stages a line, and what a stage took on a look at it.
+        Assert.Equal(2, page.FindAll(".stages .join").Count);
+        Assert.Contains("1m 05s", page.Find(".stage.analyst").GetAttribute("title"));
+        Assert.Contains("cid/run-done", page.Find(".head .where").TextContent);
         Assert.Contains("selected", page.Find("a[href='/runs/run-done']").ClassList);
         Assert.Contains("Fetching the conversation", page.Find("#chat-waits").TextContent);
 
         // The machine sends it: the page shows it without being asked, and what a text holds stays text.
         Runners.Chat(Alex, Alex.Id + "-connection", "run-done", 0,
         [
-            new ChatEntry { Kind = ChatKind.Said, Agent = "implementer", Text = "I read `Greeting.cs`." },
-            new ChatEntry { Kind = ChatKind.Said, Agent = "implementer", Text = "Now the tests." },
-            new ChatEntry { Kind = ChatKind.Result, Agent = "implementer", Text = "Done: **trimmed**. <script>alert(1)</script>" },
+            new ChatEntry { Kind = ChatKind.Said, Stage = StageId.Implementation, Agent = "implementation", Text = "I read `Greeting.cs`." },
+            new ChatEntry { Kind = ChatKind.Said, Stage = StageId.Implementation, Agent = "implementation", Text = "Now the tests." },
+            new ChatEntry { Kind = ChatKind.Result, Stage = StageId.Implementation, Agent = "implementation", Text = "Done: **trimmed**. <script>alert(1)</script>" },
             new ChatEntry { Kind = ChatKind.Decided, Text = "Approved the plan." },
-            new ChatEntry { Kind = ChatKind.Note, Text = "Pushed the branch." },
+            new ChatEntry { Kind = ChatKind.Decided, Text = "Allowed the implementer to run dotnet test." },
+            new ChatEntry { Kind = ChatKind.Note, Text = "Pushed and opened https://github.com/team/shop/pull/53. See `https://example.com` and javascript:alert(1)." },
         ]);
         page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("#talk")));
 
-        Assert.Contains("2 notes while working", page.Find(".notes summary").TextContent);
-        Assert.Equal("Greeting.cs", page.Find(".notes code").TextContent);
-        var result = page.Find(".said.agent.implementer");
-        Assert.Equal("trimmed", result.QuerySelector("strong")!.TextContent);
+        // One bubble for the stretch of work: what the agent handed back, and what it said on the way folded.
+        var result = Assert.Single(page.FindAll(".item.agent.implementer"));
+        Assert.Equal("Implementer", result.QuerySelector(".who .name")!.TextContent);
+        Assert.Equal("2 more things it said on the way", result.QuerySelector(".earlier summary")!.TextContent);
+        Assert.Equal("Greeting.cs", result.QuerySelector(".earlier code")!.TextContent);
+        Assert.Equal("trimmed", result.QuerySelector(".bubble > .words strong")!.TextContent);
         Assert.Null(result.QuerySelector("script"));
         Assert.Contains("<script>alert(1)</script>", result.TextContent);
-        Assert.Contains("Approved the plan.", page.Find(".said.you.decided").TextContent);
-        Assert.Contains("Pushed the branch.", page.Find(".cid-note").TextContent);
+
+        // What its user decided stands at the right as a decision; a step allowed, and what cid did, are lines.
+        var decided = Assert.Single(page.FindAll(".item.decision.yours"));
+        Assert.Equal(("DECISION", "You"), (decided.QuerySelector(".label")!.TextContent, decided.QuerySelector(".by")!.TextContent));
+        Assert.Contains("Approved the plan.", decided.QuerySelector(".bubble")!.TextContent);
+        Assert.Equal(
+            ["Allowed the implementer to run dotnet test.", "Pushed and opened shop/pull/53. See https://example.com and javascript:alert(1)."],
+            page.FindAll(".note-line").Select(note => note.TextContent.Trim()));
+
+        // An address of the web is a link, short where it is a pull request; nothing else is, nor what is code.
+        var link = Assert.Single(page.FindAll(".note-line a"));
+        Assert.Equal(("https://github.com/team/shop/pull/53", "shop/pull/53", "noopener noreferrer"), (link.GetAttribute("href"), link.TextContent, link.GetAttribute("rel")));
 
         // A run of someone else, or one the machine does not have: not shown.
         using var kims = Pages(Kim);
         Assert.NotEmpty(kims.Render<RunPage>(parameters => parameters.Add(run => run.Id, "run-done")).FindAll("#no-run"));
+    }
+
+    [Fact]
+    public void What_the_agents_wrote_down_stands_in_the_conversation_where_it_happened()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-done", RunStatus.Done, "Trim empty lines", report =>
+        {
+            report.State.FilesChanged = 4;
+            report.State.Stages.Add(new StageState { Id = StageId.Mutation, Status = StageStatus.Done, Round = 2, Detail = "5 of 10 not noticed" });
+            report.State.Stages[2].Detail = "3 findings, 1 blocking";
+        });
+        using var pages = Pages(Alex);
+        var page = pages.Render<RunPage>(parameters => parameters.Add(run => run.Id, "run-done"));
+
+        var start = DateTimeOffset.UtcNow.AddHours(-1);
+        Runners.Chat(Alex, Alex.Id + "-connection", "run-done", 0,
+        [
+            new ChatEntry { Time = start, Kind = ChatKind.Result, Stage = StageId.Analysis, Agent = "analysis", Text = "The plan." },
+            new ChatEntry { Time = start.AddMinutes(10), Kind = ChatKind.Result, Stage = StageId.Implementation, Agent = "implementation", Text = "Trimmed." },
+            new ChatEntry { Time = start.AddMinutes(20), Kind = ChatKind.Result, Stage = StageId.Review, Agent = "review", Text = "Two things." },
+            new ChatEntry { Time = start.AddMinutes(30), Kind = ChatKind.Result, Stage = StageId.Implementation, Agent = "fix", Text = "Mended one." },
+        ]);
+        Runners.Journal(Alex, Alex.Id + "-connection", "run-done",
+        [
+            // The analyst's decisions are part of the plan, and not said again.
+            new JournalEntry { Time = start.AddMinutes(-1), Stage = StageId.Analysis, Kind = JournalKind.Decision, Text = "Trim at the edges only." },
+            new JournalEntry { Time = start.AddMinutes(5), Stage = StageId.Implementation, Kind = JournalKind.Decision, Text = "Keep `Trim` public." },
+            new JournalEntry { Time = start.AddMinutes(6), Stage = StageId.Implementation, Kind = JournalKind.Deviation, Text = "No new file, against the plan." },
+            new JournalEntry { Time = start.AddMinutes(7), Stage = StageId.Implementation, Kind = JournalKind.Assumption, Text = "Tabs count as empty." },
+            new JournalEntry { Time = start.AddMinutes(7), Stage = StageId.Implementation, Kind = JournalKind.Assumption, Text = "Windows line ends too." },
+            // Written a moment before its agent's words arrived: it stands after them.
+            new JournalEntry { Time = start.AddMinutes(20).AddSeconds(-1), Stage = StageId.Review, Kind = JournalKind.Finding, Ref = "R1-1", Text = "Null is not handled." },
+            new JournalEntry { Time = start.AddMinutes(20).AddSeconds(-1), Stage = StageId.Review, Kind = JournalKind.Finding, Ref = "R1-2", Text = "The name is too wide." },
+            new JournalEntry { Time = start.AddMinutes(29), Stage = StageId.Implementation, Kind = JournalKind.Fixed, Ref = "R1-1", Text = "Returns the empty text." },
+            new JournalEntry { Time = start.AddMinutes(29), Stage = StageId.Implementation, Kind = JournalKind.Rejected, Ref = "R1-2", Text = "Renaming is a change of its own." },
+            new JournalEntry { Time = start.AddMinutes(31), Stage = StageId.Implementation, Kind = JournalKind.Open, Text = "The invoice is not trimmed." },
+        ]);
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll(".fold")));
+
+        // In the order it happened: the analyst, the implementer's decisions and notes, its words, the review and what came of it.
+        Assert.Equal(
+            ["agent analyst", "decision", "decision", "fold", "agent implementer", "agent reviewer", "fold", "decision", "agent implementer"],
+            page.FindAll("#talk > *").Select(item => item.QuerySelector(".fold") is not null ? "fold" : string.Join(' ', item.ClassList.Where(name => name != "item")).Trim()));
+        Assert.Equal(
+            [("DECISION", "Implementer"), ("DEVIATION FROM THE PLAN", "Implementer"), ("FINDING R1-2 NOT FIXED", "Implementer")],
+            page.FindAll(".item.decision").Select(decision => (decision.QuerySelector(".label")!.TextContent, decision.QuerySelector(".by")!.TextContent)));
+        Assert.Equal("Trim", page.Find(".item.decision code").TextContent);
+        Assert.Equal(["2 assumptions of the implementer", "Review · 2 findings · 1 fixed · 1 not fixed"], page.FindAll(".fold summary > span").Select(heading => heading.TextContent));
+        Assert.Equal(["fixed", "not fixed"], page.FindAll(".found .out").Select(outcome => outcome.TextContent));
+
+        // The head counts what the stages found; the last card what came out, and what is left to do.
+        Assert.Equal(["Analysis", "Implementation ×2", "Review · 3", "Mutation ×2 · 5/10"], page.FindAll(".stage .cap").Select(caption => caption.TextContent));
+        var ended = page.Find("#ended");
+        Assert.Contains("good", ended.ClassList);
+        Assert.Equal("Done", ended.QuerySelector("h2")!.TextContent);
+        Assert.Contains("kept local · 4 files · 1 deviation · 2 left open", ended.QuerySelector(".facts")!.TextContent);
+        Assert.Equal("Mutation testing: 5 of 10 not noticed; review: 3 findings, 1 blocking; kept local on cid/run-done.", page.Find("#ended-text").TextContent);
+        Assert.Equal("LEFT OPEN · 2 FOLLOW-UPS", page.Find("#left-open").TextContent);
+        Assert.Equal(["Renaming is a change of its own.", "The invoice is not trimmed."], page.FindAll(".open-point .words").Select(point => point.TextContent));
+    }
+
+    [Fact]
+    public void A_run_at_work_shows_its_agent_and_the_step_it_is_at()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-works", RunStatus.Running, "Trim empty lines", report =>
+        {
+            report.Active = report.Hosted = true;
+            report.State.Stages[1].Activity = ["Read Greeting.cs", "Edit README.md"];
+        });
+        using var pages = Pages(Alex);
+        var page = pages.Render<RunPage>(parameters => parameters.Add(run => run.Id, "run-works"));
+        Runners.Chat(Alex, Alex.Id + "-connection", "run-works", 0, [new ChatEntry { Kind = ChatKind.Result, Stage = StageId.Analysis, Agent = "analysis", Text = "The plan." }]);
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("#talk .item")));
+
+        // In the list: the agent in its colour, and what it does. In the conversation: its bubble, at work.
+        var listed = page.Find("a[href='/runs/run-works']");
+        Assert.Contains("implementer", listed.ClassList);
+        Assert.Equal(("Implementer:", "Implementer: Edit README.md"), (listed.QuerySelector(".state b")!.TextContent, listed.QuerySelector(".state")!.TextContent));
+        var working = page.FindAll("#talk .item.agent").Last();
+        Assert.Contains("implementer", working.ClassList);
+        Assert.Contains("Edit README.md", working.QuerySelector(".step")!.TextContent);
+        Assert.Empty(page.FindAll("#ended"));
     }
 
     [Fact]

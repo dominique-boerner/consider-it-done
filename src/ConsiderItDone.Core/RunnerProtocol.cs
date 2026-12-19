@@ -23,6 +23,13 @@ public static class RunnerProtocol
     /// <summary>Entries of the conversation of a run the server watches: the run, the index of the first, and a list of <see cref="ChatEntry"/>.</summary>
     public const string Chat = "Chat";
 
+    /// <summary>
+    /// What the agents of a run the server watches wrote down on the way, all of it whenever it
+    /// changed: the run and a list of <see cref="JournalEntry"/>. Their decisions, where they left
+    /// the plan and what they left open are there, and not in the conversation.
+    /// </summary>
+    public const string Journal = "Journal";
+
     // What the server says.
     /// <summary>The tasks assigned to the developer of the runner, a list of <see cref="QueueTask"/>: it takes and starts them.</summary>
     public const string Assigned = "Assigned";
