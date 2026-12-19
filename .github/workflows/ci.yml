@@ -83,6 +83,9 @@ jobs:
         env:
           CID_QUEUE_DOMAIN: localhost
           CID_QUEUE_TOKEN: tried-in-ci
+          CID_OIDC_CLIENT_SECRET: tried-in-ci-secret
+          KEYCLOAK_ADMIN_PASSWORD: tried-in-ci-admin
+          KEYCLOAK_DB_PASSWORD: tried-in-ci-db
         run: |
           trap 'ended=$?; [ "$ended" -eq 0 ] || docker compose logs; docker compose down -v; exit "$ended"' EXIT
           ask() { curl -sS --cacert "$RUNNER_TEMP/root.crt" -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' "$@"; }
@@ -107,6 +110,11 @@ jobs:
 
           refused CID_QUEUE_DOMAIN
           refused CID_QUEUE_TOKEN
+          refused CID_OIDC_CLIENT_SECRET
+          refused KEYCLOAK_ADMIN_PASSWORD
+          refused KEYCLOAK_DB_PASSWORD
+          # The variant for an identity provider of one's own is read as well, with what it asks for.
+          CID_OIDC_AUTHORITY=https://sso.example.com/realms/company docker compose -f docker-compose.external-idp.yml config --quiet
 
           docker compose up -d
           if ! within_a_minute root; then
@@ -129,6 +137,26 @@ jobs:
             exit 1
           fi
           id=$(jq -r .id "$RUNNER_TEMP/answer.json")
+
+          # Keycloak, under /auth of the same domain: it imported the realm the server signs in at,
+          # and names itself by the address the browser is sent to. It starts slower than the queue.
+          realm() { [ "$(ask https://localhost/auth/realms/cid/.well-known/openid-configuration 2> "$RUNNER_TEMP/curl.err")" = 200 ]; }
+          if ! { within_a_minute realm || within_a_minute realm || within_a_minute realm; }; then
+            cat "$RUNNER_TEMP/curl.err"
+            echo "::error::Keycloak did not answer for the realm cid at https://localhost/auth within three minutes."
+            exit 1
+          fi
+          issuer=$(jq -r .issuer "$RUNNER_TEMP/answer.json")
+          if [ "$issuer" != https://localhost/auth/realms/cid ]; then
+            echo "::error::Keycloak names itself $issuer, not https://localhost/auth/realms/cid: the server would refuse its tokens."
+            exit 1
+          fi
+          # Whoever is not signed in is sent to sign in, and the server knows where.
+          status=$(ask https://localhost/)
+          if [ "$status" != 302 ]; then
+            echo "::error::The start page answered $status to someone not signed in, not 302."
+            exit 1
+          fi
 
           docker compose up -d --force-recreate cid
           if ! within_a_minute answers; then

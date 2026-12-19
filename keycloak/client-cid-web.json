@@ -1,0 +1,33 @@
+{
+  "clientId": "cid-web",
+  "name": "The CID server",
+  "enabled": true,
+  "protocol": "openid-connect",
+  "publicClient": false,
+  "standardFlowEnabled": true,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "rootUrl": "https://cid.example.com",
+  "baseUrl": "/",
+  "redirectUris": ["https://cid.example.com/signin-oidc"],
+  "webOrigins": ["https://cid.example.com"],
+  "attributes": {
+    "post.logout.redirect.uris": "https://cid.example.com/signout-callback-oidc"
+  },
+  "protocolMappers": [
+    {
+      "name": "roles of the realm",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-usermodel-realm-role-mapper",
+      "config": {
+        "claim.name": "roles",
+        "jsonType.label": "String",
+        "multivalued": "true",
+        "id.token.claim": "true",
+        "access.token.claim": "true",
+        "userinfo.token.claim": "true"
+      }
+    }
+  ]
+}

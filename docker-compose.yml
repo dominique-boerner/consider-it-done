@@ -1,14 +1,24 @@
-# The queue of consider-it-done, with Caddy in front of it for HTTPS. Beside this file lie the
-# Caddyfile and a .env that names the domain and the token:
+# The CID server of consider-it-done: the queue with its pages, a Keycloak the team signs in at with
+# a PostgreSQL of its own, and Caddy in front of both for HTTPS. Beside this file lie the Caddyfile,
+# the folder keycloak with realm-cid.json, and a .env:
 #
-#   CID_QUEUE_DOMAIN=queue.example.com
+#   CID_QUEUE_DOMAIN=cid.example.com
 #   CID_QUEUE_TOKEN=<a long random token>
+#   CID_OIDC_CLIENT_SECRET=<another>
+#   KEYCLOAK_ADMIN_PASSWORD=<another>
+#   KEYCLOAK_DB_PASSWORD=<another>
 #
-# docker compose up -d starts it, and Caddy gets the certificate for the domain by itself. To update
-# it, docker compose pull && docker compose up -d: the tasks are kept in the volume "data" and stay.
-# docker compose down -v deletes them. With CID_QUEUE_DOMAIN=localhost it runs on one's own machine,
-# with a certificate Caddy makes of its own. A team with a proxy of its own leaves Caddy out and
-# starts the image alone, as the README says.
+# docker compose up -d starts it, and Caddy gets the certificate for the domain by itself. The server
+# answers at https://cid.example.com, and Keycloak at https://cid.example.com/auth: sign in there as
+# "admin" with KEYCLOAK_ADMIN_PASSWORD and create the people of the team in the realm "cid". At its
+# first start Keycloak imports that realm, with the client of the server and the role cid-admin,
+# from keycloak/realm-cid.json; later starts leave the realm as it is.
+#
+# To update it, docker compose pull && docker compose up -d: the tasks are kept in the volume "data"
+# and the people in "keycloak-db", and both stay. docker compose down -v deletes them. All of it
+# wants about 1 GB of memory. A company with an identity provider of its own takes
+# docker-compose.external-idp.yml, which is this without Keycloak. A team with a proxy of its own
+# leaves Caddy out and starts the image alone, as the README says.
 #
 # The project has a name of its own, so that the volumes keep theirs wherever this file lies.
 name: cid-queue
@@ -19,9 +29,55 @@ services:
     restart: unless-stopped
     environment:
       CID_QUEUE_TOKEN: "${CID_QUEUE_TOKEN:?Set CID_QUEUE_TOKEN in the .env beside docker-compose.yml to the token every request to the queue has to bring.}"
+      # The server asks Keycloak at the address the browser is sent to; inside, that name is Caddy.
+      CID_OIDC_AUTHORITY: "https://${CID_QUEUE_DOMAIN}/auth/realms/cid"
+      CID_OIDC_CLIENT_ID: cid-web
+      CID_OIDC_CLIENT_SECRET: "${CID_OIDC_CLIENT_SECRET:?Set CID_OIDC_CLIENT_SECRET in the .env beside docker-compose.yml to a long random secret: the server and Keycloak share it.}"
     volumes:
       - data:/data
     # No port of its own: it is reached through Caddy alone.
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    restart: unless-stopped
+    command: start --import-realm
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: "${KEYCLOAK_DB_PASSWORD:?Set KEYCLOAK_DB_PASSWORD in the .env beside docker-compose.yml to a long random password: Keycloak and its database share it.}"
+      # Under /auth of the one domain, behind Caddy, which ends HTTPS and says so in its headers.
+      KC_HOSTNAME: "https://${CID_QUEUE_DOMAIN}/auth"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # Enough for a team; without it Keycloak takes up to most of the memory of the machine.
+      JAVA_OPTS_KC_HEAP: "-Xms64m -Xmx512m"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in the .env beside docker-compose.yml to the password of the first admin of Keycloak.}"
+      # What realm-cid.json takes from here.
+      CID_QUEUE_DOMAIN: "${CID_QUEUE_DOMAIN}"
+      CID_OIDC_CLIENT_SECRET: "${CID_OIDC_CLIENT_SECRET}"
+    volumes:
+      - ./keycloak/realm-cid.json:/opt/keycloak/data/import/realm-cid.json:ro
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+
+  keycloak-db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: "${KEYCLOAK_DB_PASSWORD}"
+    volumes:
+      - keycloak-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   caddy:
     image: caddy:2
@@ -31,16 +87,23 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      CID_QUEUE_DOMAIN: "${CID_QUEUE_DOMAIN:?Set CID_QUEUE_DOMAIN in the .env beside docker-compose.yml to the domain the queue is reached at, or to localhost to try it on this machine.}"
+      CID_QUEUE_DOMAIN: "${CID_QUEUE_DOMAIN:?Set CID_QUEUE_DOMAIN in the .env beside docker-compose.yml to the domain the server is reached at, or to localhost to try it on this machine.}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # The certificates and the account Caddy gets them with; without them it has to ask for them again.
       - caddy-data:/data
       - caddy-config:/config
+    networks:
+      default:
+        # The server reaches Keycloak by the domain, as the browser does: inside, that is Caddy.
+        aliases:
+          - "${CID_QUEUE_DOMAIN}"
     depends_on:
       - cid
+      - keycloak
 
 volumes:
   data:
+  keycloak-db:
   caddy-data:
   caddy-config:

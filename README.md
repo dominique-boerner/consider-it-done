@@ -201,20 +201,24 @@ whatever sends it tasks can reach it. CI publishes it as an image,
 `ghcr.io/dominique-boerner/cid-queue`, so a machine with Docker is all it needs there; the cid of
 each developer needs neither.
 
-With Caddy in front of it for HTTPS, take `docker-compose.yml` and `Caddyfile` from the root of a
-clone, or from main:
+With Caddy in front of it for HTTPS, and a Keycloak the team signs in at, take `docker-compose.yml`,
+`Caddyfile` and `keycloak/realm-cid.json` from the root of a clone, or from main:
 
 ```
 curl -O https://raw.githubusercontent.com/dominique-boerner/consider-it-done/main/docker-compose.yml
 curl -O https://raw.githubusercontent.com/dominique-boerner/consider-it-done/main/Caddyfile
+curl --create-dirs -o keycloak/realm-cid.json https://raw.githubusercontent.com/dominique-boerner/consider-it-done/main/keycloak/realm-cid.json
 ```
 
-Write a `.env` beside them with the domain the queue is to be reached at and its token, such as one
-from `openssl rand -hex 32`:
+Write a `.env` beside them with the domain the server is to be reached at, the token of the queue,
+and three more secrets, each such as one from `openssl rand -hex 32`:
 
 ```
-CID_QUEUE_DOMAIN=queue.example.com
+CID_QUEUE_DOMAIN=cid.example.com
 CID_QUEUE_TOKEN=<a long random token>
+CID_OIDC_CLIENT_SECRET=<another: the server and Keycloak share it>
+KEYCLOAK_ADMIN_PASSWORD=<the password of the first admin of Keycloak>
+KEYCLOAK_DB_PASSWORD=<another: Keycloak and its database share it>
 ```
 
 Point the DNS of the domain at the machine, open ports 80 and 443 there, and start it:
@@ -223,14 +227,54 @@ Point the DNS of the domain at the machine, open ports 80 and 443 there, and sta
 docker compose up -d
 ```
 
-Caddy gets the certificate for the domain by itself and renews it, and the queue answers at
-`https://queue.example.com`. The token belongs in `.env` and not only on the command line, as every
-later `docker compose` needs it again. To update the queue, `docker compose pull && docker compose
-up -d`: the tasks are kept in a volume of their own and stay. `docker compose down -v` deletes them.
+Caddy gets the certificate for the domain by itself and renews it. The server answers at
+`https://cid.example.com`, and Keycloak under `/auth` of the same domain, so that one domain and
+one certificate do. At its first start Keycloak imports the realm `cid` from
+`keycloak/realm-cid.json`, with the client of the server and the role `cid-admin`, and without
+people. To let the team in:
+
+1. Open `https://cid.example.com/auth` and sign in as `admin` with `KEYCLOAK_ADMIN_PASSWORD`.
+2. Switch to the realm `cid`, and under **Users** create each person, with a password under
+   **Credentials**. Under **Role mapping**, `cid-admin` makes one an admin of the server.
+3. They sign in at `https://cid.example.com`.
+
+Whatever Keycloak can ask instead of keeping passwords itself (GitLab, GitHub, an LDAP, another
+OpenID Connect provider) is set up in that realm under **Identity providers** or **User
+federation**; the server needs nothing changed for it.
+
+The secrets belong in `.env` and not only on the command line, as every later `docker compose`
+needs them again. To update the server, `docker compose pull && docker compose up -d`: the tasks are
+kept in a volume of their own and the people in another, and both stay. `docker compose down -v`
+deletes them. With Keycloak and its PostgreSQL, the whole wants about 1 GB of memory.
+
+**A company with an identity provider of its own** takes `docker-compose.external-idp.yml` and
+`Caddyfile.external-idp` instead, which are the same without Keycloak:
+
+```
+CID_QUEUE_DOMAIN=cid.example.com
+CID_QUEUE_TOKEN=<a long random token>
+CID_OIDC_AUTHORITY=https://sso.example.com/realms/company
+CID_OIDC_CLIENT_SECRET=<the secret of the client there>
+```
+
+```
+docker compose -f docker-compose.external-idp.yml up -d
+```
+
+In a Keycloak, `keycloak/client-cid-web.json` sets the client up: put the domain of the server into
+it in place of `cid.example.com`, import it in the admin console of the realm under **Clients →
+Import client**, and take its secret from its tab **Credentials**. A role `cid-admin` of that realm
+makes a person an admin of the server. The provider is not routed through Caddy: it puts its own
+address into every token as the issuer, and the server refuses a token whose issuer is not the
+authority it was given. The container of the server has to reach that address; where it is
+reachable only inside the company, it runs in a network that sees it. What else can be set is under
+[Signing in](#signing-in).
 
 To try it on your own machine, where nothing else listens on ports 80 and 443, set
-`CID_QUEUE_DOMAIN=localhost`. Caddy then makes a certificate of its own, which curl takes with `-k`,
-or with the root Caddy made it with:
+`CID_QUEUE_DOMAIN=localhost`. Caddy then makes a certificate of its own, which the server does not
+take from Keycloak: the queue answers there, but nobody signs in; for that there is the Keycloak of
+development under [Signing in](#signing-in). curl takes the certificate with `-k`, or with the root
+Caddy made it with:
 
 ```
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
@@ -946,7 +990,9 @@ it up again where it stopped.
 - `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core that
   keeps its tasks in one SQLite file. It is deployed apart, and is not part of the cid a developer
   installs. Its `Dockerfile` builds the image, with the root of the repository as context;
-  `docker-compose.yml` and `Caddyfile` at the root start that image with Caddy in front of it.
+  `docker-compose.yml` and `Caddyfile` at the root start that image with Caddy in front of it and
+  a Keycloak beside it, whose realm is `keycloak/realm-cid.json`; `docker-compose.external-idp.yml`
+  is the same for an identity provider of one's own.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
