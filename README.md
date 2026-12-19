@@ -388,6 +388,26 @@ runs nothing the server sends as a command. What agents may do without asking (`
 `implementer_allowed_tools`) stays in the configuration of the machine; the server answers one
 question at a time. One runner per developer: a second takes the place of the first.
 
+### The pages
+
+Signed in, a developer works at `/` as on the page of Meerkat, with its looks, its words and its
+icons, in the dark and in the light:
+
+- **What should be done?** A task written by hand, for one of the repositories of one's machine.
+  It goes into the queue as any other, assigned to whoever wrote it, and their runner starts it.
+  Ctrl+Enter sends.
+- **In the queue.** The tasks of the repositories one's runner serves, and of no other: each with
+  its key, its text to read before it is taken, its link, and **Take**, which assigns it to
+  oneself. A task someone else has says who; one that waits for one's machine can be given back.
+- **Your runs**, at the left: at the top those that need you, then those at work, then those that
+  ended, each with where it stands; a search finds one by its key, its task or its branch. The dot
+  at the foot is green while one's machine is connected.
+- **A run**, at `/runs/<id>`: its head with the branch, the time and the pull request, the line
+  of its stages, and its conversation, fetched from the machine when the page is opened.
+
+The pages are drawn anew as the runner tells and as the queue changes; nothing has to be loaded
+again. Where no machine is connected, the start says how to connect one.
+
 ### Backing it up
 
 `cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies

@@ -1,0 +1,99 @@
+@* A run as a conversation between its agents and its user, as chat.jsonl has it and as Meerkat shows it. *@
+<div class="talk" id="talk">
+    @foreach (var part in Parts)
+    {
+        if (part.Notes is { } notes)
+        {
+            <details class="notes @notes[0].Agent">
+                <summary><span class="who">@RunLines.Capital(notes[0].Agent ?? "cid")</span> · @(notes.Count == 1 ? "1 note" : $"{notes.Count} notes") while working</summary>
+                @foreach (var note in notes)
+                {
+                    <div class="words">@Words.Of(note.Text)</div>
+                }
+            </details>
+            continue;
+        }
+
+        var entry = part.Entry!;
+        switch (entry.Kind)
+        {
+            case ChatKind.You:
+            case ChatKind.Decided:
+            case ChatKind.Permission:
+                <div class="said you @entry.Kind.ToString().ToLowerInvariant()">
+                    @if (entry.Kind == ChatKind.Decided)
+                    {
+                        <span class="label">Decision</span>
+                    }
+                    <div class="words">@Words.Of(entry.Text)</div>
+                </div>
+                break;
+
+            case ChatKind.Note:
+                <p class="cid-note"><span class="who">cid</span> @entry.Text</p>
+                break;
+
+            default:
+                <div class="said agent @entry.Agent">
+                    <div class="from">
+                        <span class="who">@RunLines.Capital(entry.Agent ?? "cid")</span>
+                        @if (entry.Kind == ChatKind.Question)
+                        {
+                            <span class="label">Question</span>
+                        }
+                        <span class="at">@entry.Time.ToLocalTime().ToString("HH:mm")</span>
+                    </div>
+                    <div class="words">@Words.Of(entry.Text)</div>
+                    @if (entry.Options is { Count: > 0 } options)
+                    {
+                        <ul class="options">
+                            @foreach (var option in options)
+                            {
+                                <li>@option</li>
+                            }
+                        </ul>
+                    }
+                    @if (entry.Captions is { Count: > 0 } captions)
+                    {
+                        <p class="muted small">Looked at: @string.Join(" · ", captions)</p>
+                    }
+                </div>
+                break;
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ChatEntry> Entries { get; set; } = [];
+
+    private sealed record Part(ChatEntry? Entry, List<ChatEntry>? Notes);
+
+    /// <summary>What an agent says while it works is folded, one fold for what it says in a row; everything else stands by itself.</summary>
+    private IEnumerable<Part> Parts
+    {
+        get
+        {
+            List<ChatEntry>? notes = null;
+            foreach (var entry in Entries)
+            {
+                if (entry.Kind == ChatKind.Said)
+                {
+                    if (notes is not null && notes[0].Agent != entry.Agent)
+                    {
+                        yield return new Part(null, notes);
+                        notes = null;
+                    }
+
+                    (notes ??= []).Add(entry);
+                    continue;
+                }
+
+                if (notes is not null) yield return new Part(null, notes);
+                notes = null;
+                yield return new Part(entry, null);
+            }
+
+            if (notes is not null) yield return new Part(null, notes);
+        }
+    }
+}

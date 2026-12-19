@@ -1,0 +1,91 @@
+@page "/runs/{Id}"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inherits LivePage
+
+<PageTitle>@(_run is null ? "Run" : RunLines.Title(_run.State)) · cid</PageTitle>
+
+@if (Me is { } me)
+{
+    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Selected="@Id">
+        @if (_run is not { } run)
+        {
+            <div class="start">
+                <h1>No such run</h1>
+                <p class="muted" id="no-run">@(View.Connected
+                    ? "Your machine has no run with this name any more, or it is in a repository its runner does not serve."
+                    : "Your machine is not connected. Its runs show once cid runner runs on it.")</p>
+                <p><a href="/">Back to the start</a></p>
+            </div>
+        }
+        else
+        {
+            var state = run.State;
+            <div class="run-page">
+                <header class="head">
+                    <div class="names">
+                        <h1 id="run-title">@(RunLines.Key(state) is { Length: > 0 } key ? $"{key}: " : "")@RunLines.Title(state)</h1>
+                        <p class="where muted small">
+                            <span class="icon" aria-hidden="true">@RunLines.Branch</span>
+                            <span class="branch" title="@state.Branch">@state.Branch</span>
+                            <span>· @run.Repository · @RunLines.Lasted(state.Stages.Sum(stage => stage.Elapsed))@(state.CostUsd > 0 ? $" · ${state.CostUsd:0.00}" : "")</span>
+                        </p>
+                    </div>
+                    <div class="badges">
+                        <span class="chip @RunLines.Group(run).ToString().ToLowerInvariant() @state.Status.ToString().ToLowerInvariant()" id="run-state">@RunLines.Line(run)</span>
+                        @if (RunLines.Link(state.PrUrl) is { } pr)
+                        {
+                            <a class="button" id="open-pr" href="@pr" target="_blank" rel="noopener noreferrer">
+                                <span class="icon" aria-hidden="true">@RunLines.PullRequest</span> Open @RunLines.PullRequestName(pr)
+                            </a>
+                        }
+                    </div>
+                    <StageLine State="state" Still="@(!run.Active && run.Hosted)" />
+                </header>
+
+                <div class="scroll">
+                    @if (_chat is null)
+                    {
+                        <p class="muted" id="chat-waits">@(View.Connected ? "Fetching the conversation from your machine …" : "Your machine is not connected: the conversation shows once it is.")</p>
+                    }
+                    else
+                    {
+                        <Conversation Entries="_chat" />
+                    }
+                    @if (!run.Hosted && RunLines.Group(run) != RunGroup.Done)
+                    {
+                        <p class="cid-note" id="elsewhere"><span class="who">cid</span> This run was started at a terminal or in Meerkat. What it asks is answered there.</p>
+                    }
+                </div>
+            </div>
+        }
+    </Shell>
+}
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+
+    private RunReport? _run;
+    private IReadOnlyList<ChatEntry>? _chat;
+    private string? _watched;
+
+    protected override void OnParametersSet()
+    {
+        if (Me is not null) Read();
+    }
+
+    protected override void Read()
+    {
+        base.Read();
+        if (Me is not { } me) return;
+        _run = View.Runs.FirstOrDefault(run => run.State.Id == Id);
+        _chat = Runners.ChatOf(me.Id, Id);
+
+        // Asked for once per run that is looked at, and again when the machine comes back without it.
+        if (_run is not null && View.Connected && (_watched != Id || _chat is null))
+        {
+            _watched = Id;
+            Runners.Watch(me.Id, Id);
+        }
+    }
+}

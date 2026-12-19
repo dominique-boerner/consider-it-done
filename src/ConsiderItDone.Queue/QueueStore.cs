@@ -230,13 +230,25 @@ public sealed class QueueStore
     /// </summary>
     private QueueAnswer? Change(string id, string sql, params (string Name, object? Value)[] values)
     {
-        using var connection = Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
-        var changed = Execute(connection, sql, [("$id", id), .. values]);
-        if (Find(connection, id) is not { } task) return null;
-        transaction.Commit();
-        return new QueueAnswer(changed == 1, task);
+        QueueAnswer answer;
+        using (var connection = Open())
+        {
+            using var transaction = connection.BeginTransaction(deferred: false);
+            var changed = Execute(connection, sql, [("$id", id), .. values]);
+            if (Find(connection, id) is not { } task) return null;
+            transaction.Commit();
+            answer = new QueueAnswer(changed == 1, task);
+        }
+
+        if (answer.Accepted) Changed?.Invoke();
+        return answer;
     }
+
+    /// <summary>Called whenever a task was added, changed or removed through this store, for the pages that show the queue. From any thread.</summary>
+    public event Action? Changed;
+
+    /// <summary>Says that the tasks changed, where the store itself does not know it.</summary>
+    internal void Tell() => Changed?.Invoke();
 
     /// <summary>
     /// Makes the table of the tasks in a file that has none. Which tables the file has is said by its

@@ -64,13 +64,18 @@ public sealed class SignInTests : IDisposable
     }
 
     [Fact]
-    public async Task The_first_page_says_who_is_signed_in_and_whether_they_are_an_admin()
+    public async Task The_pages_say_who_is_signed_in_and_whether_they_are_an_admin()
     {
-        var alex = await Start(TestSignIn.Alex).GetStringAsync("/");
-        var kim = await Start(TestSignIn.Kim).GetStringAsync("/");
+        // The start, with one's name at the foot of the list of runs.
+        var start = await Start(TestSignIn.Alex).GetStringAsync("/");
+        Assert.Contains(">AE<", start);
+        Assert.Contains("What should be done?", start);
+
+        // The page of one's machine, where one signs out.
+        var alex = await Start(TestSignIn.Alex).GetStringAsync("/machine");
+        var kim = await Start(TestSignIn.Kim).GetStringAsync("/machine");
 
         Assert.Contains("Alex, admin", alex);
-        Assert.Contains(">AE<", alex);
         Assert.Contains("action=\"/signout\"", alex);
         Assert.Contains("Kim", kim);
         Assert.DoesNotContain("admin", kim);
