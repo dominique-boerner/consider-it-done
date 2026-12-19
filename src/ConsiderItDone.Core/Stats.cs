@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace ConsiderItDone.Core;
@@ -43,8 +42,8 @@ public sealed partial class RunFigures
     public int FaultsEstimated { get; init; }
 
     /// <summary>
-    /// The steps of "Retest required" the agents left for a person: <c>retest_steps</c> in
-    /// <c>run.json</c>, as #28 writes it. Null in a run without it, which is not the same as none.
+    /// The steps of "Retest required" the agents left for a person, as the run keeps them in
+    /// <see cref="RunState.RetestSteps"/>. Null in a run without them, which is not the same as none.
     /// </summary>
     public int? RetestSteps { get; init; }
 
@@ -105,7 +104,7 @@ public sealed partial class RunFigures
             FaultsTried = tried,
             FaultsNoticed = mutants.Count(mutant => mutant.Outcome == MutantOutcome.Killed),
             FaultsEstimated = estimated ? tried : 0,
-            RetestSteps = RetestStepsOf(store, run.Id),
+            RetestSteps = run.RetestSteps is >= 0 ? run.RetestSteps : null,
         };
     }
 
@@ -125,29 +124,6 @@ public sealed partial class RunFigures
 
     [GeneratedRegex(@"^review-\d+\.json$")]
     private static partial Regex ReviewFile();
-
-    /// <summary>
-    /// <c>retest_steps</c> at the top of <c>run.json</c>, read past <see cref="RunState"/>: #28 writes
-    /// it and defines it there. Null where it is missing or no whole number.
-    /// </summary>
-    private static int? RetestStepsOf(RunStore store, string id)
-    {
-        var path = store.FilePath(id, "run.json");
-        try
-        {
-            return File.Exists(path)
-                   && JsonNode.Parse(RunStore.ReadShared(path)) is JsonObject run
-                   && run["retest_steps"] is JsonValue steps
-                   && steps.TryGetValue<int>(out var count)
-                   && count >= 0
-                ? count
-                : null;
-        }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return null;
-        }
-    }
 
     private static T? ReadJson<T>(RunStore store, string id, string name) where T : class
     {

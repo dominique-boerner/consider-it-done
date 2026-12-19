@@ -62,9 +62,6 @@ public sealed class StatsTests : IDisposable
         Assert.Equal(3, figures.RetestSteps);
         Assert.Equal((1, 1, false, true, false), (figures.Corrections, figures.Wishes, figures.NotToldApart, figures.IsCorrected, figures.IsLeftOut));
 
-        // The field of #28 is read past RunState, which stays as it is.
-        Assert.Equal(RunStatus.Done, _store.Load(run.Id)!.Status);
-
         // Measured, without that field, and without anything else: nothing is estimated, and the steps are not known rather than none.
         var measured = Saved("Add a farewell", daysAgo: 1);
         Journal(measured, StageId.Mutation, JournalKind.Note,
@@ -75,14 +72,9 @@ public sealed class StatsTests : IDisposable
         Assert.Null(plain.RetestSteps);
         Assert.Equal((0, 0, 0, 0), (plain.PlanChanges, plain.ReviewRounds, plain.Blocking, plain.Minor));
 
-        // A field that is no whole number says nothing either.
-        var odd = Saved("Add a welcome", daysAgo: 1);
-        RetestSteps(odd, JsonValue.Create("many"));
-        Assert.Null(RunFigures.Read(_store, odd).RetestSteps);
-
         // Summed, the steps are of the runs that say, and it is said how many those are.
         var stats = RunStats.Read(_store, _now, _repo);
-        Assert.Equal((3, 1, 3), (stats.RetestSteps, stats.RetestRuns, stats.Runs.Count));
+        Assert.Equal((3, 1, 2), (stats.RetestSteps, stats.RetestRuns, stats.Runs.Count));
         Assert.Equal((5, 3, 2), (stats.FaultsTried, stats.FaultsEstimated, stats.PlanChanges));
     }
 
@@ -227,7 +219,7 @@ public sealed class StatsTests : IDisposable
             "mutation.json",
             JsonSerializer.Serialize(outcomes.Select((outcome, i) => new Mutant { Id = $"M{i + 1}", File = "greeting.cs", Line = 1, Outcome = outcome }).ToList(), Json.Indented));
 
-    /// <summary>Writes <c>retest_steps</c> into run.json by hand, as #28 will.</summary>
+    /// <summary>Writes <c>retest_steps</c> into run.json by hand, as the report of a run keeps it there (#28).</summary>
     private void RetestSteps(RunState run, JsonNode value)
     {
         var path = _store.FilePath(run.Id, "run.json");
