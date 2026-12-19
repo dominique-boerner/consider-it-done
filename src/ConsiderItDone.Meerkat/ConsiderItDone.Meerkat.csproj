@@ -25,6 +25,12 @@
 
     <!-- What the plugin says about itself. Meerkat reads it from the folder of the plugin. -->
     <None Update="ConsiderItDone.Meerkat.xml" CopyToOutputDirectory="PreserveNewest" />
+
+    <!--
+      The icons of the page, in a font of the plugin's own, embedded with its license: Meerkat's
+      docs for plugins have a plugin bring any icon Meerkat's font does not hold. See tools/IconFont.
+    -->
+    <AvaloniaResource Include="Assets\Fonts\**" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ConsiderItDone.Meerkat.Tests" />
