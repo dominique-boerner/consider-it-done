@@ -96,7 +96,7 @@ public sealed class QueueStore
         {
             var normal = Remotes.Normal(repository);
             using var command = Command(connection,
-                $"SELECT {Columns} FROM tasks WHERE key = $key COLLATE NOCASE AND status IN ('open', 'taken') ORDER BY created_at, rowid",
+                $"SELECT {Columns} FROM tasks WHERE key = $key COLLATE NOCASE AND status IN ('open', 'assigned', 'taken') ORDER BY created_at, rowid",
                 ("$key", named));
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -131,12 +131,41 @@ public sealed class QueueStore
     public QueueAnswer? Take(string id, string by, string? runId, string? person = null) =>
         Change(id, """
             UPDATE tasks SET status = 'taken', taken_by = $by, taken_at = $now, run_id = $run_id, person = $person
-            WHERE id = $id AND status = 'open'
+            WHERE id = $id AND (status = 'open' OR (status = 'assigned' AND person = $person))
             """,
             ("$by", by.Trim()),
             ("$now", Stamp(DateTimeOffset.UtcNow)),
             ("$run_id", runId is { Length: > 0 } ? runId : null),
             ("$person", person));
+
+    /// <summary>
+    /// Assigns an open task to a person, who took it in the browser: it waits for the runner on
+    /// their machine, which takes it and starts its run. Only an open one, so of two who assign at
+    /// the same moment one gets it. Null for a task that is not there.
+    /// </summary>
+    public QueueAnswer? Assign(string id, Person person) =>
+        Change(id, """
+            UPDATE tasks SET status = 'assigned', taken_by = $by, taken_at = $now, run_id = NULL, person = $person
+            WHERE id = $id AND status = 'open'
+            """,
+            ("$by", person.FullName),
+            ("$now", Stamp(DateTimeOffset.UtcNow)),
+            ("$person", person.Id));
+
+    /// <summary>
+    /// Withdraws an assignment no machine took yet: the task is open again. Only whose it is can,
+    /// or anyone where <paramref name="person"/> is null, as an admin. Null for a task that is not there.
+    /// </summary>
+    public QueueAnswer? Unassign(string id, string? person) =>
+        Change(id, """
+            UPDATE tasks SET status = 'open', taken_by = NULL, taken_at = NULL, run_id = NULL, person = NULL
+            WHERE id = $id AND status = 'assigned' AND ($person IS NULL OR person = $person)
+            """,
+            ("$person", person));
+
+    /// <summary>The tasks assigned to a person that no machine took yet, the oldest first.</summary>
+    public IReadOnlyList<QueueTask> AssignedTo(string person) =>
+        [.. List(QueueTaskStatus.Assigned).Where(task => task.Person == person)];
 
     /// <summary>
     /// Puts a task back to open. Without <paramref name="by"/>, as by hand, whatever it was; with

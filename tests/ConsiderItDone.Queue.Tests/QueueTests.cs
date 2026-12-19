@@ -560,7 +560,7 @@ public sealed class QueueTests : IDisposable
         // And JSON files that are no task: one no JSON at all, one of some other tool, with no id, and one whose status the queue does not know.
         File.WriteAllText(Path.Combine(data, "broken.json"), "{ this is no task");
         File.WriteAllText(Path.Combine(data, "settings.json"), """{ "theme": "dark" }""");
-        File.WriteAllText(Path.Combine(data, "9e8d7c6b5a4f.json"), $$"""{ "id": "9e8d7c6b5a4f", "repository": "{{Shop}}", "title": "Odd", "status": 3 }""");
+        File.WriteAllText(Path.Combine(data, "9e8d7c6b5a4f.json"), $$"""{ "id": "9e8d7c6b5a4f", "repository": "{{Shop}}", "title": "Odd", "status": 9 }""");
         var said = new Said();
 
         var http = Start(said, data);

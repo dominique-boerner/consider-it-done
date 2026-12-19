@@ -352,6 +352,42 @@ or from a server on the machine itself.
 | `POST /login/start` | `{"machine": "<its name>"}`, without a token; answers with `device_code`, `user_code`, `verification_uri` and for how long they are good |
 | `POST /login/token` | `{"device_code": "…"}`; 202 while nobody confirmed the code, 200 with the `token` once, 410 where the login is gone |
 
+### Taking a task in the browser, and the runner
+
+The work stays on the machines of the developers, with their clones and their agents. The server
+never calls a machine: `cid runner` on it opens one connection to the server and keeps it open,
+and nothing listens on the machine.
+
+```
+cid login https://cid.example.com    # once
+cid repos add ~/code/shop            # the clones the runner serves; cid repos lists them
+cid runner                           # runs until stopped with Ctrl+C
+```
+
+- **Assigned.** `POST /tasks/<id>/assign` assigns an open task to the developer of the token, and
+  to nobody else: there is no way to name another, and the token of the team is refused. The task
+  is `assigned`, between open and taken, and `POST /tasks/<id>/unassign` withdraws that until a
+  machine took it. `GET /tasks?mine=true` lists only what is the developer's.
+- **Started.** The server tells the runner of that developer at once, or when it connects next.
+  The runner takes the task the atomic way, so that only one machine gets it, finds the clone by
+  the address of its remote, and starts the run, from the newest state of the main branch. A task
+  of a repository it does not serve stays assigned. `cid take` without a name offers what is
+  assigned to its developer first, for those who work at a terminal.
+- **Steered.** What a run asks (the questions of the analyst, the plan, an escalation, the
+  publish, leave for a tool, a rule) goes to the server with all that is needed to answer it, and
+  the answer comes back from there. So do a message to the run, Abort, Resume, Retry, Resolve
+  conflicts and Publish. With the server gone, a run that waits keeps waiting, and the runner
+  connects again by itself and says everything anew.
+- **Shown.** The runner tells the server the newest runs of the repositories it serves, also
+  those of a terminal or of Meerkat, which stay to be answered where they run, and the
+  conversation of a run once someone looks at it. The server keeps this in memory only.
+
+What a server can make a machine do is little, on purpose: the runner starts a run only for a
+task the queue has assigned to its own developer, in a repository it was told to serve, and it
+runs nothing the server sends as a command. What agents may do without asking (`approve_all`,
+`implementer_allowed_tools`) stays in the configuration of the machine; the server answers one
+question at a time. One runner per developer: a second takes the place of the first.
+
 ### Backing it up
 
 `cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies
@@ -519,6 +555,8 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
 | `cid queue remove <key\|id>` | take a task out of the queue for good; asks first where someone has it |
 | `cid login <server>` | join this machine to a CID server: confirm a code in the browser, and get a token of your own |
+| `cid repos [add\|remove] [path]` | the clones the runner of this machine serves; without arguments, lists them |
+| `cid runner` | run until stopped: start the tasks you took in the browser, and have their runs asked about and steered from there |
 
 Without `[run]`, the newest run of the current repository is meant.
 

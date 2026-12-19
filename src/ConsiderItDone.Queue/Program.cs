@@ -26,6 +26,9 @@ builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.W
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Machines>();
+builder.Services.AddSingleton<Runners>();
+// What a runner says of a run, with its plan and its findings, is larger than the 32 KB a message may have by default.
+builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 4 * 1024 * 1024);
 
 // The pages of the server, for whoever signed in with OpenID Connect. The API below stays with its token.
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
@@ -65,6 +68,7 @@ if (store.TakenOver > 0)
 foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", problem);
 
 var machines = app.Services.GetRequiredService<Machines>();
+var runners = app.Services.GetRequiredService<Runners>();
 
 // Every request to the API brings a token: as a header, or in the address, for a tool that cannot
 // set headers. It is the token of the team, or the one a developer's machine got with cid login:
@@ -94,14 +98,27 @@ app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapRazorComponents<ConsiderItDone.Queue.Components.App>().AddInteractiveServerRenderMode();
 SignIn.Map(app);
+app.MapHub<RunnerHub>(RunnerProtocol.Path);
 
 app.MapGet("/tasks", (HttpRequest request) =>
 {
     var status = request.Query["status"].ToString().Trim();
-    if (status.Length == 0) return Program.Json(store.List());
-    return Enum.TryParse<QueueTaskStatus>(status, ignoreCase: true, out var only) && Enum.IsDefined(only) && !char.IsAsciiDigit(status[0])
-        ? Program.Json(store.List(only))
-        : Program.Json(Program.Error("status is open, taken or done."), StatusCodes.Status400BadRequest);
+    QueueTaskStatus? only = null;
+    if (status.Length > 0)
+    {
+        if (!Enum.TryParse<QueueTaskStatus>(status, ignoreCase: true, out var named) || !Enum.IsDefined(named) || char.IsAsciiDigit(status[0]))
+            return Program.Json(Program.Error("status is open, assigned, taken or done."), StatusCodes.Status400BadRequest);
+        only = named;
+    }
+
+    // mine=true: only what is assigned to or taken by the developer of the token; none with the token of the team.
+    var said = request.Query["mine"].ToString().Trim();
+    var mine = false;
+    if (said.Length > 0 && !bool.TryParse(said, out mine))
+        return Program.Json(Program.Error("mine is true or false."), StatusCodes.Status400BadRequest);
+
+    var tasks = store.List(only);
+    return Program.Json(mine ? [.. tasks.Where(task => task.Person is { } whose && whose == Program.Person(request)?.Id)] : tasks);
 });
 
 app.MapGet("/tasks/{id}", (string id) => store.Get(id) is { } task ? Program.Json(task) : Program.NotFound(id));
@@ -143,6 +160,29 @@ app.MapPost("/tasks/{id}/take", async (string id, HttpRequest request) =>
         return Program.Json(Program.Error("Say who takes it: \"by\"."), StatusCodes.Status400BadRequest);
 
     return store.Take(id, by, body?.RunId, person?.Id) is { } answer
+        ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
+        : Program.NotFound(id);
+});
+
+// A developer assigns a task to themselves, and to nobody else: there is no way to name another.
+// It waits for the runner on their machine, which takes it. The token of the team is nobody's.
+app.MapPost("/tasks/{id}/assign", (string id, HttpRequest request) =>
+{
+    if (Program.Person(request) is not { } person)
+        return Program.Json(Program.Error("A task is assigned to the developer of a token, and the token of the team is nobody's. Join a machine with cid login, and use its token."), StatusCodes.Status403Forbidden);
+
+    if (store.Assign(id, person) is not { } answer) return Program.NotFound(id);
+    if (answer.Accepted) runners.Assigned(person.Id);
+    return Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
+});
+
+// Only whose it is withdraws an assignment, and only until a machine took the task.
+app.MapPost("/tasks/{id}/unassign", (string id, HttpRequest request) =>
+{
+    if (Program.Person(request) is not { } person)
+        return Program.Json(Program.Error("Only the developer a task is assigned to withdraws that, with the token of their machine."), StatusCodes.Status403Forbidden);
+
+    return store.Unassign(id, person.Id) is { } answer
         ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
         : Program.NotFound(id);
 });
@@ -210,7 +250,7 @@ return 0;
 public partial class Program
 {
     /// <summary>Whether a path is of the API, which asks for the token, and not of the pages.</summary>
-    internal static bool IsApi(PathString path) => path.StartsWithSegments("/tasks");
+    internal static bool IsApi(PathString path) => path.StartsWithSegments("/tasks") || path.StartsWithSegments(RunnerProtocol.Path);
 
     /// <summary>The folder of the file the tasks are kept in: CID_QUEUE_DATA, or a folder of the user the queue runs as.</summary>
     internal static string DataFolder(IConfiguration configuration) =>

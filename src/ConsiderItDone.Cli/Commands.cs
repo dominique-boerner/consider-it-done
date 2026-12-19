@@ -28,6 +28,8 @@ public static class Commands
                                   else the oldest open one for this repository
           cid queue remove <key|id>  take a task out of the queue; asks first where someone has it
           cid login <server>      join this machine to a CID server: confirm a code in the browser
+          cid repos [add|remove] [path]  the clones the runner of this machine serves
+          cid runner              run until stopped: start what you took in the browser, steered from there
                                   and get a token of your own, in the place of queue_token
 
         Ctrl+C interrupts a run: 'cid resume' takes it up there. x aborts it, and an aborted run
@@ -114,6 +116,8 @@ public static class Commands
                 ["queue", "remove", ..] => Print("Name one task: cid queue remove <key|id>.", 2),
                 ["login", var server] when server.Trim().Length > 0 => await LoginAsync(server),
                 ["login", ..] => Print("Name the server: cid login https://cid.example.com.", 2),
+                ["runner"] => await RunnerCommands.RunAsync(Version()),
+                ["repos", .. var rest] => await RunnerCommands.ReposAsync([.. rest]),
                 ["take", .. var rest] => rest.Count <= 1 ? await TakeAsync(rest.FirstOrDefault(), begin) : Print(Help, 2),
                 ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
@@ -278,6 +282,7 @@ public static class Commands
                 task.Status switch
                 {
                     QueueTaskStatus.Open => "[bold]open[/]",
+                    QueueTaskStatus.Assigned => "[blue]assigned[/]",
                     QueueTaskStatus.Taken => "[yellow]taken[/]",
                     _ => "[green]done[/]",
                 },
@@ -305,9 +310,13 @@ public static class Commands
         var here = await Remotes.OfAsync(root, config.Remote, default);
         if (here is null) return Print($"This repository has no remote '{config.Remote}', so no task of the queue can be said to be for it.", 1);
 
-        var open = await queue.ListAsync(default, QueueTaskStatus.Open);
+        // What its developer assigned to themselves in the browser comes first, then what is open.
+        var assigned = (await queue.ListAsync(default, QueueTaskStatus.Assigned, mine: true)).Where(candidate => candidate.Status == QueueTaskStatus.Assigned).ToList();
+        var open = (IReadOnlyList<QueueTask>)[.. assigned, .. await queue.ListAsync(default, QueueTaskStatus.Open)];
         var mine = open.Where(candidate => Remotes.Normal(candidate.Repository) == here).ToList();
-        var task = name is null ? mine.MinBy(candidate => candidate.CreatedAt) : Named(mine, name);
+        var task = name is null
+            ? mine.OrderBy(candidate => candidate.Status == QueueTaskStatus.Assigned ? 0 : 1).ThenBy(candidate => candidate.CreatedAt).FirstOrDefault()
+            : Named(mine, name);
         if (task is null && name is not null && Named(open, name) is { } elsewhere)
             return Print($"{elsewhere.Name} is for {elsewhere.Repository}, not for this repository. Take it in a checkout of that one.", 1);
         if (task is null)
