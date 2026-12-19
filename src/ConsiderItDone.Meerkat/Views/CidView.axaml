@@ -368,7 +368,9 @@
         <!--
             A run in the list, as a chat in a list of chats: the agent at work, or how the run ended, in
             the place of a face; the name of the run, and below it who said what last; on the right when,
-            and how long a run at work has been at it.
+            and how long a run at work has been at it. Where the runs work in more than one repository,
+            those at work are grouped by their repository, and one that needs the user names its own
+            before its name.
         -->
         <DataTemplate x:Key="RunRow" DataType="{x:Type vm:RunViewModel}">
             <Button Theme="{StaticResource ListRow}"
@@ -396,7 +398,13 @@
                         </Border>
                     </Panel>
                     <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                        <TextBlock Classes="strong" FontSize="13.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" />
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,8,0" IsVisible="{Binding NamesRepository}">
+                                <TextBlock Classes="icon" Text="&#xE8B7;" />
+                                <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding Repository}" />
+                            </StackPanel>
+                            <TextBlock Classes="strong" FontSize="13.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Left"
                                        Classes="strong agent"
@@ -1156,6 +1164,9 @@
                         <!--
                             The runs, as a list of chats: a search on top, then those that need the user,
                             because they wait for an answer or ended while nobody looked, then those at work.
+                            Where the runs work in more than one repository, those at work are grouped by
+                            their repository, each part under its name, and those that need the user stay
+                            one part at the top, each naming its repository.
                             A run is opened with a click; the field above starts another while they work.
                             What ended and was looked at is behind the clock.
                         -->
@@ -1177,7 +1188,28 @@
                                 <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,10,16,8" IsVisible="{Binding ShowsWorkingHeading}">
                                     <TextBlock Classes="muted label" Text="AT WORK" />
                                 </Border>
-                                <ItemsControl x:Name="WorkingList" ItemsSource="{Binding Working}" ItemTemplate="{StaticResource RunRow}" />
+                                <ItemsControl x:Name="WorkingGroups" ItemsSource="{Binding WorkingGroups}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type vm:RunGroup}">
+                                            <StackPanel>
+                                                <!-- The repository, as it is written, and how many of its runs are at work. -->
+                                                <Border BorderBrush="{DynamicResource Overlay.Border}"
+                                                        BorderThickness="0,1,0,0"
+                                                        Padding="16,10,16,8"
+                                                        Background="Transparent"
+                                                        ToolTip.Tip="{Binding Path}"
+                                                        IsVisible="{Binding ShowsHeading}">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Count}" />
+                                                        <TextBlock DockPanel.Dock="Left" Classes="icon" Text="&#xE8B7;" />
+                                                        <TextBlock Classes="strong" FontSize="12.5" VerticalAlignment="Center" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                    </DockPanel>
+                                                </Border>
+                                                <ItemsControl ItemsSource="{Binding Runs}" ItemTemplate="{StaticResource RunRow}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,14" IsVisible="{Binding HasNoMatch}">
                                     <TextBlock Classes="muted" FontSize="12.5" Text="No run matches." />
                                 </Border>

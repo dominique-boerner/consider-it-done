@@ -256,6 +256,7 @@ public sealed partial class RunViewModel : Observable
     private bool _publishing;
     private bool _abortAsked;
     private bool _selected;
+    private bool _namesRepository;
     private string _publishError = "";
     private (DateTime Journal, DateTime Pr) _loaded;
     private readonly Action<RunViewModel, string>? _say;
@@ -713,6 +714,16 @@ public sealed partial class RunViewModel : Observable
     {
         get => _selected;
         set => Set(ref _selected, value);
+    }
+
+    /// <summary>
+    /// The row names the repository the run works in. The page says so for the runs that need the user
+    /// while the list holds runs of more than one repository: those are not grouped by it, as the runs at work are.
+    /// </summary>
+    public bool NamesRepository
+    {
+        get => _namesRepository;
+        set => Set(ref _namesRepository, value);
     }
 
     public Command Select { get; }

@@ -853,6 +853,12 @@ public sealed class WidgetTests : IDisposable
         var backups = page.Working.Single(run => run.Task == "Backups: keep the last seven");
         Assert.Empty(page.Attention);
         Assert.Equal(["Docker: remove the duplicate mounts", "Settings: name the repositories"], page.Earlier.Select(run => run.Task));
+
+        // All of them work in one repository, so the list does not name it: one part, without a heading.
+        Assert.False(page.ShowsRepositories);
+        var group = Assert.Single(page.WorkingGroups);
+        Assert.False(group.ShowsHeading);
+        Assert.Equal(page.Working, group.Runs);
         var done = page.Earlier[0];
         var failed = page.Earlier[1];
         Assert.Equal(("You", "Thanks! · PR #1 open · 2 files"), (done.Speaker, done.Preview));
@@ -920,6 +926,10 @@ public sealed class WidgetTests : IDisposable
         Assert.All(page.Attention, run => Assert.Equal(("Analyst", "Which greeting?", 1, true), (run.Speaker, run.Preview, run.Badge, run.RowAsks)));
         Assert.Equal(2, page.Working.Count);
         Assert.True(page.ShowsWorkingHeading);
+        Assert.False(page.ShowsRepositories);
+        Assert.Equal(page.Working, Assert.Single(page.WorkingGroups).Runs);
+        Assert.False(page.WorkingGroups[0].ShowsHeading);
+        Assert.DoesNotContain(page.Attention, run => run.NamesRepository);
 
         // One of those at work is done while nobody looks. It stays at the top, below what waits for an
         // answer, set off in the color of success, until it was looked at once.
@@ -1046,6 +1056,177 @@ public sealed class WidgetTests : IDisposable
             _store.Save(run);
             if (lastWord is not null)
                 _store.AppendChat(run.Id, new ChatEntry { Time = time, Stage = StageId.Publish, Kind = ChatKind.You, Text = lastWord });
+        }
+    });
+
+    [Fact]
+    public Task Runs_at_work_are_grouped_by_their_repository_and_what_needs_you_names_its_own() => Headless.Run(async () =>
+    {
+        // A second project beside the first, which the settings do not name: its runs are started at a terminal.
+        var meerkat = Path.Combine(_root, "meerkat");
+        Directory.CreateDirectory(meerkat);
+        var git = new Git(meerkat);
+        await git.RunAsync(default, "init", "-q", "-b", "main");
+        await git.RunAsync(default, "config", "user.name", "Test");
+        await git.RunAsync(default, "config", "user.email", "test@example.invalid");
+        await git.RunAsync(default, "config", "commit.gpgsign", "false");
+        File.WriteAllText(Path.Combine(meerkat, "README.md"), "# Meerkat\n");
+        await git.CommitAllAsync("Initial commit", default);
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+
+        // Two runs at work in the one and one in the other, as a cid in a terminal would have written
+        // them. The one in the other spoke between the two. The other also has a run that was done
+        // this morning, which waits behind the clock.
+        var now = DateTimeOffset.Now;
+        var updates = await AtWork(_repo, "Updates: check once a day", "Reading the updater", now.AddMinutes(-3));
+        var widgets = await AtWork(meerkat, "Widgets: snap them to the grid", "Reading the layout", now.AddMinutes(-2));
+        await AtWork(_repo, "Backups: keep the last seven", "Counting the backups", now.AddMinutes(-1));
+        var docs = await Pipeline.CreateRunAsync(_store, new CidConfig(), meerkat, "Docs: say how to install it", default);
+        docs.Status = RunStatus.Done;
+        docs.CreatedAt = now.AddHours(-3);
+        foreach (var stage in docs.Stages)
+        {
+            stage.Status = StageStatus.Done;
+            stage.Round = 1;
+        }
+
+        _store.Save(docs);
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, height: 760);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 4, "the runs on disk");
+        Assert.Equal(["Docs: say how to install it"], page.Earlier.Select(run => run.Task));
+
+        // The runs at work are grouped by their repository, each part under its name: first the one
+        // whose run spoke last, and in each the runs in the order of the list.
+        Assert.True(page.ShowsRepositories);
+        Assert.Empty(page.Attention);
+        Assert.False(page.ShowsWorkingHeading);
+        Assert.Equal(["Backups: keep the last seven", "Widgets: snap them to the grid", "Updates: check once a day"], page.Working.Select(run => run.Task));
+        Assert.Equal(["repo", "meerkat"], page.WorkingGroups.Select(group => group.Name));
+        var repo = page.WorkingGroups[0];
+        var other = page.WorkingGroups[1];
+        Assert.Equal((2, true), (repo.Count, repo.ShowsHeading));
+        Assert.Equal((1, true), (other.Count, other.ShowsHeading));
+        Assert.Equal(["Backups: keep the last seven", "Updates: check once a day"], repo.Runs.Select(run => run.Task));
+        Assert.Equal(widgets.RepoPath, other.Path);
+
+        // The rows at work do not name it again: their heading does. (The field above names the
+        // repository a run is started in, so only the list is read.)
+        Assert.DoesNotContain(page.Runs, run => run.NamesRepository);
+        var list = window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "RunList");
+        var lines = list.Texts().Split('\n');
+        Assert.Contains("repo", lines);
+        Assert.Contains("meerkat", lines);
+        Assert.Contains("Reading the layout", lines);
+        Headless.Picture(window, "list-grouped");
+
+        // The older run in the first repository speaks: it comes first in its part, which stays first.
+        updates.Stage(StageId.Analysis).ActiveSince = DateTimeOffset.Now;
+        updates.Stage(StageId.Analysis).Activity = ["Reading the updater", "Reading the schedule"];
+        _store.Save(updates);
+        await Headless.Until(() => page.Working[0].Task == "Updates: check once a day", "the run that spoke to come first");
+        Assert.Same(repo, page.WorkingGroups[0]);
+        Assert.Equal(["Updates: check once a day", "Backups: keep the last seven"], repo.Runs.Select(run => run.Task));
+
+        // Then the run in the other repository speaks, and its part comes first.
+        widgets.Stage(StageId.Analysis).ActiveSince = DateTimeOffset.Now;
+        widgets.Stage(StageId.Analysis).Activity = ["Reading the layout", "Reading the grid"];
+        _store.Save(widgets);
+        await Headless.Until(() => page.Working[0].Task == "Widgets: snap them to the grid", "the run in the other repository to come first");
+        Assert.Equal(["meerkat", "repo"], page.WorkingGroups.Select(group => group.Name));
+        Assert.Same(other, page.WorkingGroups[0]);
+        Assert.Same(repo, page.WorkingGroups[1]);
+
+        // The run in the other repository is interrupted. It needs the user now, and is at the top,
+        // which is one part across all repositories: its row names its repository. The list still
+        // holds runs of both, so the runs at work keep their heading.
+        widgets.Status = RunStatus.Interrupted;
+        _store.Save(widgets);
+        await Headless.Until(() => page.Attention.Count == 1, "the interrupted run at the top");
+        var interrupted = Assert.Single(page.Attention);
+        Assert.Equal("Widgets: snap them to the grid", interrupted.Task);
+        Assert.True(interrupted.NamesRepository);
+        Assert.Same(repo, Assert.Single(page.WorkingGroups));
+        Assert.True(repo.ShowsHeading);
+        Assert.Equal(2, repo.Count);
+        Assert.DoesNotContain(page.Working, run => run.NamesRepository);
+        Assert.True(page.ShowsWorkingHeading);
+        var attentionList = window.GetVisualDescendants().OfType<ItemsControl>().Single(control => control.Name == "AttentionList");
+        Assert.Contains("meerkat", attentionList.Texts().Split('\n'));
+        lines = list.Texts().Split('\n');
+        Assert.Contains("AT WORK", lines);
+        Assert.Contains("repo", lines);
+        Headless.Picture(window, "list-grouped-attention");
+
+        // The search narrows the list as before. The part of the run it finds stays the part it was,
+        // under its heading, as the list holds runs of two repositories while the user types.
+        page.Query = "Backups";
+        Headless.Settle();
+        Assert.Empty(page.Attention);
+        Assert.Same(repo, Assert.Single(page.WorkingGroups));
+        Assert.Equal(["Backups: keep the last seven"], repo.Runs.Select(run => run.Task));
+        Assert.True(repo.ShowsHeading);
+        Assert.True(page.ShowsRepositories);
+        Assert.False(interrupted.NamesRepository);
+        lines = list.Texts().Split('\n');
+        Assert.Contains("Backups: keep the last seven", lines);
+        Assert.DoesNotContain("Updates: check once a day", lines);
+        page.Query = "";
+        Headless.Settle();
+        Assert.True(interrupted.NamesRepository);
+        Assert.Equal(2, repo.Count);
+        Assert.Contains("Updates: check once a day", list.Texts().Split('\n'));
+
+        // Once the run in the other repository is aborted, the list holds runs of one again, and
+        // looks as if there were no repositories at all. The run that was done there is behind the
+        // clock, not in the list, and does not count.
+        widgets.Status = RunStatus.Aborted;
+        _store.Save(widgets);
+        await Headless.Until(() => page.Attention.Count == 0, "the aborted run to go from the list");
+        Assert.Equal(["Docs: say how to install it"], page.Earlier.Select(run => run.Task));
+        Assert.False(page.ShowsRepositories);
+        Assert.False(Assert.Single(page.WorkingGroups).ShowsHeading);
+        Assert.False(interrupted.NamesRepository);
+        lines = list.Texts().Split('\n');
+        Assert.DoesNotContain("repo", lines);
+        Assert.DoesNotContain("meerkat", lines);
+
+        // A clone of the first project elsewhere has the same folder name: there, the whole path tells
+        // the two apart, and the one whose run spoke last comes first.
+        var clone = Path.Combine(_root, "clone", "repo");
+        Directory.CreateDirectory(Path.GetDirectoryName(clone)!);
+        await new Git(_root).RunAsync(default, "clone", "-q", _repo, clone);
+        var copied = await AtWork(clone, "Logs: rotate them daily", "Reading the logs", DateTimeOffset.Now);
+        await Headless.Until(() => page.WorkingGroups.Count == 2, "the run in the clone in a part of its own");
+        Assert.True(page.ShowsRepositories);
+        Assert.Equal([copied.RepoPath, repo.Path], page.WorkingGroups.Select(group => group.Name));
+        Assert.Same(repo, page.WorkingGroups[1]);
+        Assert.Contains(copied.RepoPath, list.Texts().Split('\n'));
+
+        // A search that leaves runs in only one of them keeps the whole path, while the user types.
+        page.Query = "Logs";
+        Headless.Settle();
+        Assert.Equal(copied.RepoPath, Assert.Single(page.WorkingGroups).Name);
+        Assert.Contains(copied.RepoPath, list.Texts().Split('\n'));
+        page.Query = "";
+        Headless.Settle();
+        Assert.Equal(2, page.WorkingGroups.Count);
+
+        window.Close();
+        await widget.StopAsync(default);
+
+        async Task<RunState> AtWork(string repository, string task, string activity, DateTimeOffset time)
+        {
+            var run = await Pipeline.CreateRunAsync(_store, new CidConfig(), repository, task, default);
+            run.Status = RunStatus.Running;
+            run.CreatedAt = time;
+            run.Stage(StageId.Analysis).Status = StageStatus.Running;
+            run.Stage(StageId.Analysis).Activity = [activity];
+            _store.Save(run);
+            return run;
         }
     });
 

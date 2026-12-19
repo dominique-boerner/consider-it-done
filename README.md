@@ -329,7 +329,10 @@ release is the same for every system and is started with `dotnet`.
   with the question and how many there are; one that was interrupted, with Resume and Abort, until
   it is resumed or aborted; and one that ended, done or failed, while you were not looking, until
   you have opened it once, with Resume beside Retry where it failed. Below are the runs at work,
-  each with what its agent does right now. A search narrows it. What ended and was looked at is in
+  each with what its agent does right now. Where the runs work in more than one repository, those
+  at work are grouped by their repository, under its name, the one whose run spoke last first;
+  what needs you stays together at the top, and each of its runs names its repository. With one
+  repository the list has no such names. A search narrows it. What ended and was looked at is in
   a menu behind the clock next to the heading, the newest first, each with its last word; a run
   that was aborted is shown in neither. No run is brought into view by itself, not even one just
   started: sent from the field, it joins the list, and the field is empty for the next task;
