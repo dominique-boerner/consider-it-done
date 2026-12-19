@@ -117,6 +117,57 @@ public sealed class UsageTests : IDisposable
         Assert.Equal(2, tried);
     }
 
+    [Fact]
+    public async Task The_runner_of_an_agent_keeps_what_Claude_Code_reports_with_its_steps()
+    {
+        // Claude Code, played: with the step of the agent it reports the limits of the plan, then the result.
+        var claude = PlayedClaude(Path.Combine(_root, "claude"), Event, """{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0}""");
+        var work = Directory.CreateDirectory(Path.Combine(_root, "work")).FullName;
+        var log = Path.Combine(_root, "logs", "analysis.jsonl");
+        var runner = new ClaudeCodeRunner(new CidConfig { ClaudePath = claude }, _store.SaveUsage);
+
+        var result = await runner.RunAsync(
+            new AgentRequest
+            {
+                Name = "analysis",
+                Prompt = "What should be done?",
+                WorkingDirectory = work,
+                JsonSchema = "{}",
+                SessionId = Guid.NewGuid().ToString(),
+                LogPath = log,
+            },
+            _ => { },
+            CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        var kept = _store.LoadUsage();
+        Assert.Equal(18, kept!.Session!.Left);
+        Assert.Equal(84, kept.Week!.Left);
+
+        // The line stays in the log of the agent as it came.
+        Assert.Contains("\"rate_limit_event\"", File.ReadAllText(log));
+    }
+
+    /// <summary>
+    /// Claude Code, played by a script at <c>claude_path</c>: it writes the lines given as its stream,
+    /// whatever it is asked, and ends once its stdin is closed, as Claude Code does with the result.
+    /// </summary>
+    private static string PlayedClaude(string folder, params string[] lines)
+    {
+        Directory.CreateDirectory(folder);
+        if (OperatingSystem.IsWindows())
+        {
+            var batch = Path.Combine(folder, "claude.cmd");
+            File.WriteAllLines(batch, ["@echo off", .. lines.Select(line => "echo " + line), "more >nul"]);
+            return batch;
+        }
+
+        var script = Path.Combine(folder, "claude");
+        File.WriteAllLines(script, ["#!/bin/sh", .. lines.Select(line => $"printf '%s\\n' '{line}'"), "cat >/dev/null"]);
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return script;
+    }
+
     [Theory]
     [InlineData("""{"type":"assistant","message":{"content":[]}}""")]
     [InlineData("""{"type":"result","result":"done","total_cost_usd":0.2}""")]

@@ -1471,11 +1471,17 @@ public sealed class WidgetTests : IDisposable
         Assert.False(pill.IsEffectivelyVisible);
 
         // A cid at a terminal keeps what Claude Code reported with a step of its agent; this process stands in for it.
-        // The page reads it with the runs, so it shows within seconds.
+        // The page reads it with the runs, so it shows within seconds. It comes in while a run is in view, which has no
+        // use for it; back at the list, the pill is there.
+        page.Earlier.Single().Select.Execute(null);
+        Headless.Settle();
         var reported = DateTimeOffset.Now;
         var session = reported.AddMinutes(42);
         var week = reported.AddDays(3);
         _store.SaveUsage(new PlanUsage(new UsageWindow(0.82, session), new UsageWindow(0.16, week), reported));
+        await Headless.Until(() => page.Usage.IsKnown, "the report");
+        Assert.False(page.ShowsUsage);
+        page.NewRun();
         await Headless.Until(() => pill.IsEffectivelyVisible, "the pill");
 
         // Left of the clock: what is left of the session and when it starts anew, in the color of danger.
@@ -1676,9 +1682,85 @@ public sealed class WidgetTests : IDisposable
         Assert.Same(accent, pill.Foreground);
         Headless.Picture(window, "usage-week-reset");
 
+        // Below 40 % of the session left it turns orange, while the week is fine.
+        _store.SaveUsage(new PlanUsage(new UsageWindow(0.7, session), null, now.AddMinutes(-1)));
+        await Headless.Until(() => pill.Texts().Contains("30%"), "the session at 30 %");
+        Assert.True(pill.TryFindResource("Overlay.Warning", pill.ActualThemeVariant, out var warning));
+        Assert.True(pill.TryFindResource("Overlay.WarningSurface", pill.ActualThemeVariant, out var warningSurface));
+        Assert.Equal(UsageLevel.Fine, page.Usage.Week.Level);
+        Assert.Same(warning, pill.Foreground);
+        Assert.Same(warning, pill.BorderBrush);
+        Assert.Same(warningSurface, pill.Background);
+
         window.Close();
         await widget.StopAsync(default);
     });
+
+    [Fact]
+    public Task A_run_started_here_keeps_what_Claude_Code_reports_of_the_plan_and_the_pill_shows_it() => Headless.Run(async () =>
+    {
+        // Claude Code, played at claude_path: with the step of the analyst it reports the limits of the plan, then ends.
+        var resets = DateTimeOffset.Now.AddMinutes(42).ToUnixTimeSeconds();
+        var claude = PlayedClaude(
+            Path.Combine(_root, "claude"),
+            """{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":RESETS,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.82,"resetsAt":RESETS,"status":"allowed"}}}}"""
+                .Replace("RESETS", resets.ToString(CultureInfo.InvariantCulture)),
+            """{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0}""");
+        Directory.CreateDirectory(_store.Home);
+        File.WriteAllText(_store.ConfigPath, $$"""{ "claude_path": {{System.Text.Json.JsonSerializer.Serialize(claude)}} }""");
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+
+        // The agents are those the widget makes itself, and not played ones.
+        var widget = Widget(claudeCode: true);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        var pill = window.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "UsageButton");
+        Assert.False(pill.IsEffectivelyVisible);
+
+        await page.StartAsync(_repo, "Add a greeting");
+        await Headless.Until(() => pill.IsEffectivelyVisible, "the pill", () => File.Exists(_store.UsagePath) ? File.ReadAllText(_store.UsagePath) : "No usage.json.");
+        Assert.Contains("18%", pill.Texts());
+        Assert.Equal(18, _store.LoadUsage()!.Session!.Left);
+
+        // The played analyst returns nothing to go on with; the run ends there.
+        await Headless.Until(() => page.Runs.All(run => !run.IsActive), "the end of the run");
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    /// <summary>
+    /// Claude Code, played by a script at <c>claude_path</c>: it writes the lines given as its stream,
+    /// whatever it is asked, and ends once its stdin is closed, as Claude Code does with the result.
+    /// </summary>
+    private static string PlayedClaude(string folder, params string[] lines)
+    {
+        Directory.CreateDirectory(folder);
+        if (OperatingSystem.IsWindows())
+        {
+            var batch = Path.Combine(folder, "claude.cmd");
+            File.WriteAllLines(batch, ["@echo off", .. lines.Select(line => "echo " + line), "more >nul"]);
+            return batch;
+        }
+
+        var script = Path.Combine(folder, "claude");
+        File.WriteAllLines(script, ["#!/bin/sh", .. lines.Select(line => $"printf '%s\\n' '{line}'"), "cat >/dev/null"]);
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return script;
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-0.2, 0)]
+    [InlineData(double.NaN, 0)]
+    // 1 % of the bar on the pill is less than half a pixel: it shows as a dot as wide as the bar is high.
+    [InlineData(0.01, 6)]
+    [InlineData(0.1, 6)]
+    [InlineData(0.5, 22)]
+    [InlineData(1, 44)]
+    [InlineData(1.5, 44)]
+    public void A_bar_is_filled_as_far_as_is_left_and_anything_left_shows_at_least_as_a_dot(double value, double filled) =>
+        Assert.Equal(filled, Meter.Filled(value, 44, 6), 6);
 
     [Fact]
     public Task Runs_at_work_are_grouped_by_their_repository_and_what_needs_you_names_its_own() => Headless.Run(async () =>
@@ -2560,9 +2642,10 @@ public sealed class WidgetTests : IDisposable
     });
 
     /// <param name="queue">The queue of the team it speaks to, where the test has one.</param>
-    private CidWidget Widget(FakeQueue? queue = null)
+    /// <param name="claudeCode">Whether the agents are those the widget makes itself, Claude Code at <c>claude_path</c>, and not the played one.</param>
+    private CidWidget Widget(FakeQueue? queue = null, bool claudeCode = false)
     {
-        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, claudeCode ? null : _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
 
         // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
         widget.Page.PastedDir = Path.Combine(_root, "pasted");
