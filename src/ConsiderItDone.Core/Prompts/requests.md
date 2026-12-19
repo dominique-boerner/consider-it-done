@@ -28,6 +28,7 @@ The result of a round of fixes:
 - `responses`: one per request, with its `finding_id`, `action` (`fixed` when you did it or
   answered it, `rejected` when you did not) and a `note`. The user reads the note as your
   reply: say what you changed, answer their question, or say why not, in a sentence or two.
-  Leave `tests` empty, and `lesson` too unless it is asked for above.
+  Leave `tests` empty, and `lesson` and `lesson_commit_message` too unless they are asked
+  for above.
 - `assumptions`: new ones you made, if any.
 - `verification`: what you built and ran, and the result; empty if you changed nothing.

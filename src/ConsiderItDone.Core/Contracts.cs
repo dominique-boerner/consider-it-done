@@ -85,6 +85,22 @@ public sealed class FindingResponse
     /// a rule of the repository. Empty for everything else.
     /// </summary>
     public string Lesson { get; set; } = "";
+
+    /// <summary>
+    /// With a <see cref="Lesson"/>: the message of the commit that keeps it in <c>.cid/rules.md</c>,
+    /// in the style of the history of the repository, as every other commit of the run is.
+    /// </summary>
+    public string LessonCommitMessage { get; set; } = "";
+}
+
+/// <summary>
+/// A lesson that waits for the user's word, as it is kept in <c>lessons.json</c> of the run: its
+/// text and the message the implementer gave for the commit that keeps it.
+/// </summary>
+public sealed class ProposedRule
+{
+    public string Text { get; set; } = "";
+    public string CommitMessage { get; set; } = "";
 }
 
 public sealed class FixResult
@@ -177,7 +193,7 @@ public static class Schemas
             "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"},
             "tests":{"type":"array","items":{"type":"object","properties":{
               "file":{"type":"string"},"selector":{"type":"string"}},"required":["file","selector"]}},
-            "lesson":{"type":"string"} },
+            "lesson":{"type":"string"},"lesson_commit_message":{"type":"string"} },
             "required":["finding_id","action","note"]}},
           "assumptions":{{{Strings}}} ,
           "verification":{"type":"string"}},

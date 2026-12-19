@@ -101,8 +101,9 @@ as after `cid resume`. Nothing is kept without you, and a lesson you decline is 
 A question, a new wish or a matter of taste has no lesson.
 
 The rules of a repository are kept in it, in `.cid/rules.md`. A rule you keep is committed there on
-the branch of the run, so it comes with its pull request, and the team sees it in its history; it
-holds for the runs that begin after that pull request is merged. Your own rules, for every
+the branch of the run, with a message the implementer writes in the style of your history, so it
+comes with its pull request, and the team sees it in its history; it holds for the runs that begin
+after that pull request is merged. Your own rules, for every
 repository, are in `~/.consider-it-done/rules.md`, which you write yourself.
 
 The implementer of every run gets both with its task, and the reviewer checks the change against

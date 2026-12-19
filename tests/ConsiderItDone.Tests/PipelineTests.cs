@@ -2207,7 +2207,7 @@ public sealed class PipelineTests : IDisposable
         var saved = _store.Load(state.Id)!;
         Assert.Equal(RunStatus.Interrupted, saved.Status);
         Assert.Equal((StageStatus.Waiting, AskKind.Rule), (saved.Stage(StageId.Implementation).Status, saved.Stage(StageId.Implementation).Asking));
-        Assert.Equal([Lesson, other], JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_store.FilePath(state.Id, "lessons.json")))!);
+        Assert.Equal([Lesson, other], JsonSerializer.Deserialize<List<ProposedRule>>(File.ReadAllText(_store.FilePath(state.Id, "lessons.json")), Json.Indented)!.Select(lesson => lesson.Text));
         Assert.Equal(["fix"], agent.Calls.Skip(before).Select(c => c.Name));
 
         // Taken up again: the same lessons, asked again one after the other, kept, and then the fix and the rules are reviewed and written up.
@@ -2222,6 +2222,73 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(Lesson, agent.Calls.Last(c => c.Name == "review").Prompt);
         Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
         Assert.Equal(1, again.Publishes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_rule_whose_commit_failed_is_asked_again_on_resume_and_what_was_written_for_it_counts_for_nothing(bool keptAgain)
+    {
+        const string other = "Write the greeting once.";
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+            LessonFor = id => id == "U1" ? Lesson : other,
+            LessonMessage = lesson => $"Add to the rules: {lesson}",
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+        var git = new Git(_repo);
+        var end = await git.LineAsync(_ct, "rev-parse", state.Branch);
+        var before = agent.Calls.Count;
+
+        // git cannot write its index once the first rule is kept, as where another git holds it.
+        var held = Path.GetFullPath(Path.Combine(state.WorktreePath, await new Git(state.WorktreePath).LineAsync(_ct, "rev-parse", "--git-path", "index.lock")));
+        var ui = new ScriptedUser
+        {
+            Rule = _ =>
+            {
+                File.WriteAllText(held, "");
+                return new RuleDecision(true);
+            },
+        };
+        var run = _store.Load(state.Id)!;
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, run);
+        pipeline.Say("The empty lines are still there.");
+        pipeline.Say("And it writes the greeting twice.");
+        await pipeline.ContinueAsync(_ct);
+
+        // The run failed with the rule written and not committed, and both lessons wait, with the implementer's messages.
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal(StageStatus.Failed, run.Stage(StageId.Implementation).Status);
+        Assert.Equal([Lesson], ui.Proposed);
+        Assert.Equal(
+            [(Lesson, $"Add to the rules: {Lesson}"), (other, $"Add to the rules: {other}")],
+            JsonSerializer.Deserialize<List<ProposedRule>>(File.ReadAllText(_store.FilePath(state.Id, "lessons.json")), Json.Indented)!.Select(lesson => (lesson.Text, lesson.CommitMessage)));
+        Assert.Contains(Lesson, File.ReadAllText(Rules.RepositoryPath(state.WorktreePath)));
+        Assert.Null(await git.TryLineAsync(_ct, "cat-file", "-e", $"{state.Branch}:.cid/rules.md"));
+        File.Delete(held);
+
+        // Taken up again, both are asked anew, and what the user says now counts: the rule written before is
+        // committed where they keep it again, and gone where they do not.
+        var again = new ScriptedUser { Rule = rule => new RuleDecision(rule != Lesson || keptAgain) };
+        var saved = _store.Load(state.Id)!;
+        await new Pipeline(_store, new CidConfig(), agent, again, saved).ResumeAsync(_ct);
+
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal([Lesson, other], again.Proposed);
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(
+            Rules.Heading + "\n" + (keptAgain ? $"- {Lesson}\n" : "") + $"- {other}\n",
+            await git.RunAsync(_ct, "show", $"{saved.Branch}:.cid/rules.md"));
+        string[] commits = keptAgain
+            ? ["Do what was asked", $"Add to the rules: {Lesson}", $"Add to the rules: {other}", "Fix typo in greeting"]
+            : ["Do what was asked", $"Add to the rules: {other}", "Fix typo in greeting"];
+        Assert.Equal(commits, (await git.RunAsync(_ct, "log", "--reverse", "--format=%s", $"{end}..{saved.Branch}")).Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(keptAgain ? 2 : 1, _store.ReadJournal(state.Id).Count(entry => entry is { Kind: JournalKind.Human } && entry.Text.StartsWith("Kept as a rule for this repository", StringComparison.Ordinal)));
+        Assert.Equal("", await new Git(saved.WorktreePath).LineAsync(_ct, "status", "--porcelain"));
+        Assert.False(File.Exists(_store.FilePath(state.Id, "lessons.json")));
     }
 
     [Fact]
@@ -3711,6 +3778,9 @@ public sealed class PipelineTests : IDisposable
         /// <summary>Where set, the lesson it gives with the answer to the request of that id, in place of <see cref="Lesson"/>.</summary>
         public Func<string, string>? LessonFor { get; init; }
 
+        /// <summary>Where set, the message it gives for the commit that keeps a lesson, made from the lesson.</summary>
+        public Func<string, string>? LessonMessage { get; init; }
+
         /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
         public HashSet<string> Rejects { get; init; } = [];
 
@@ -3843,6 +3913,7 @@ public sealed class PipelineTests : IDisposable
                                 Action = Rejects.Contains(match.Groups[1].Value) ? "rejected" : "fixed",
                                 Note = DoesWhatIsAsked ? "Trimmed the empty lines." : "It trims them already, in Tail().",
                                 Lesson = LessonFor?.Invoke(match.Groups[1].Value) ?? Lesson,
+                                LessonCommitMessage = LessonMessage?.Invoke(LessonFor?.Invoke(match.Groups[1].Value) ?? Lesson) ?? "",
                             })
                             .ToList(),
                         Verification = DoesWhatIsAsked ? "Read the file." : "",

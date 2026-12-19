@@ -494,14 +494,15 @@ public sealed class Pipeline
                 await FromAnalysisAsync(stopped, ct);
                 break;
 
-            case StageId.Implementation when stopped.Waits(AskKind.Rule):
+            case StageId.Implementation when stopped.Waits(AskKind.Rule) || File.Exists(_store.FilePath(_state.Id, LessonsFile)):
             {
                 // What the user asked for after the end is done and committed; the lessons not decided
-                // yet are put to them again. Then the fix, and any rule kept, are reviewed, written up
+                // yet are put to them again: where the run waited for their word, and where it stopped
+                // or failed while it kept one. Then the fix, and any rule kept, are reviewed, written up
                 // and pushed, as they would have been.
                 _afterTheEnd = true;
                 Begin(StageId.Implementation, "a rule for this repository", resumed: true);
-                await ProposeRulesAsync(ReadJson<List<string>>(LessonsFile) ?? [], ct);
+                await ProposeRulesAsync(ReadJson<List<ProposedRule>>(LessonsFile) ?? [], ct);
                 End(StageId.Implementation, StageStatus.Done);
                 if (_state.Stages.Where(s => s.Id is StageId.Review or StageId.Report or StageId.Publish).All(s => s.Status is StageStatus.Done or StageStatus.Skipped))
                     ReopenTheEnd();
@@ -1717,9 +1718,9 @@ public sealed class Pipeline
         {
             var lessons = fix.Responses
                 .Where(response => !Rejected(response) && requests.Any(request => request.Id == response.FindingId.Trim()))
-                .Select(response => (response.Lesson ?? "").Trim())
-                .Where(text => text.Length > 0)
-                .Distinct()
+                .Select(response => new ProposedRule { Text = (response.Lesson ?? "").Trim(), CommitMessage = (response.LessonCommitMessage ?? "").Trim() })
+                .Where(lesson => lesson.Text.Length > 0)
+                .DistinctBy(lesson => lesson.Text)
                 .ToList();
             await ProposeRulesAsync(lessons, ct);
         }
@@ -1736,7 +1737,7 @@ public sealed class Pipeline
     /// after the other. Each the user keeps goes into <c>.cid/rules.md</c> on the branch of the run,
     /// in a commit of its own, and comes with its pull request; nothing is kept without their word.
     /// </summary>
-    private async Task ProposeRulesAsync(IReadOnlyList<string> lessons, CancellationToken ct)
+    private async Task ProposeRulesAsync(IReadOnlyList<ProposedRule> lessons, CancellationToken ct)
     {
         for (var i = 0; i < lessons.Count; i++)
         {
@@ -1758,12 +1759,19 @@ public sealed class Pipeline
     /// Asks the user whether a lesson is kept as a rule of the repository, in their words where they
     /// change it, and keeps it where they say so. What they declined leaves the repository as it was.
     /// </summary>
-    private async Task ProposeRuleAsync(string lesson, CancellationToken ct)
+    private async Task ProposeRuleAsync(ProposedRule proposed, CancellationToken ct)
     {
+        var lesson = proposed.Text;
         var asked = DateTimeOffset.Now;
         var decision = await AskAsync(StageId.Implementation, AskKind.Rule, "keep a rule for this repository?", () => _ui.ConfirmRuleAsync(lesson, ct));
         Chat(StageId.Implementation, ChatKind.Question, $"{Texts.RuleQuestion}\n\n{lesson}", "fix", time: asked);
         var text = decision.Text.Trim().Length > 0 ? decision.Text.Trim() : lesson;
+
+        // Everything else of the round is committed already, so a change to the rules not committed yet was
+        // written for this lesson before the run was cut off or its commit failed: it is put back, and what
+        // the user says now counts.
+        var file = Path.GetRelativePath(_state.WorktreePath, Rules.RepositoryPath(_state.WorktreePath)).Replace('\\', '/');
+        await PutBackRulesAsync(file, ct);
         if (!decision.Keep)
         {
             Chat(StageId.Implementation, ChatKind.Decided, "Do not keep it as a rule.");
@@ -1777,11 +1785,10 @@ public sealed class Pipeline
             return;
         }
 
-        // Only the rules: everything else of the round is committed already. Forced, as a repository may ignore .cid.
-        var file = Path.GetRelativePath(_state.WorktreePath, Rules.RepositoryPath(_state.WorktreePath)).Replace('\\', '/');
+        // Only the rules, forced, as a repository may ignore .cid; with the implementer's message, as every commit of the run.
         var first = text.ReplaceLineEndings("\n").Split('\n')[0].Trim();
         await _git.RunAsync(ct, "add", "--force", "--", file);
-        await _git.RunAsync(ct, "commit", "-m", $"Keep as a rule for this repository: {first}", "--", file);
+        await _git.RunAsync(ct, "commit", "-m", Message(proposed.CommitMessage, $"Keep as a rule for this repository: {first}"), "--", file);
         await MeasureAsync(ct);
 
         // The pull request says why .cid/rules.md changed, and so does the history the next reviewer reads.
@@ -1789,6 +1796,28 @@ public sealed class Pipeline
         Journal(StageId.Implementation, JournalKind.Human, kept);
         _history.AppendLine($"{kept} (the user's word, after what they asked for)").AppendLine();
         KeepHistory();
+    }
+
+    /// <summary>
+    /// Puts <c>.cid/rules.md</c> back as the branch has it where it was written and not committed. Git
+    /// decides what differs, so that line endings it converts count as nothing, whether the repository
+    /// ignores <c>.cid</c> or not.
+    /// </summary>
+    private async Task PutBackRulesAsync(string file, CancellationToken ct)
+    {
+        if ((await _git.LineAsync(ct, "status", "--porcelain", "--ignored", "--untracked-files=all", "--", file)).Length == 0) return;
+        if (await _git.TryLineAsync(ct, "rev-parse", "--verify", "--quiet", $"HEAD:{file}") is not null)
+        {
+            await _git.RunAsync(ct, "checkout", "HEAD", "--", file);
+            return;
+        }
+
+        // Not on the branch yet: gone from the index, where it was added, and from the worktree.
+        await _git.RunAsync(ct, "rm", "--cached", "--force", "--quiet", "--ignore-unmatch", "--", file);
+        var path = Rules.RepositoryPath(_state.WorktreePath);
+        File.Delete(path);
+        var folder = Path.GetDirectoryName(path)!;
+        if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
     }
 
     /// <summary>
