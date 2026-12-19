@@ -405,6 +405,15 @@ icons, in the dark and in the light:
 - **A run**, at `/runs/<id>`: its head with the branch, the time and the pull request, the line
   of its stages, and its conversation, fetched from the machine when the page is opened.
 
+- **Answering and steering a run**, on its page, for the runs the runner of one's machine has:
+  the questions of an agent (an option, or one's own words), the plan (approve, ask for changes,
+  abort, with the details for the implementer folded), findings left open, the publish, leave for
+  a step (once, for the run, or refused with the reason), a rule. Below the conversation: a
+  message to the agent at work, Abort, and for a run that ended Resume, Retry, Resolve conflicts
+  or Push and open pull request; a message to a run that is done takes it up again. Every answer
+  goes to one's own machine, and what it says is wrong is shown. A run at a terminal or in
+  Meerkat is shown, and answered where it works.
+
 The pages are drawn anew as the runner tells and as the queue changes; nothing has to be loaded
 again. Where no machine is connected, the start says how to connect one.
 

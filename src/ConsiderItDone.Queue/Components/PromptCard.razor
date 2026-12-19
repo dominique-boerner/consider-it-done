@@ -1,0 +1,179 @@
+@using System.Text.Json
+@* What a run asks its user, with all that is needed to answer, as the cards of Meerkat: questions, the plan, findings left open, the publish, leave for a step, a rule. *@
+<section class="card prompt @Prompt.Kind" id="prompt" aria-labelledby="prompt-title">
+    @switch (Prompt.Kind)
+    {
+        case RunPrompt.Questions when Prompt.As<QuestionsAsked>() is { } asked:
+            <h2 id="prompt-title"><span class="label">Question for you</span> @RunLines.Capital(asked.Asker) asks</h2>
+            @for (var index = 0; index < asked.Questions.Count; index++)
+            {
+                var at = index;
+                var question = asked.Questions[at];
+                <fieldset class="question">
+                    <legend>@question.Question</legend>
+                    @if (question.Why.Trim().Length > 0)
+                    {
+                        <p class="muted small">@question.Why</p>
+                    }
+                    @foreach (var option in question.Options)
+                    {
+                        <label class="option">
+                            <input type="radio" name="@($"q{at}")" checked="@(Answer(at) == option)" @onchange="() => Set(at, option)" /> @option
+                        </label>
+                    }
+                    <input type="text" class="wide" aria-label="@($"Your answer to: {question.Question}")"
+                           placeholder="@(question.Options.Count > 0 ? "Or in your own words …" : "Your answer …")"
+                           value="@(question.Options.Contains(Answer(at)) ? "" : Answer(at))" @oninput="typed => Set(at, typed.Value?.ToString() ?? string.Empty)" />
+                </fieldset>
+            }
+            <div class="acts">
+                <button type="button" class="primary" id="answer" disabled="@(Busy || Enumerable.Range(0, asked.Questions.Count).Any(at => Answer(at).Trim().Length == 0))"
+                        @onclick="() => OnAnswer.InvokeAsync(Enumerable.Range(0, asked.Questions.Count).Select(at => Answer(at).Trim()).ToList())">Answer</button>
+            </div>
+            break;
+
+        case RunPrompt.Plan when Prompt.As<AnalysisResult>() is { } analysis:
+            <h2 id="prompt-title"><span class="label">Plan to approve</span> Analyst</h2>
+            <div class="words">@Words.Of(analysis.Understanding)</div>
+            @Listed("Decisions", analysis.Decisions)
+            @Listed("Plan", analysis.Plan, numbered: true)
+            @Listed("Acceptance criteria", analysis.Acceptance)
+            @Listed("Assumptions", analysis.Assumptions)
+            @Listed("Out of scope", analysis.OutOfScope)
+            @Listed("Overlaps with other tasks", analysis.Overlaps)
+            @if (analysis.Notes.Count + analysis.Files.Count + analysis.Threats.Count + analysis.Accessibility.Count + analysis.HotPaths.Count > 0)
+            {
+                <details class="more">
+                    <summary>Details for the implementer</summary>
+                    @Listed("Notes", analysis.Notes)
+                    @Listed("Threats", [.. analysis.Threats.Select(threat => JsonSerializer.Serialize(threat, Json.Line))])
+                    @Listed("Accessibility", analysis.Accessibility)
+                    @Listed("Hot paths", analysis.HotPaths)
+                    @Listed("Files", analysis.Files)
+                </details>
+            }
+            <textarea class="wide" rows="2" aria-label="What should change in the plan" placeholder="What should change in the plan …" @bind="_text" @bind:event="oninput"></textarea>
+            <div class="acts">
+                <button type="button" class="primary" id="approve" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new PlanDecision(PlanChoice.Approve))">Approve</button>
+                <button type="button" id="revise" disabled="@(Busy || _text.Trim().Length == 0)" @onclick="() => OnAnswer.InvokeAsync(new PlanDecision(PlanChoice.Revise, _text.Trim()))">Ask for changes</button>
+                <button type="button" class="danger" id="abort-plan" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new PlanDecision(PlanChoice.Abort))">Abort</button>
+            </div>
+            break;
+
+        case RunPrompt.Escalation when Prompt.As<EscalationAsked>() is { } left:
+            <h2 id="prompt-title"><span class="label">Review needs you</span> @(left.Open.Count == 1 ? "1 finding is" : $"{left.Open.Count} findings are") left open after @(left.Rounds == 1 ? "1 round" : $"{left.Rounds} rounds")</h2>
+            <ul class="findings">
+                @foreach (var finding in left.Open)
+                {
+                    <li>
+                        <strong>@finding.Title</strong> <span class="chip small-chip">@finding.Severity</span>
+                        <span class="muted small">@finding.File@(finding.Line is { } line ? $":{line}" : "")</span>
+                        <div class="words">@Words.Of(finding.Detail)</div>
+                    </li>
+                }
+            </ul>
+            <div class="acts">
+                <button type="button" class="primary" id="another-round" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new Chosen<EscalationChoice>(EscalationChoice.AnotherRound))">Another round</button>
+                <button type="button" id="accept" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new Chosen<EscalationChoice>(EscalationChoice.Accept))">Accept as it is</button>
+                <button type="button" class="danger" id="abort-review" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new Chosen<EscalationChoice>(EscalationChoice.Abort))">Abort</button>
+            </div>
+            break;
+
+        case RunPrompt.Publish when Prompt.As<PrDraft>() is { } draft:
+            <h2 id="prompt-title"><span class="label">Ready to publish</span> @draft.Title</h2>
+            @if (draft.RetestSteps > 0)
+            {
+                <p class="muted small">@(draft.RetestSteps == 1 ? "1 step is" : $"{draft.RetestSteps} steps are") left for you to retest.</p>
+            }
+            <details class="more">
+                <summary>The pull request as it will be opened</summary>
+                <div class="words">@Words.Of(draft.Body)</div>
+            </details>
+            <div class="acts">
+                <button type="button" class="primary" id="publish" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new Chosen<PublishChoice>(PublishChoice.Publish))">Push and open pull request</button>
+                <button type="button" id="keep-local" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new Chosen<PublishChoice>(PublishChoice.KeepLocal))">Keep local</button>
+            </div>
+            break;
+
+        case RunPrompt.Permission when Prompt.As<PermissionQuestion>() is { } leave:
+            <h2 id="prompt-title"><span class="label">Asks leave</span> @RunLines.Capital(leave.Agent) wants to use @leave.Tool</h2>
+            <p class="subject"><code>@leave.Subject</code></p>
+            @if (leave.Detail.Trim().Length > 0)
+            {
+                <pre><code>@leave.Detail</code></pre>
+            }
+            <input type="text" class="wide" aria-label="Why not, for the agent" placeholder="Why not, for the agent (when you refuse) …" @bind="_text" @bind:event="oninput" />
+            <div class="acts">
+                <button type="button" class="primary" id="allow" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new PermissionAnswer(true))">Allow</button>
+                <button type="button" id="allow-run" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new PermissionAnswer(true, ForTheRun: true))">Allow for this run</button>
+                <button type="button" class="danger" id="refuse" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new PermissionAnswer(false, _text.Trim()))">Refuse</button>
+            </div>
+            break;
+
+        case RunPrompt.Rule when Prompt.As<RuleAsked>() is { } proposed:
+            <h2 id="prompt-title"><span class="label">Proposes a rule</span> Keep this for the repository?</h2>
+            <textarea class="wide" rows="3" aria-label="The rule" @bind="_rule" @bind:event="oninput"></textarea>
+            <div class="acts">
+                <button type="button" class="primary" id="keep-rule" disabled="@(Busy || Rule(proposed).Trim().Length == 0)" @onclick="() => OnAnswer.InvokeAsync(new RuleDecision(true, Rule(proposed).Trim()))">Keep the rule</button>
+                <button type="button" id="drop-rule" disabled="@Busy" @onclick="() => OnAnswer.InvokeAsync(new RuleDecision(false))">Not a rule</button>
+            </div>
+            break;
+
+        default:
+            <h2 id="prompt-title"><span class="label">Waits for you</span></h2>
+            <p class="muted" id="unknown-prompt">This run asks something these pages do not know yet. The server may be older than cid on your machine.</p>
+            break;
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public RunPrompt Prompt { get; set; } = default!;
+
+    /// <summary>Called with the answer, as the runner reads it.</summary>
+    [Parameter] public EventCallback<object> OnAnswer { get; set; }
+
+    /// <summary>An answer is on its way: nothing is sent a second time.</summary>
+    [Parameter] public bool Busy { get; set; }
+
+    private string? _for;
+    private readonly Dictionary<int, string> _answers = [];
+    private string _text = "";
+    private string? _rule;
+
+    /// <summary>A new question starts with nothing typed.</summary>
+    protected override void OnParametersSet()
+    {
+        if (_for == Prompt.Id) return;
+        _for = Prompt.Id;
+        _answers.Clear();
+        _text = "";
+        _rule = Prompt.As<RuleAsked>()?.Rule;
+    }
+
+    private string Answer(int at) => _answers.GetValueOrDefault(at, "");
+
+    private void Set(int at, string answer) => _answers[at] = answer;
+
+    private string Rule(RuleAsked proposed) => _rule ?? proposed.Rule;
+
+    private static RenderFragment Listed(string title, IReadOnlyList<string> items, bool numbered = false) => builder =>
+    {
+        if (items.Count == 0) return;
+        builder.OpenElement(0, "div");
+        builder.AddAttribute(1, "class", "part");
+        builder.OpenElement(2, "h3");
+        builder.AddContent(3, title);
+        builder.CloseElement();
+        builder.OpenElement(4, numbered ? "ol" : "ul");
+        foreach (var item in items)
+        {
+            builder.OpenElement(5, "li");
+            builder.AddAttribute(6, "class", "words");
+            builder.AddContent(7, Words.Of(item));
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+        builder.CloseElement();
+    };
+}

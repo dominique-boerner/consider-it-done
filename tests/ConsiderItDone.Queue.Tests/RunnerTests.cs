@@ -83,66 +83,10 @@ public sealed class RunnerTests : IAsyncDisposable
         return await TaskAsync(answer);
     }
 
-    /// <summary>A played runner: connected as cid runner connects, over the server of the test.</summary>
-    private sealed class PlayedRunner(HubConnection connection)
-    {
-        public HubConnection Connection => connection;
-        public List<List<QueueTask>> Assigned { get; } = [];
-        public List<string> Watched { get; } = [];
-        public List<RunAnswer> Answers { get; } = [];
-        public List<RunCommand> Commands { get; } = [];
-        public bool Replaced { get; set; }
-
-        /// <summary>What it answers when asked to do something: what went wrong, or null.</summary>
-        public string? Says { get; set; }
-
-        public Task HelloAsync(params string[] runs) => connection.SendAsync(RunnerProtocol.Hello, RunnerProtocol.Write(new RunnerHello
-        {
-            Machine = "alex-laptop",
-            Version = "1.2.3",
-            Repositories = [new ServedRepository { Name = "shop", Remote = Remotes.Normal(Shop) }],
-            Runs = [.. runs],
-        }));
-
-        public Task RunAsync(string id, RunStatus status, RunPrompt? prompt = null) => connection.SendAsync(RunnerProtocol.Run, RunnerProtocol.Write(new RunReport
-        {
-            State = new RunState { Id = id, Task = "Add a greeting", Status = status, CreatedAt = DateTimeOffset.UtcNow },
-            Hosted = true,
-            Active = status is RunStatus.Running or RunStatus.Waiting,
-            Prompt = prompt,
-            Repository = "shop",
-        }));
-
-        public Task ChatAsync(string run, int from, params string[] texts) => connection.SendAsync(RunnerProtocol.Chat, run, from,
-            RunnerProtocol.Write(texts.Select(text => new ChatEntry { Kind = ChatKind.Said, Agent = "analyst", Text = text }).ToList()));
-    }
-
     private async Task<PlayedRunner> ConnectAsync(string token)
     {
-        var connection = new HubConnectionBuilder()
-            .WithUrl(Server + RunnerProtocol.Path, options =>
-            {
-                options.HttpMessageHandlerFactory = _ => _server.Server.CreateHandler();
-                options.Transports = HttpTransportType.LongPolling;
-                options.AccessTokenProvider = () => Task.FromResult<string?>(token);
-            })
-            .Build();
-        _connections.Add(connection);
-        var runner = new PlayedRunner(connection);
-        connection.On<string>(RunnerProtocol.Assigned, json => { lock (runner.Assigned) runner.Assigned.Add(RunnerProtocol.Read<List<QueueTask>>(json)!); });
-        connection.On<string>(RunnerProtocol.Watch, id => { lock (runner.Watched) runner.Watched.Add(id); });
-        connection.On<string, string?>(RunnerProtocol.Answer, json =>
-        {
-            runner.Answers.Add(RunnerProtocol.Read<RunAnswer>(json)!);
-            return runner.Says;
-        });
-        connection.On<string, string?>(RunnerProtocol.Command, json =>
-        {
-            runner.Commands.Add(RunnerProtocol.Read<RunCommand>(json)!);
-            return runner.Says;
-        });
-        connection.On(RunnerProtocol.Replaced, () => { runner.Replaced = true; });
-        await connection.StartAsync();
+        var runner = await PlayedRunner.ConnectAsync(_server, token);
+        _connections.Add(runner.Connection);
         return runner;
     }
 

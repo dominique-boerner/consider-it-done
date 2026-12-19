@@ -52,11 +52,46 @@
                     {
                         <Conversation Entries="_chat" />
                     }
-                    @if (!run.Hosted && RunLines.Group(run) != RunGroup.Done)
+                    @if (Elsewhere(run))
                     {
-                        <p class="cid-note" id="elsewhere"><span class="who">cid</span> This run was started at a terminal or in Meerkat. What it asks is answered there.</p>
+                        <p class="cid-note" id="elsewhere"><span class="who">cid</span> This run works at a terminal or in Meerkat. What it asks is answered there.</p>
                     }
+                    <div class="talk below">
+                        @if (run.Prompt is { } prompt)
+                        {
+                            <PromptCard Prompt="prompt" Busy="_busy" OnAnswer="AnswerAsync" />
+                        }
+                        else if (state.Status == RunStatus.Done && !run.Active)
+                        {
+                            <section class="card ended" id="ended">
+                                <h2><span class="icon" aria-hidden="true">@RunLines.CheckCircle</span> Done</h2>
+                                <p class="muted">@(RunLines.PullRequestName(state.PrUrl) is { } name
+                                    ? $"{name} is open. Write below to ask something or to have something changed: the run takes it up again."
+                                    : "Kept local, on its branch. Push it, or write below to have something changed.")</p>
+                            </section>
+                        }
+                        @if (_said.Length > 0)
+                        {
+                            <p id="run-said" class="bad" role="alert">@_said</p>
+                        }
+                    </div>
                 </div>
+
+                <footer class="foot">
+                    <div class="acts" id="run-acts">
+                        @foreach (var (verb, name, kind) in Acts(run))
+                        {
+                            <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => DoAsync(verb)">@name</button>
+                        }
+                    </div>
+                    <div class="compose say">
+                        <textarea id="say" rows="1" aria-label="A message to the run" disabled="@(!CanSay(run))"
+                                  placeholder="@(CanSay(run) ? "Ask something or ask for a change …" : Elsewhere(run) ? "This run is answered where it works." : "Resume the run or start it anew to write to it.")"
+                                  @bind="_text" @bind:event="oninput" @onkeydown="OnKey"></textarea>
+                        <button type="button" id="say-send" class="primary round" aria-label="Send the message to the run" title="Send (Ctrl+Enter)"
+                                disabled="@(_busy || !CanSay(run) || _text.Trim().Length == 0)" @onclick="SayAsync"><span class="icon" aria-hidden="true">@RunLines.Send</span></button>
+                    </div>
+                </footer>
             </div>
         }
     </Shell>
@@ -68,9 +103,91 @@
     private RunReport? _run;
     private IReadOnlyList<ChatEntry>? _chat;
     private string? _watched;
+    private string _text = "";
+    private string _said = "";
+    private bool _busy;
+
+    /// <summary>At work where these pages cannot reach it: at a terminal or in Meerkat.</summary>
+    private static bool Elsewhere(RunReport run) =>
+        !run.Hosted && !run.Interrupted && run.State.Status is RunStatus.Running or RunStatus.Waiting;
+
+    /// <summary>A message goes to the agent of a run the runner has at work, or takes a run that is done up again.</summary>
+    private static bool CanSay(RunReport run) => run is { Hosted: true, Active: true } || (!run.Active && run.State.Status == RunStatus.Done);
+
+    /// <summary>What can be done with the run as it stands, in the words of Meerkat.</summary>
+    private static IEnumerable<(string Verb, string Name, string Kind)> Acts(RunReport run)
+    {
+        var state = run.State;
+        if (run.Active)
+        {
+            if (state.Limit is not null) yield return (RunCommand.Continue, "Continue now", "");
+            yield return (RunCommand.Abort, "Abort", "danger");
+            yield break;
+        }
+
+        if (Elsewhere(run)) yield break;
+        if (run.Interrupted || state.Status is RunStatus.Interrupted or RunStatus.Failed)
+        {
+            yield return (RunCommand.Resume, "Resume", "primary");
+            yield return (RunCommand.Retry, "Retry", "");
+            if (state.Status != RunStatus.Failed) yield return (RunCommand.Abort, "End it", "danger");
+        }
+        else if (state.Status == RunStatus.Aborted)
+        {
+            yield return (RunCommand.Retry, "Retry", "");
+        }
+        else if (state.Status == RunStatus.Done)
+        {
+            if (state.PrUrl is { Length: > 0 }) yield return (RunCommand.Update, "Resolve conflicts", "");
+            else yield return (RunCommand.Publish, "Push and open pull request", "primary");
+        }
+    }
+
+    private Task OnKey(KeyboardEventArgs key) => key is { Key: "Enter", CtrlKey: true } or { Key: "Enter", MetaKey: true } ? SayAsync() : Task.CompletedTask;
+
+    private async Task AnswerAsync(object answer)
+    {
+        if (Me is not { } me || _run?.Prompt is not { } prompt || _busy) return;
+        await AskAsync(() => Runners.AnswerAsync(me.Id, new RunAnswer
+        {
+            RunId = Id,
+            PromptId = prompt.Id,
+            Answer = System.Text.Json.JsonSerializer.SerializeToElement(answer, answer.GetType(), Json.Line),
+        }));
+    }
+
+    private async Task SayAsync()
+    {
+        if (Me is null || _run is not { } run || !CanSay(run) || _text.Trim() is not { Length: > 0 } text || _busy) return;
+        if (await DoAsync(RunCommand.Say, text)) _text = "";
+    }
+
+    private async Task<bool> DoAsync(string verb, string? text = null)
+    {
+        if (Me is not { } me || _busy) return false;
+        return await AskAsync(() => Runners.CommandAsync(me.Id, new RunCommand { RunId = Id, Verb = verb, Text = text }));
+    }
+
+    /// <summary>Asks the machine, and says what it answered where that is that something is wrong.</summary>
+    private async Task<bool> AskAsync(Func<Task<string?>> ask)
+    {
+        _busy = true;
+        _said = "";
+        try
+        {
+            _said = await ask() ?? "";
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        return _said.Length == 0;
+    }
 
     protected override void OnParametersSet()
     {
+        if (_watched is not null && _watched != Id) (_text, _said) = ("", "");
         if (Me is not null) Read();
     }
 

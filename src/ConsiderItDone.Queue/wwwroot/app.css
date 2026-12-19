@@ -281,3 +281,30 @@ button.round { width: 34px; height: 34px; border-radius: 50%; padding: 0; displa
     .head { grid-template-columns: 1fr; }
     .task { flex-direction: column; }
 }
+
+/* ---- What a run asks, and what can be done with it -------------------------------------------- */
+.talk.below { margin-top: 14px; }
+.prompt { padding: 16px 18px; display: grid; gap: 10px; border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
+.prompt h2, .ended h2 { margin: 0; font-size: 15px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.prompt .label { color: var(--warning); }
+.prompt .part h3 { margin: 6px 0 2px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.prompt .part ul, .prompt .part ol { margin: 0; padding-left: 22px; display: grid; gap: 3px; }
+.prompt .more summary { cursor: pointer; color: var(--muted); border-radius: 6px; }
+.prompt .acts, .foot .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.wide { width: 100%; }
+.question { border: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.question legend { font-weight: 600; padding: 0; }
+.question p { margin: 0; }
+.option { display: flex; gap: 8px; align-items: baseline; }
+.findings { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+.small-chip { font-size: 10px; padding: 1px 7px; }
+.subject { margin: 0; overflow-wrap: anywhere; }
+.ended { padding: 14px 18px; border-color: color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 7%, var(--raised)); }
+.ended h2 { color: var(--success); align-items: center; }
+.ended p { margin: 6px 0 0; }
+#run-said { margin: 0; }
+.foot { border-top: 1px solid var(--border); padding: 12px 24px 16px; display: grid; gap: 10px; }
+.foot > * { width: 100%; max-width: 860px; margin: 0 auto; }
+.compose.say { display: flex; align-items: flex-end; gap: 6px; padding: 6px; }
+.compose.say textarea { min-height: 36px; max-height: 180px; padding: 7px 10px; font-size: 14px; }
+.compose.say textarea:disabled { opacity: 0.6; }
