@@ -32,7 +32,7 @@ public sealed class PipelineRequestTests : PipelineTestBase
 
         // The plan as the analyst would say it, and what the user said to it.
         var plan = chat.First(entry => entry is { Kind: ChatKind.Result, Agent: "analysis" });
-        Assert.Equal("A file greeting.txt that says hello.\n\n1. Write greeting.txt with the word hello", plan.Text);
+        Assert.Equal("A file greeting.txt that says hello.\n\nDecisions:\n- One file for the greeting, not a line in README.md\n\n1. Write greeting.txt with the word hello", plan.Text);
         Assert.Equal("Approved the plan.", chat[chat.IndexOf(plan) + 1].Text);
 
         // What the agents hand back, in words, and the user's last word.

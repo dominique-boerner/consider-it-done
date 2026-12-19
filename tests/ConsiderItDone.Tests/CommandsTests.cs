@@ -308,6 +308,57 @@ public sealed class CommandsTests : IDisposable
     }
 
     [Fact]
+    public void The_plan_at_the_terminal_has_the_decisions_and_shows_the_notes_for_the_implementer_only_on_request()
+    {
+        var analysis = new AnalysisResult
+        {
+            Understanding = "A greeting file.",
+            Decisions = ["One file, not a line in README.md"],
+            Plan = ["Write greeting.txt"],
+            Notes = ["Use File.WriteAllText in the root", "No test: the file is data"],
+            Files = ["README.md: says where such files go"],
+        };
+        var said = new StringWriter();
+        var console = AnsiConsole.Console;
+        AnsiConsole.Console = new Answering(said, "", ansi: true).Pressing(ConsoleKey.DownArrow, ConsoleKey.DownArrow, ConsoleKey.Enter, ConsoleKey.Enter);
+        PlanDecision decision;
+        try
+        {
+            decision = Tui.ChoosePlan(analysis);
+        }
+        finally
+        {
+            AnsiConsole.Console = console;
+        }
+
+        // The plan says what was decided and that there are details; the details come once asked for, and then the plan is approved.
+        var text = said.ToString();
+        var asked = text.IndexOf("Show the details for the implementer (2 notes)", StringComparison.Ordinal);
+        var shown = text.IndexOf("Use File.WriteAllText in the root", StringComparison.Ordinal);
+        Assert.True(text.IndexOf("Decisions", StringComparison.Ordinal) is >= 0 and var decisions && decisions < text.IndexOf("Write greeting.txt", StringComparison.Ordinal), text);
+        Assert.Contains("One file, not a line in README.md", text);
+        Assert.Contains("Details for the implementer: 2 notes, shown on request.", text);
+        Assert.True(asked >= 0 && shown > asked, text);
+        Assert.Contains("README.md: says where such files go", text[shown..]);
+        Assert.Equal(PlanChoice.Approve, decision.Choice);
+
+        // Without notes, as in the analysis of an older run, there is nothing more to show.
+        said.GetStringBuilder().Clear();
+        AnsiConsole.Console = new Answering(said, "", ansi: true).Pressing(ConsoleKey.Enter);
+        try
+        {
+            Assert.Equal(PlanChoice.Approve, Tui.ChoosePlan(new AnalysisResult { Understanding = "A greeting file.", Plan = ["Write greeting.txt"] }).Choice);
+        }
+        finally
+        {
+            AnsiConsole.Console = console;
+        }
+
+        Assert.DoesNotContain("details for the implementer", said.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Decisions", said.ToString());
+    }
+
+    [Fact]
     public async Task Stats_says_how_many_runs_of_this_repository_needed_no_correction_and_how_it_went_week_by_week()
     {
         var root = Path.GetFullPath(await new Git(_repo).LineAsync(_ct, "rev-parse", "--show-toplevel"));
@@ -458,11 +509,12 @@ public sealed class CommandsTests : IDisposable
     }
 
     /// <summary>A console of the tests: writes to a text, and types the answer given, then Enter, whenever it is asked.</summary>
-    private sealed class Answering(TextWriter writer, string answer) : IAnsiConsole, IAnsiConsoleInput
+    /// <param name="ansi">Whether it can move the cursor, as Spectre.Console needs for a list to choose from.</param>
+    private sealed class Answering(TextWriter writer, string answer, bool ansi = false) : IAnsiConsole, IAnsiConsoleInput
     {
         private readonly IAnsiConsole _inner = AnsiConsole.Create(new AnsiConsoleSettings
         {
-            Ansi = AnsiSupport.No,
+            Ansi = ansi ? AnsiSupport.Yes : AnsiSupport.No,
             ColorSystem = ColorSystemSupport.NoColors,
             Interactive = InteractionSupport.Yes,
             Out = new AnsiConsoleOutput(writer),
@@ -483,6 +535,14 @@ public sealed class CommandsTests : IDisposable
         public void Write(IRenderable renderable) => _inner.Write(renderable);
         public void WriteAnsi(Action<AnsiWriter> action) => _inner.WriteAnsi(action);
         public bool IsKeyAvailable() => _keys.Count > 0;
+
+        /// <summary>Has it press these keys instead of typing its answer, as in a list to choose from.</summary>
+        public Answering Pressing(params ConsoleKey[] keys)
+        {
+            _keys.Clear();
+            foreach (var key in keys) _keys.Enqueue(new ConsoleKeyInfo(key == ConsoleKey.Enter ? '\r' : '\0', key, false, false, false));
+            return this;
+        }
 
         public ConsoleKeyInfo? ReadKey(bool intercept) =>
             _keys.TryDequeue(out var key) ? key : throw new InvalidOperationException("Asked more than the test answers.");

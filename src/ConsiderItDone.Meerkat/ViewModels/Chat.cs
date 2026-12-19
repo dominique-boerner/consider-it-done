@@ -505,6 +505,9 @@ public sealed class Conversation
         journal
             .Where(entry => entry.Kind is JournalKind.Decision or JournalKind.Deviation or JournalKind.Rejected or JournalKind.Fixed
                 or JournalKind.Assumption or JournalKind.Finding or JournalKind.Note)
+
+            // The analyst's decisions are part of the plan the user approved, and stand there.
+            .Where(entry => !(entry.Kind == JournalKind.Decision && entry.Stage == StageId.Analysis))
             .ToList();
 
     /// <summary>Whether what is read now goes on from what was taken: as long or longer, and the same up to there.</summary>

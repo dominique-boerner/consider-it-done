@@ -31,8 +31,13 @@ Four agents, each a Claude Code process of its own with a fresh context. What on
 the next is a document, never a memory.
 
 1. **Analysis.** Takes the task apart, reads the code, and asks you what the code cannot
-   answer. Then it says what it would do. Nothing is implemented before you approve the plan;
-   you can also send it back with what should change. A task that asks for an answer rather
+   answer. Then it says what it would do, in two parts. Yours is short: what it understood, the
+   choices it made where another way was possible, a plan of three to seven steps, and the
+   assumptions that change what you get. The implementer's is as detailed as the task needs:
+   files, types and how to go about each step. It is folded away under "Details for the
+   implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
+   implemented before you approve the plan; you can also send it back with what should change,
+   and both parts are written anew. A task that asks for an answer rather
    than a change (explain, analyse, find out) ends here, with the answer: nothing is built,
    and what you then ask for is built as in a run that was done. This agent cannot change files.
    Where other runs are at work in the same repository, it is shown what they plan and what

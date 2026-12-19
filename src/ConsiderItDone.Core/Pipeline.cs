@@ -1047,6 +1047,7 @@ public sealed class Pipeline
 
         if (analysis.Blocker.Trim().Length > 0)
             Journal(StageId.Analysis, JournalKind.Open, $"The analyst saw a reason not to go on: {analysis.Blocker.Trim()}");
+        JournalAll(StageId.Analysis, JournalKind.Decision, analysis.Decisions);
         JournalAll(StageId.Analysis, JournalKind.Assumption, analysis.Assumptions);
         JournalAll(StageId.Analysis, JournalKind.Note, analysis.Patterns.Select(pattern => $"Follows a pattern: {pattern.Trim()}"));
         JournalAll(StageId.Analysis, JournalKind.Note, analysis.Structure.Select(place => $"Code that has outgrown its place: {place.Trim()}"));

@@ -87,6 +87,7 @@ public static partial class Texts
         if (analysis.Answer.Trim().Length > 0)
             text.AppendLine("### Answer, as the analyst gave it").AppendLine().AppendLine(analysis.Answer.Trim()).AppendLine();
 
+        Section(text, "Decisions the user approved", analysis.Decisions);
         if (analysis.Plan.Count > 0)
         {
             text.AppendLine("### Plan").AppendLine();
@@ -94,6 +95,7 @@ public static partial class Texts
             text.AppendLine();
         }
 
+        Section(text, "How to go about it (the analyst's notes for you)", analysis.Notes);
         Section(text, "Patterns the plan follows, as the analyst judged them", analysis.Patterns);
         Section(text, "Code that has outgrown its place, and what the analyst proposes", analysis.Structure);
         Section(text, "Where to look (read by the analyst)", analysis.Files);
@@ -135,11 +137,15 @@ public static partial class Texts
         return text.ToString();
     }
 
-    /// <summary>What the analyst would do, as it says it to the user: what it understood and the steps.</summary>
+    /// <summary>
+    /// What the analyst would do, as it says it to the user: what it understood, what it chose and the
+    /// steps. The notes for the implementer are not part of it.
+    /// </summary>
     public static string Plan(AnalysisResult analysis)
     {
         var text = new StringBuilder(analysis.Understanding.Trim());
-        if (analysis.Plan.Count > 0) text.Append("\n\n");
+        if (analysis.Decisions.Count > 0) text.Append("\n\nDecisions:\n").Append(string.Join("", analysis.Decisions.Select(item => $"- {item.Trim()}\n")));
+        if (analysis.Plan.Count > 0) text.Append(analysis.Decisions.Count > 0 ? "\n" : "\n\n");
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
         foreach (var (title, items) in new[]
                  {
@@ -382,7 +388,8 @@ public static partial class Texts
 
     public static string PlanFeedback(string feedback) =>
         "The user read your analysis and wants it changed:\n\n" + feedback.Trim()
-        + "\n\nReturn the updated analysis. Return no questions unless this change opened one.";
+        + "\n\nReturn the updated analysis, both parts: what the user approves and your notes for the implementer. "
+        + "Return no questions unless this change opened one.";
 
     public static string Findings(IEnumerable<Finding> findings)
     {

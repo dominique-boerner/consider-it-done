@@ -215,6 +215,10 @@ internal sealed class FakeAgent : IAgentRunner
     /// <summary>Where the analyst says the plan extends code that has outgrown its place.</summary>
     public List<string> Structure { get; set; } = ["README.md lists every file: a task of its own afterwards."];
 
+    /// <summary>What the analyst chose, and its notes for the implementer.</summary>
+    public List<string> Decisions { get; set; } = ["One file for the greeting, not a line in README.md."];
+    public List<string> Notes { get; set; } = ["Write greeting.txt in the root with File.WriteAllText.", "No test: the file is data."];
+
     /// <summary>Where set, the implementer runs into the session limit of the plan in its first call, until this time.</summary>
     public DateTimeOffset? LimitUntil { get; set; }
     private bool _limited;
@@ -262,6 +266,9 @@ internal sealed class FakeAgent : IAgentRunner
                     Assumptions = ["Lower case"],
                     Patterns = Patterns,
                     Structure = Structure,
+                    Decisions = Decisions,
+                    Notes = Notes,
+                    Files = Notes.Count > 0 ? ["README.md: says where such files go"] : [],
                 };
                 break;
             case "implementation":

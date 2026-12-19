@@ -109,27 +109,41 @@ public sealed class Tui : IRunInteraction
             return answers;
         });
 
-    public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct) =>
-        Ask(() =>
-        {
-            AnsiConsole.Write(new Rule("[yellow]This is what would be done[/]").LeftJustified());
-            AnsiConsole.WriteLine();
-            AnsiConsole.Write(Views.Plan(analysis));
-            AnsiConsole.WriteLine();
+    public Task<PlanDecision> ReviewPlanAsync(AnalysisResult analysis, CancellationToken ct) => Ask(() => ChoosePlan(analysis));
 
-            const string approve = "Approve: start implementing";
-            const string revise = "Change: tell the analyst what to do differently";
-            const string abort = "Abort the run";
-            switch (AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(approve, revise, abort)))
+    /// <summary>Shows the plan and asks what becomes of it; the notes for the implementer are shown on request.</summary>
+    public static PlanDecision ChoosePlan(AnalysisResult analysis)
+    {
+        AnsiConsole.Write(new Rule("[yellow]This is what would be done[/]").LeftJustified());
+        AnsiConsole.WriteLine();
+        AnsiConsole.Write(Views.Plan(analysis));
+        AnsiConsole.WriteLine();
+
+        const string approve = "Approve: start implementing";
+        const string revise = "Change: tell the analyst what to do differently";
+        const string abort = "Abort the run";
+
+        // The notes are for the implementer: there to read, not in the way.
+        var details = $"Show the details for the implementer ({analysis.Notes.Count} note{(analysis.Notes.Count == 1 ? "" : "s")})";
+        while (true)
+        {
+            var choices = analysis.Notes.Count > 0 ? new[] { approve, revise, details, abort } : [approve, revise, abort];
+            var choice = AnsiConsole.Prompt(new SelectionPrompt<string>().AddChoices(choices));
+            if (choice == details)
             {
-                case approve:
-                    return new PlanDecision(PlanChoice.Approve);
-                case revise:
-                    return new PlanDecision(PlanChoice.Revise, AnsiConsole.Prompt(new TextPrompt<string>("[aqua]What should change?[/]")));
-                default:
-                    return new PlanDecision(PlanChoice.Abort);
+                AnsiConsole.Write(Views.Details(analysis));
+                AnsiConsole.WriteLine();
+                continue;
             }
-        });
+
+            return choice switch
+            {
+                approve => new PlanDecision(PlanChoice.Approve),
+                revise => new PlanDecision(PlanChoice.Revise, AnsiConsole.Prompt(new TextPrompt<string>("[aqua]What should change?[/]"))),
+                _ => new PlanDecision(PlanChoice.Abort),
+            };
+        }
+    }
 
     public Task<EscalationChoice> ResolveEscalationAsync(IReadOnlyList<Finding> open, int rounds, CancellationToken ct) =>
         Ask(() =>
@@ -314,6 +328,7 @@ public static class Views
         }
 
         rows.Add(new Text(analysis.Understanding.Trim()));
+        Bullets(rows, "Decisions", analysis.Decisions);
         rows.Add(Text.Empty);
         rows.Add(new Markup("[bold]Plan[/]"));
         for (var i = 0; i < analysis.Plan.Count; i++) rows.Add(new Markup($"[aqua]{i + 1}.[/] {Markup.Escape(analysis.Plan[i])}"));
@@ -323,7 +338,22 @@ public static class Views
         Bullets(rows, "Assumptions", analysis.Assumptions);
         Bullets(rows, "Out of scope", analysis.OutOfScope);
         Bullets(rows, "Still unclear (the implementer will decide and say so)", analysis.Questions.Select(q => q.Question).ToList());
+        if (analysis.Notes.Count > 0)
+        {
+            rows.Add(Text.Empty);
+            rows.Add(new Markup($"[grey]Details for the implementer: {analysis.Notes.Count} note{(analysis.Notes.Count == 1 ? "" : "s")}, shown on request.[/]"));
+        }
+
         return Box("Analysis", new Rows(rows));
+    }
+
+    /// <summary>The analyst's notes for the implementer, and the files it named: what the plan leaves out for the user.</summary>
+    public static IRenderable Details(AnalysisResult analysis)
+    {
+        var rows = new List<IRenderable>();
+        for (var i = 0; i < analysis.Notes.Count; i++) rows.Add(new Markup($"[grey]{i + 1}.[/] {Markup.Escape(analysis.Notes[i])}"));
+        Bullets(rows, "Files", analysis.Files);
+        return Box("Details for the implementer", new Rows(rows));
     }
 
     public static IRenderable Finding(Finding finding)
