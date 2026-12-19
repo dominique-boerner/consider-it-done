@@ -90,6 +90,54 @@
             </Style>
         </ControlTheme>
 
+        <!--
+            How much of the plan is left, as a pill next to the clock: a small bar and the numbers, tinted
+            with an edge in the color of what is left. The content takes its color from the pill.
+        -->
+        <ControlTheme x:Key="Meter" TargetType="ToggleButton">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Background" Value="{DynamicResource Overlay.SurfaceRaised}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="999"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover">
+                <Setter Property="Opacity" Value="0.85" />
+            </Style>
+            <Style Selector="^.bad">
+                <Setter Property="Background" Value="{DynamicResource Overlay.DangerSurface}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Danger}" />
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+            </Style>
+            <Style Selector="^.ask">
+                <Setter Property="Background" Value="{DynamicResource Overlay.WarningSurface}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Warning}" />
+            </Style>
+            <Style Selector="^.busy">
+                <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Accent}" />
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
+            </Style>
+            <Style Selector="^.good">
+                <Setter Property="Background" Value="{DynamicResource Overlay.SuccessSurface}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Success}" />
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Success}" />
+            </Style>
+        </ControlTheme>
+
         <!-- One entry of a menu, set off on its own, as each is a thing of its own. -->
         <ControlTheme x:Key="MenuRow" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource Overlay.FieldSurface}" />
@@ -480,6 +528,24 @@
         <Style Selector="Border.rule">
             <Setter Property="Height" Value="1" />
             <Setter Property="Background" Value="{DynamicResource Overlay.Border}" />
+        </Style>
+
+        <!-- A bar of how much of the plan is left: the track faint, the fill in the color of what is left. -->
+        <Style Selector="v|Meter">
+            <Setter Property="Track" Value="{DynamicResource Overlay.Border}" />
+            <Setter Property="Fill" Value="{DynamicResource Overlay.TextMuted}" />
+        </Style>
+        <Style Selector="v|Meter.bad">
+            <Setter Property="Fill" Value="{DynamicResource Overlay.Danger}" />
+        </Style>
+        <Style Selector="v|Meter.ask">
+            <Setter Property="Fill" Value="{DynamicResource Overlay.Warning}" />
+        </Style>
+        <Style Selector="v|Meter.busy">
+            <Setter Property="Fill" Value="{DynamicResource Overlay.Accent}" />
+        </Style>
+        <Style Selector="v|Meter.good">
+            <Setter Property="Fill" Value="{DynamicResource Overlay.Success}" />
         </Style>
 
         <!-- What a run is and how far it got. -->
@@ -952,7 +1018,7 @@
                     <StackPanel x:Name="Compose" Margin="16" Spacing="14" IsVisible="{Binding IsComposing}">
                         <!--
                             The heading of the page; how to put the task is said by the field itself.
-                            What ended, well or badly, is behind the clock.
+                            What ended, well or badly, is behind the clock; how much of the plan is left, on the pill beside it.
                         -->
                         <DockPanel Margin="2,4,0,0" MinHeight="36">
                             <Panel DockPanel.Dock="Right" VerticalAlignment="Center" IsVisible="{Binding ShowsEarlier}">
@@ -1021,6 +1087,108 @@
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
                                             </ScrollViewer>
+                                        </StackPanel>
+                                    </Border>
+                                </Popup>
+                            </Panel>
+                            <!--
+                                Left of the clock: how much of the limits of the Claude plan is left in the current
+                                session, as Claude Code last reported it with the steps of the agents, and when it
+                                starts anew. Its menu has the week as well, and when the numbers came in.
+                            -->
+                            <Panel DockPanel.Dock="Right" Margin="0,0,8,0" VerticalAlignment="Center" IsVisible="{Binding ShowsUsage}">
+                                <ToggleButton x:Name="UsageButton"
+                                              Theme="{StaticResource Meter}"
+                                              Classes.bad="{Binding Usage.Session.IsDanger}"
+                                              Classes.ask="{Binding Usage.Session.IsWarning}"
+                                              Classes.busy="{Binding Usage.Session.IsNeutral}"
+                                              Classes.good="{Binding Usage.Session.IsFine}"
+                                              IsChecked="{Binding Usage.IsOpen, Mode=TwoWay}"
+                                              ToolTip.Tip="Usage of your Claude plan"
+                                              AutomationProperties.Name="Usage of your Claude plan">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <v:Meter x:Name="UsagePillMeter"
+                                                 Width="44"
+                                                 VerticalAlignment="Center"
+                                                 Value="{Binding Usage.Session.Fill}"
+                                                 Fill="{Binding $parent[ToggleButton].Foreground}" />
+                                        <TextBlock Classes="mono strong"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{Binding $parent[ToggleButton].Foreground}"
+                                                   Text="{Binding Usage.PillText}" />
+                                        <TextBlock Classes="mono"
+                                                   VerticalAlignment="Center"
+                                                   Opacity="0.7"
+                                                   Foreground="{Binding $parent[ToggleButton].Foreground}"
+                                                   IsVisible="{Binding Usage.HasPillReset}"
+                                                   Text="·" />
+                                        <TextBlock Classes="mono"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{Binding $parent[ToggleButton].Foreground}"
+                                                   IsVisible="{Binding Usage.HasPillReset}"
+                                                   Text="{Binding Usage.PillReset}" />
+                                        <TextBlock Classes="mark"
+                                                   FontSize="13"
+                                                   Width="13"
+                                                   Height="13"
+                                                   Foreground="{Binding $parent[ToggleButton].Foreground}"
+                                                   Text="{x:Static vm:Icons.Question}" />
+                                    </StackPanel>
+                                </ToggleButton>
+                                <Popup x:Name="UsageMenu"
+                                       PlacementTarget="{Binding #UsageButton}"
+                                       Placement="BottomEdgeAlignedRight"
+                                       VerticalOffset="8"
+                                       IsLightDismissEnabled="True"
+                                       IsOpen="{Binding Usage.IsOpen, Mode=TwoWay}">
+                                    <Border Classes="menu" Width="340" Padding="14,12">
+                                        <StackPanel Spacing="10">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Usage.ReportedText}" />
+                                                <TextBlock Classes="muted strong" FontSize="11.5" LetterSpacing="0.8" Text="USAGE" />
+                                            </DockPanel>
+                                            <Border Classes="rule" />
+                                            <StackPanel Spacing="7">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right"
+                                                               Classes="mono strong"
+                                                               Classes.bad="{Binding Usage.Session.IsDanger}"
+                                                               Classes.ask="{Binding Usage.Session.IsWarning}"
+                                                               Classes.busy="{Binding Usage.Session.IsNeutral}"
+                                                               Classes.good="{Binding Usage.Session.IsFine}"
+                                                               VerticalAlignment="Center"
+                                                               Text="{Binding Usage.Session.LeftText}" />
+                                                    <TextBlock Classes="strong" FontSize="13" VerticalAlignment="Center" Text="Current session" />
+                                                </DockPanel>
+                                                <v:Meter Classes.bad="{Binding Usage.Session.IsDanger}"
+                                                         Classes.ask="{Binding Usage.Session.IsWarning}"
+                                                         Classes.busy="{Binding Usage.Session.IsNeutral}"
+                                                         Classes.good="{Binding Usage.Session.IsFine}"
+                                                         Value="{Binding Usage.Session.Fill}" />
+                                                <TextBlock Classes="muted mono" FontSize="11.5" Text="{Binding Usage.Session.ResetText}" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="10" IsVisible="{Binding Usage.HasWeek}">
+                                                <Border Classes="rule" />
+                                                <StackPanel Spacing="7">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right"
+                                                                   Classes="mono strong"
+                                                                   Classes.bad="{Binding Usage.Week.IsDanger}"
+                                                                   Classes.ask="{Binding Usage.Week.IsWarning}"
+                                                                   Classes.busy="{Binding Usage.Week.IsNeutral}"
+                                                                   Classes.good="{Binding Usage.Week.IsFine}"
+                                                                   VerticalAlignment="Center"
+                                                                   Text="{Binding Usage.Week.LeftText}" />
+                                                        <TextBlock Classes="strong" FontSize="13" VerticalAlignment="Center" Text="Weekly" />
+                                                    </DockPanel>
+                                                    <v:Meter Classes.bad="{Binding Usage.Week.IsDanger}"
+                                                             Classes.ask="{Binding Usage.Week.IsWarning}"
+                                                             Classes.busy="{Binding Usage.Week.IsNeutral}"
+                                                             Classes.good="{Binding Usage.Week.IsFine}"
+                                                             Value="{Binding Usage.Week.Fill}" />
+                                                    <TextBlock Classes="muted mono" FontSize="11.5" Text="{Binding Usage.Week.ResetText}" />
+                                                </StackPanel>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Border>
                                 </Popup>

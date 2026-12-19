@@ -38,10 +38,14 @@ public sealed class CidWidget : IOverlayWidget
     private bool _reading;
 
     public CidWidget(IOverlayState overlayState, IWidgetSettingsStore settingsStore, IOverlayCommands commands, IMeerkatApp app)
-        : this(overlayState, settingsStore, commands, app, new RunStore(), config => new ClaudeCodeRunner(config))
+        : this(overlayState, settingsStore, commands, app, new RunStore(), agents: null)
     {
     }
 
+    /// <param name="agents">
+    /// Makes the runner of the agents of a run. Where none is given, Claude Code, which keeps what it
+    /// reports of the limits of the user's plan in the store, for the page to show.
+    /// </param>
     /// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
     /// <param name="http">What speaks to the queue: a played one in tests, the client of the process otherwise.</param>
     internal CidWidget(
@@ -50,7 +54,7 @@ public sealed class CidWidget : IOverlayWidget
         IOverlayCommands commands,
         IMeerkatApp app,
         RunStore store,
-        Func<CidConfig, IAgentRunner> agents,
+        Func<CidConfig, IAgentRunner>? agents,
         GhRunner? gh = null,
         HttpClient? http = null)
     {
@@ -60,6 +64,7 @@ public sealed class CidWidget : IOverlayWidget
         _app = app;
         _store = store;
         _gh = gh;
+        agents ??= config => new ClaudeCodeRunner(config, store.SaveUsage);
         _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action), gh, http);
         _page = new PageViewModel(store, _host, commands.OpenUrl, http);
         _page.RunsChanged += UpdateStatus;
@@ -177,8 +182,11 @@ public sealed class CidWidget : IOverlayWidget
         _reading = true;
         try
         {
-            _lastRead = await Task.Run(() => PageViewModel.Read(_store));
-            _page.Apply(_lastRead);
+            // With the runs, what Claude Code last reported of the limits of the plan: any run, here or at a terminal, writes it.
+            var (runs, usage) = await Task.Run(() => (PageViewModel.Read(_store), _store.LoadUsage()));
+            _lastRead = runs;
+            _page.Apply(runs);
+            _page.Usage.Apply(usage, DateTimeOffset.Now);
         }
         finally
         {
