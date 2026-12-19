@@ -25,19 +25,22 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     public bool AnyActive => _runs.Values.Any(run => !run.Work.IsCompleted);
 
+    /// <param name="images">Images that come with the task, such as mockups; the run keeps copies of them.</param>
     /// <param name="queue">The task of the queue the run works, which is told how it ended; null for any other run.</param>
-    public async Task<RunState> StartAsync(string repository, string task, QueueLink? queue = null)
+    public async Task<RunState> StartAsync(string repository, string task, IReadOnlyList<string>? images = null, QueueLink? queue = null)
     {
         // Setting a run up reads the repository and adds a worktree; neither belongs on the UI thread.
         var (config, state) = await Task.Run(async () =>
         {
+            // An image gone since it was attached is said before the remote is asked.
+            Attachments.Check(images ?? []);
             var loaded = CidConfig.Load(store, repository);
 
             // From the newest state of the main branch where there is one: a run started here is not
             // tied to whatever the checkout happens to stand on.
             var points = await StartPoints.FindAsync(repository, loaded, CancellationToken.None);
             var from = points.Remote ?? points.Here;
-            var created = await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from);
+            var created = await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from, images);
             if (queue is not null)
             {
                 // Saved before the pipeline begins, so that whoever takes the run up tells the queue how it ended.

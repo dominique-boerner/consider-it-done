@@ -58,10 +58,17 @@ public sealed class Pipeline
     /// as it is. The branch begins at <paramref name="from"/>, or where the checkout stands.
     /// Uncommitted changes are not part of the run.
     /// </summary>
+    /// <param name="attachments">
+    /// Images that come with the task, such as mockups. They are copied into the folder of the run,
+    /// where the agents read them, and never into the worktree.
+    /// </param>
     public static async Task<RunState> CreateRunAsync(
-        RunStore store, CidConfig config, string directory, string task, CancellationToken ct, StartPoint? from = null)
+        RunStore store, CidConfig config, string directory, string task, CancellationToken ct, StartPoint? from = null,
+        IReadOnlyList<string>? attachments = null)
     {
         // Said before anything is set up, and not as the end of a run that worked for an hour.
+        var images = attachments ?? [];
+        Attachments.Check(images);
         var mutation = config.Mutation.Trim().ToLowerInvariant();
         if (!MutationMode.IsKnown(mutation))
             throw new PipelineException($"\"mutation\" is \"{config.Mutation}\" in the configuration; it is \"off\", \"estimated\" or \"measured\".");
@@ -98,8 +105,27 @@ public sealed class Pipeline
                 .ToList(),
         };
 
-        Directory.CreateDirectory(store.WorktreesDir);
-        await git.RunAsync(ct, "worktree", "add", "--no-track", "-b", state.Branch, state.WorktreePath, state.BaseCommit);
+        try
+        {
+            // Before the worktree, so that an image that cannot be copied leaves no branch behind.
+            state.Attachments = Attachments.Keep(store, id, images);
+            Directory.CreateDirectory(store.WorktreesDir);
+            await git.RunAsync(ct, "worktree", "add", "--no-track", "-b", state.Branch, state.WorktreePath, state.BaseCommit);
+        }
+        catch (Exception) when (images.Count > 0)
+        {
+            // Nor are the images of a run that was never set up left behind.
+            try
+            {
+                Directory.Delete(store.RunDir(id), recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            throw;
+        }
+
         store.Write(id, "task.md", state.Task + "\n");
         store.Save(state);
         return state;
@@ -108,7 +134,18 @@ public sealed class Pipeline
     public Task RunAsync(CancellationToken ct) => WorkAsync(
         async () =>
         {
+            _store.BeginChat(_state.Id);
             _subjects = await SubjectsAsync(ct);
+
+            // Said once, at the start, so that the details of the pull request name them.
+            if (_state.Attachments.Count > 0)
+            {
+                Journal(
+                    StageId.Analysis,
+                    JournalKind.Note,
+                    $"The task came with {Count(_state.Attachments.Count, "image")}: {string.Join(", ", _state.Attachments)}.");
+            }
+
             await FromAnalysisAsync(null, ct);
             _state.Status = RunStatus.Done;
         },
@@ -644,7 +681,12 @@ public sealed class Pipeline
             Publish();
             analysis = await CallAsync<AnalysisResult>(
                 StageId.Analysis,
-                ReadOnly("analysis", "analysis", _prompts.Fill("analysis", ("task", _state.Task), ("others", await OthersAsync(ct))), Schemas.Analysis, session),
+                ReadOnly(
+                    "analysis",
+                    "analysis",
+                    _prompts.Fill("analysis", ("task", _state.Task + Texts.Images(Images())), ("others", await OthersAsync(ct))),
+                    Schemas.Analysis,
+                    session),
                 ct);
         }
 
@@ -682,7 +724,7 @@ public sealed class Pipeline
             }
 
             // Questions left after the last round are not asked again; the implementer decides them.
-            requirements = Texts.Requirements(_state.Task, analysis, clarifications, analysis.Questions);
+            requirements = Texts.Requirements(_state.Task, analysis, clarifications, analysis.Questions, Images());
             _store.Write(_state.Id, "requirements.md", requirements);
 
             // An answer is no plan to approve: it is what the user asked for. What they want done
@@ -1729,11 +1771,23 @@ public sealed class Pipeline
             """.ReplaceLineEndings("\n") + "\n";
     }
 
+    /// <summary>The full paths of the images that came with the task; empty without them.</summary>
+    private IReadOnlyList<string> Images() => _store.Attachments(_state);
+
+    /// <summary>
+    /// The folders an agent may read outside the worktree without asking: that of the images that
+    /// came with the task, where there are any. The review and mutation testing have the whole folder
+    /// of the run instead, which holds it.
+    /// </summary>
+    private string[] Readable() =>
+        _state.Attachments.Count > 0 && Directory.Exists(_store.AttachmentsDir(_state.Id)) ? [_store.AttachmentsDir(_state.Id)] : [];
+
     private AgentRequest ReadOnly(string name, string modelKey, string prompt, string schema, string session, bool resume = false) => new()
     {
         Name = name,
         Prompt = InLanguage(prompt),
         WorkingDirectory = _state.WorktreePath,
+        ExtraDirectories = Readable(),
         JsonSchema = schema,
         SessionId = session,
         Resume = resume,
@@ -1768,6 +1822,7 @@ public sealed class Pipeline
             + $"\n\n## Where the result goes\n\nThe structured output has two objects, `implementation` and `fix`. "
             + $"Return what is described above as `{result}`, and leave the other one out."),
         WorkingDirectory = _state.WorktreePath,
+        ExtraDirectories = Readable(),
         JsonSchema = Schemas.Implementer,
         ResultProperty = result,
         SessionId = session,
@@ -2148,7 +2203,7 @@ public sealed class Pipeline
     private string ReadRequirements()
     {
         var path = _store.FilePath(_state.Id, "requirements.md");
-        return File.Exists(path) ? RunStore.ReadShared(path) : _state.Task;
+        return File.Exists(path) ? RunStore.ReadShared(path) : _state.Task + Texts.Images(Images());
     }
 
     private async Task<string[]> SubjectsAsync(CancellationToken ct) =>

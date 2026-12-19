@@ -22,10 +22,82 @@ public sealed class RepositoryChoice(string path) : Observable
     public override string ToString() => Name;
 }
 
+/// <summary>An image that comes with the next task, such as a mockup: a chip below the field, which × takes away again.</summary>
+public sealed class AttachedImage
+{
+    public AttachedImage(string path, Action<AttachedImage> remove)
+    {
+        Path = path;
+        Name = System.IO.Path.GetFileName(path);
+        Remove = new Command(() => remove(this));
+    }
+
+    public string Path { get; }
+    public string Name { get; }
+    public Command Remove { get; }
+}
+
+/// <summary>
+/// The runs at work in one repository, a part of the list of runs. Where the runs in the list work
+/// in more than one repository, each part is under a heading with the name of its repository.
+/// </summary>
+public sealed class RunGroup(string path) : Observable
+{
+    private readonly string _folder = System.IO.Path.GetFileName(path.TrimEnd('\\', '/'));
+    private string? _name;
+    private IReadOnlyList<RunViewModel> _runs = [];
+    private bool _showsHeading;
+
+    /// <summary>The root of the repository its runs work in, as they name it; the tooltip of the heading.</summary>
+    public string Path { get; } = path;
+
+    /// <summary>
+    /// The name of the repository's folder, as its runs name it. Where two parts of the list have
+    /// the same, as two clones of one project would, the whole path tells them apart.
+    /// </summary>
+    public string Name => _name ?? _folder;
+
+    /// <summary>Its runs at work, in the order of the list: the one that spoke last first.</summary>
+    public IReadOnlyList<RunViewModel> Runs => _runs;
+
+    /// <summary>How many rows the part has, next to its name: the runs at work in the repository that the search leaves.</summary>
+    public int Count => _runs.Count;
+
+    /// <summary>The heading with the name, where the runs in the list work in more than one repository.</summary>
+    public bool ShowsHeading
+    {
+        get => _showsHeading;
+        private set => Set(ref _showsHeading, value);
+    }
+
+    /// <summary>
+    /// Takes the runs of the part and how it is headed. The runs are put anew only when they, or
+    /// their order, changed: a list that is put anew draws its rows anew.
+    /// </summary>
+    internal void Update(IReadOnlyList<RunViewModel> runs, bool showsHeading, bool byPath)
+    {
+        if (!runs.SequenceEqual(_runs))
+        {
+            _runs = runs;
+            Raise(nameof(Runs), nameof(Count));
+        }
+
+        ShowsHeading = showsHeading;
+        var name = byPath ? Path : null;
+        if (name == _name) return;
+        _name = name;
+        Raise(nameof(Name));
+    }
+
+    public override string ToString() => Name;
+}
+
 /// <summary>
 /// The page of the widget. Without a run in view it asks what should be done, and lists the runs
 /// below as a list of chats: at the top those that need the user, because they wait for an answer,
-/// were interrupted, or ended while nobody looked; then those at work. What ended and was looked at waits in a menu
+/// were interrupted, or ended while nobody looked; then those at work. Where the runs in the list
+/// work in more than one repository, those at work are grouped by their repository, under its
+/// name, and each of those that need the user names its own. What ended and was looked at waits in a menu
 /// behind the clock next to the heading; what was aborted is not shown at all. Runs work side by
 /// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
 /// that is started joins the list as well: no start opens it, so that the next task can be written
@@ -58,7 +130,8 @@ public sealed class PageViewModel : Observable
         _openUrl = openUrl;
         _http = http;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
-        Queue = new QueueViewModel(store, (repository, task, link) => StartAsync(repository, task, link), openUrl, http);
+        Queue = new QueueViewModel(store, (repository, task, link) => StartAsync(repository, task, queue: link), openUrl, http);
+        Images.CollectionChanged += (_, _) => Raise(nameof(HasImages));
         _host.Changed += Merge;
     }
 
@@ -141,6 +214,18 @@ public sealed class PageViewModel : Observable
     /// <summary>A heading between the two, where both have runs in them.</summary>
     public bool ShowsWorkingHeading => Attention.Count > 0 && Working.Count > 0;
 
+    /// <summary>
+    /// Whether the runs in the list, those that need the user and those at work, work in more than
+    /// one repository. Taken before the search, so that the list keeps its looks while the user types.
+    /// </summary>
+    public bool ShowsRepositories { get; private set; }
+
+    /// <summary>
+    /// The runs at work, by the repository they work in: the one whose run spoke last first, and in
+    /// each the runs in the order of <see cref="Working" />. With one repository, one part without a heading.
+    /// </summary>
+    public IReadOnlyList<RunGroup> WorkingGroups { get; private set; } = [];
+
     /// <summary>Whether the list has runs at all: those at work, and those that need the user.</summary>
     public bool ShowsList { get; private set; }
 
@@ -190,6 +275,15 @@ public sealed class PageViewModel : Observable
             Raise(nameof(ShowsList), nameof(HasNoMatch));
         }
 
+        // Runs of more than one repository are told apart by it. Mostly there is one, and the list
+        // looks as if there were no repositories at all.
+        var showsRepositories = listed.Select(RepositoryOf).Distinct(PathComparer).Skip(1).Any();
+        if (ShowsRepositories != showsRepositories)
+        {
+            ShowsRepositories = showsRepositories;
+            Raise(nameof(ShowsRepositories));
+        }
+
         // What waits for an answer holds the work up, so it comes before what is only to be looked at.
         var query = Query.Trim();
         var found = listed.Where(run => run.Matches(query)).ToList();
@@ -218,12 +312,48 @@ public sealed class PageViewModel : Observable
 
         if (listChanged) Raise(nameof(ShowsWorkingHeading), nameof(HasNoMatch));
 
+        RefreshGroups(working, listed.Where(run => !run.NeedsYou));
+
+        // What needs the user stays one part across all repositories, so each of its rows says which.
+        foreach (var run in Runs) run.NamesRepository = ShowsRepositories && Attention.Contains(run);
+
         var others = Selected is null ? [] : Runs.Where(run => run != Selected && run.IsWaiting).ToList();
         if (!others.SequenceEqual(Others))
         {
             Others = others;
             Raise(nameof(Others), nameof(HasOthers));
         }
+    }
+
+    /// <param name="working">The runs at work that the search leaves, in the order of the list.</param>
+    /// <param name="unsearched">The runs at work before the search, whose repositories may have the same name.</param>
+    private void RefreshGroups(List<RunViewModel> working, IEnumerable<RunViewModel> unsearched)
+    {
+        // Two clones of one project have the same folder name, and only their paths tell them apart.
+        // Taken before the search, so that a heading does not change while the user types.
+        var clashing = unsearched
+            .GroupBy(RepositoryOf, PathComparer)
+            .GroupBy(part => part.First().Repository, PathComparer)
+            .Where(name => name.Skip(1).Any())
+            .Select(name => name.Key)
+            .ToHashSet(PathComparer);
+
+        // In the order of the runs, so that the repository whose run spoke last comes first. A part
+        // is the same from one time to the next, and a repository the search leaves no run in has none.
+        var groups = working
+            .GroupBy(RepositoryOf, PathComparer)
+            .Select(part =>
+            {
+                var group = WorkingGroups.FirstOrDefault(known => Same(known.Path, part.Key)) ?? new RunGroup(part.First().State.RepoPath);
+                group.Update(part.ToList(), ShowsRepositories, clashing.Contains(part.First().Repository));
+                return group;
+            })
+            .ToList();
+
+        // Put anew only when the repositories, or their order, changed: the parts draw their rows anew.
+        if (groups.SequenceEqual(WorkingGroups)) return;
+        WorkingGroups = groups;
+        Raise(nameof(WorkingGroups));
     }
 
     public RepositoryChoice? Repository
@@ -256,6 +386,95 @@ public sealed class PageViewModel : Observable
     }
 
     public bool HasStartMessage => StartMessage.Length > 0;
+
+    /// <summary>
+    /// The images that come with the next task, such as mockups: chosen with the button of the field,
+    /// dropped on it or pasted into it. The agents look at them; the run keeps copies of them.
+    /// </summary>
+    public ObservableCollection<AttachedImage> Images { get; } = [];
+
+    public bool HasImages => Images.Count > 0;
+
+    /// <summary>
+    /// Adds images for the next task. A file that is there already is not added twice. One the agents
+    /// cannot look at as an image is refused, and the field says why. Nothing changes while a run is
+    /// set up: what is sent is sent.
+    /// </summary>
+    public void Attach(IEnumerable<string> paths)
+    {
+        if (IsStarting) return;
+        var refused = new List<string>();
+        var added = false;
+        foreach (var path in paths)
+        {
+            if (!Attachments.IsImage(path))
+            {
+                refused.Add(path);
+                continue;
+            }
+
+            if (Images.Any(image => Same(image.Path, path))) continue;
+            Images.Add(new AttachedImage(path, image =>
+            {
+                if (IsStarting) return;
+                Images.Remove(image);
+                Forget(image);
+            }));
+            added = true;
+        }
+
+        if (refused.Count == 1) StartMessage = Attachments.NotAnImage(refused[0]);
+        else if (refused.Count > 1)
+            StartMessage = $"{string.Join(", ", refused.Select(path => $"'{Path.GetFileName(path)}'"))} are not images the agents can look at: {Attachments.Kinds}.";
+        else if (added) StartMessage = "";
+    }
+
+    /// <summary>
+    /// Where a picture pasted into the field is saved, each in a folder of its own, until a run has its
+    /// own copy: the folder is deleted when its chip is taken away or its run is started, and what is
+    /// left of earlier sessions when Meerkat starts.
+    /// </summary>
+    internal string PastedDir { get; set; } = Path.Combine(Path.GetTempPath(), "consider-it-done", "pasted");
+
+    /// <summary>A new place to save a pasted picture at.</summary>
+    internal string NewPasted() =>
+        Path.Combine(Directory.CreateDirectory(Path.Combine(PastedDir, Guid.NewGuid().ToString("N")[..8])).FullName, "pasted.png");
+
+    /// <summary>Deletes the pasted pictures that no chip of the field holds: what earlier sessions left behind.</summary>
+    internal void ForgetPasted()
+    {
+        try
+        {
+            if (!Directory.Exists(PastedDir)) return;
+            foreach (var folder in Directory.GetDirectories(PastedDir))
+                if (!Images.Any(image => Same(Path.GetDirectoryName(Path.GetFullPath(image.Path)) ?? "", Path.GetFullPath(folder)))) Delete(folder);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>Deletes an image that was pasted, once nothing needs it any more; one the user chose stays where it is.</summary>
+    private void Forget(AttachedImage image)
+    {
+        var folder = Path.GetDirectoryName(Path.GetFullPath(image.Path));
+        if (folder is not null && Same(Path.GetDirectoryName(folder) ?? "", Path.GetFullPath(PastedDir))) Delete(folder);
+    }
+
+    private static void Delete(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Open in another program: the next start of Meerkat deletes it.
+        }
+    }
+
+    /// <summary>Opens an image of a run with what the system opens such a file with.</summary>
+    public void OpenImage(string path) => _openUrl(new Uri(Path.GetFullPath(path)));
 
     /// <summary>
     /// While a run is set up: the repository is read and a worktree added, which takes a moment
@@ -295,19 +514,24 @@ public sealed class PageViewModel : Observable
         Queue.SetRepositories(Repositories);
     }
 
+    /// <summary>Paths are one where the system takes them as one: on Windows whatever their case.</summary>
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private static bool Same(string path, string? other) =>
-        other is not null && string.Equals(
-            Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        other is not null && PathComparer.Equals(Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other));
+
+    /// <summary>The repository a run works in, as the runs of one repository have it in common.</summary>
+    private static string RepositoryOf(RunViewModel run) => Path.TrimEndingDirectorySeparator(run.State.RepoPath);
 
     /// <summary>
     /// Starts a run in this Meerkat. It joins the list like every other run and is not brought into
     /// view: the user opens it from its row. Throws with a reason for the user when it cannot.
     /// </summary>
+    /// <param name="images">Images that come with the task, such as mockups.</param>
     /// <param name="queue">The task of the queue the run works, which is told how it ended; null for any other run.</param>
-    public async Task<RunViewModel> StartAsync(string repository, string task, QueueLink? queue = null)
+    public async Task<RunViewModel> StartAsync(string repository, string task, IReadOnlyList<string>? images = null, QueueLink? queue = null)
     {
-        var state = await _host.StartAsync(repository, task, queue);
+        var state = await _host.StartAsync(repository, task, images, queue);
         Merge();
         return Runs.First(r => r.Id == state.Id);
     }
@@ -352,7 +576,8 @@ public sealed class PageViewModel : Observable
             if (run is null)
             {
                 run = new RunViewModel(
-                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl, (r, task) => _ = StartFromAsync(r, task), NewRun,
+                    state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl,
+                    (r, task, images) => _ = StartFromAsync(r, task, images), NewRun,
                     (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
@@ -397,8 +622,14 @@ public sealed class PageViewModel : Observable
         StartMessage = "";
         try
         {
-            await StartAsync(Repository.Path, TaskText);
+            // The field is the task and its images: both are sent, and both are empty for the next one; a start that fails keeps them.
+            var sent = Images.ToList();
+            await StartAsync(Repository.Path, TaskText, sent.Select(image => image.Path).ToList());
             TaskText = "";
+            Images.Clear();
+
+            // The run keeps copies of its own.
+            foreach (var image in sent) Forget(image);
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
         {
@@ -412,12 +643,12 @@ public sealed class PageViewModel : Observable
 
     /// <summary>
     /// Starts a new run in the repository of the one given: its own task again where no task is
-    /// given, or what it left open. A task of the queue started again goes on with the new run,
-    /// which tells the queue how it ended; the old one, aborted or resumed later, no longer does.
-    /// Once it is set up, the page goes back to the list, where the new run is at work; it is not
-    /// brought into view. A start that fails leaves the run in view, which says why.
+    /// given, with its images, or what it left open. A task of the queue started again goes on with
+    /// the new run, which tells the queue how it ended; the old one, aborted or resumed later, no
+    /// longer does. Once it is set up, the page goes back to the list, where the new run is at work;
+    /// it is not brought into view. A start that fails leaves the run in view, which says why.
     /// </summary>
-    private async Task StartFromAsync(RunViewModel run, string? task)
+    private async Task StartFromAsync(RunViewModel run, string? task, IReadOnlyList<string>? images)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
         if (IsStarting) return;
@@ -425,7 +656,7 @@ public sealed class PageViewModel : Observable
         try
         {
             var queue = task is null ? run.State.Queue : null;
-            await StartAsync(run.State.RepoPath, task ?? run.State.Task, queue);
+            await StartAsync(run.State.RepoPath, task ?? run.State.Task, images, queue);
             if (queue is not null) Unlink(run);
 
             // Whoever turned to another run meanwhile stays with it.

@@ -4,6 +4,8 @@ using Avalonia;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
 namespace ConsiderItDone.Meerkat.Views;
@@ -20,6 +22,78 @@ public partial class CidView : UserControl
 
         // The field of the conversation sends on Enter, as a chat does, and the field for a task on Ctrl+Enter; a text box takes Enter for a new line before a handler on the way up sees it.
         AddHandler(KeyDownEvent, OnEnterKeyDown, RoutingStrategies.Tunnel);
+
+        // Images dropped on the field for a task, or pasted into it, come with the task.
+        TaskFrame.AddHandler(DragDrop.DragOverEvent, OnDragOverTask);
+        TaskFrame.AddHandler(DragDrop.DropEvent, OnDropOnTask);
+        TaskInput.PastingFromClipboard += OnPastingIntoTask;
+    }
+
+    /// <summary>The kinds of file the agents can look at as images, for the file picker.</summary>
+    private static readonly FilePickerFileType ImageFiles = new("Images")
+    {
+        Patterns = [.. Core.Attachments.Extensions.Select(extension => "*" + extension)],
+        MimeTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"],
+        AppleUniformTypeIdentifiers = ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"],
+    };
+
+    private async void OnAttachClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not PageViewModel page || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanOpen: true } storage) return;
+        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Attach images",
+            AllowMultiple = true,
+            FileTypeFilter = [ImageFiles],
+        });
+        page.Attach(files.Select(file => file.TryGetLocalPath()).OfType<string>());
+    }
+
+    // Only files are taken; text dragged onto the field is left to the text box.
+    private static void OnDragOverTask(object? sender, DragEventArgs e)
+    {
+        if (!e.DataTransfer.Contains(DataFormat.File)) return;
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void OnDropOnTask(object? sender, DragEventArgs e)
+    {
+        if (DataContext is not PageViewModel page || e.DataTransfer.TryGetFiles() is not { Length: > 0 } files) return;
+        e.Handled = true;
+        page.Attach(files.Select(file => file.TryGetLocalPath()).OfType<string>());
+    }
+
+    /// <summary>
+    /// A screenshot pasted into the field for a task comes with it as an image. The text box pastes
+    /// what text there is as ever; only where the clipboard holds a picture and no text is the
+    /// picture taken, saved as a PNG of its own. A platform that offers no picture pastes as before.
+    /// </summary>
+    private async void OnPastingIntoTask(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not PageViewModel page || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+        try
+        {
+            if (await clipboard.TryGetTextAsync() is { Length: > 0 }) return;
+
+            // Not disposed: what was copied within Meerkat is the very picture, and stays on the clipboard.
+            if (await clipboard.TryGetBitmapAsync() is not { } bitmap) return;
+
+            // While a run is set up the field takes nothing, so nothing is saved either.
+            if (page.IsStarting) return;
+            var path = page.NewPasted();
+            bitmap.Save(path, PngBitmapEncoderOptions.Default);
+            page.Attach([path]);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            // The clipboard was taken by another program meanwhile, or the picture could not be kept: nothing is attached.
+        }
+    }
+
+    private void OnImageClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ImageFile image } && DataContext is PageViewModel page) page.OpenImage(image.Path);
     }
 
     /// <summary>Opens the settings of Meerkat, where the repositories are named.</summary>

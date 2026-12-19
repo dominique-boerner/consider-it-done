@@ -256,11 +256,12 @@ public sealed partial class RunViewModel : Observable
     private bool _publishing;
     private bool _abortAsked;
     private bool _selected;
+    private bool _namesRepository;
     private string _publishError = "";
     private (DateTime Journal, DateTime Pr) _loaded;
     private readonly Action<RunViewModel, string>? _say;
     private string _draft = "";
-    private readonly Action<RunViewModel, string?>? _startFrom;
+    private readonly Action<RunViewModel, string?, IReadOnlyList<string>?>? _startFrom;
     private (long Chat, long Journal, bool FromJournal)? _chatLoaded;
     private DateTimeOffset? _lastSaid;
     private string _outcomeMeta = "";
@@ -272,18 +273,22 @@ public sealed partial class RunViewModel : Observable
     private readonly Action<RunViewModel>? _resume;
     private bool _resuming;
 
-    /// <param name="startFrom">Starts a new run in the repository of this one: with its own task again where none is given, to retry it, or with what it left open.</param>
+    /// <param name="startFrom">
+    /// Starts a new run in the repository of this one, with the task and the images given: to retry
+    /// it, with its own task where none is given and its images, or for what it left open, without them.
+    /// </param>
     /// <param name="say">Takes what the user writes to the run; null where nobody can.</param>
     /// <param name="resume">Takes the run up again where it stopped, where it was interrupted or failed; null where nobody can.</param>
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
-        Action<RunViewModel, string?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null, Action<RunViewModel>? resume = null)
+        Action<RunViewModel, string?, IReadOnlyList<string>?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null,
+        Action<RunViewModel>? resume = null)
     {
         _say = say;
         _startFrom = startFrom;
         _resume = resume;
         Send = new Command(SendDraft, () => CanSend);
-        Retry = new Command(() => startFrom?.Invoke(this, null), () => CanRetry);
+        Retry = new Command(() => startFrom?.Invoke(this, null, store.Attachments(state)), () => CanRetry);
         Resume = new Command(
             () =>
             {
@@ -715,6 +720,16 @@ public sealed partial class RunViewModel : Observable
         set => Set(ref _selected, value);
     }
 
+    /// <summary>
+    /// The row names the repository the run works in. The page says so for the runs that need the user
+    /// while the list holds runs of more than one repository: those are not grouped by it, as the runs at work are.
+    /// </summary>
+    public bool NamesRepository
+    {
+        get => _namesRepository;
+        set => Set(ref _namesRepository, value);
+    }
+
     public Command Select { get; }
     public Command AskAbort { get; }
     public Command KeepGoing { get; }
@@ -1042,7 +1057,7 @@ public sealed partial class RunViewModel : Observable
         return new OpenPoint(plain, new Command(() =>
         {
             if (CanSay) _say?.Invoke(this, plain);
-            else _startFrom?.Invoke(this, plain);
+            else _startFrom?.Invoke(this, plain, null);
         }));
     }
 
@@ -1068,8 +1083,12 @@ public sealed partial class RunViewModel : Observable
         {
             journal ??= _store.ReadJournal(Id);
 
-            // The task opens the conversation, as the user put it.
-            List<ChatEntry> entries = [new ChatEntry { Time = _state.CreatedAt, Kind = ChatKind.You, Text = Task }];
+            // The task opens the conversation, as the user put it, with the images that came with it.
+            var images = _store.Attachments(_state);
+            List<ChatEntry> entries =
+            [
+                new ChatEntry { Time = _state.CreatedAt, Kind = ChatKind.You, Text = Task, Images = images.Count > 0 ? [.. images] : null },
+            ];
             entries.AddRange(fromJournal ? Conversation.FromJournal(journal) : _store.ReadChat(Id));
             Conversation.Take(entries, journal);
             Conversation.Show(Filter);

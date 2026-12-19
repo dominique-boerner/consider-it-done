@@ -32,6 +32,10 @@ public static class Commands
           --here                  where the checkout stands
           --from <ref>            any branch or commit, such as origin/main
 
+        Images, such as mockups of what is wanted, come with the task with
+          --attach <file>         once for each image: PNG, JPEG, GIF or WebP
+        The agents look at them. They are kept with the run, not put in the repository.
+
         Without [run], the newest run of the current repository is meant. A run can be named by
         any part of its id.
 
@@ -71,6 +75,15 @@ public static class Commands
                 words.RemoveRange(at, 2);
             }
 
+            // So are the images that come with the task, one for each --attach.
+            var images = new List<string>();
+            while (words.IndexOf("--attach") is >= 0 and var attach)
+            {
+                if (attach + 1 >= words.Count || words[attach + 1].Trim().Length == 0) return Print("--attach needs a file.", 2);
+                images.Add(Path.GetFullPath(words[attach + 1]));
+                words.RemoveRange(attach, 2);
+            }
+
             var begin = new Begin(here, from);
             return words switch
             {
@@ -84,10 +97,10 @@ public static class Commands
                 ["queue"] => await QueueAsync(),
                 ["take", .. var rest] => rest.Count <= 1 ? await TakeAsync(rest.FirstOrDefault(), begin) : Print(Help, 2),
                 ["link"] => Link(),
-                ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, confirm: true),
-                ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file), begin, confirm: false),
-                ["run", .. var task] when task.Count > 0 => await WorkAsync(string.Join(' ', task), begin, confirm: false),
-                [var first, ..] when !first.StartsWith('-') => await WorkAsync(string.Join(' ', words), begin, confirm: false),
+                ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
+                ["run", "-f" or "--file", var file] => await WorkAsync(File.ReadAllText(file), begin, images, confirm: false),
+                ["run", .. var task] when task.Count > 0 => await WorkAsync(string.Join(' ', task), begin, images, confirm: false),
+                [var first, ..] when !first.StartsWith('-') => await WorkAsync(string.Join(' ', words), begin, images, confirm: false),
                 _ => Print(Help, 2),
             };
         }
@@ -106,9 +119,13 @@ public static class Commands
     /// <summary>What the command line said about where the run begins.</summary>
     private sealed record Begin(bool Here, string? From);
 
-    private static async Task<int> WorkAsync(string task, Begin begin, bool confirm)
+    /// <param name="images">The full paths of the images that come with the task.</param>
+    private static async Task<int> WorkAsync(string task, Begin begin, IReadOnlyList<string> images, bool confirm)
     {
         if (task.Trim().Length == 0) return Print(confirm ? "The clipboard holds no text." : "The task is empty.", 2);
+
+        // An image that cannot be handed over is said before anything is asked.
+        Attachments.Check(images);
         if (!IsTerminal) return Print(NeedsTerminal, 2);
 
         var store = new RunStore();
@@ -120,14 +137,14 @@ public static class Commands
         if (confirm)
         {
             // What was copied is not always what one meant to copy.
-            AnsiConsole.Write(Views.Task(task));
+            AnsiConsole.Write(Views.Task(task, images));
             if (!AnsiConsole.Confirm("Work this task?")) return 1;
         }
 
         var from = await WhereToBeginAsync(git, root, config, begin);
         if (from is null) return 1;
 
-        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default, from);
+        var state = await Pipeline.CreateRunAsync(store, config, directory, task, default, from, images);
         return await WorkRunAsync(store, config, state);
     }
 
@@ -236,7 +253,7 @@ public static class Commands
         }
 
         // The text comes from whoever wrote the issue: read it before an agent does.
-        AnsiConsole.Write(Views.Task(task.RunTask()));
+        AnsiConsole.Write(Views.Task(task.RunTask(), []));
         if (!AnsiConsole.Confirm("Work this task?")) return 1;
 
         var git = new Git(root);
@@ -367,6 +384,13 @@ public static class Commands
         AnsiConsole.MarkupLine($"[bold]{Markup.Escape(run.Id)}[/]  {Views.Status(run)}");
         AnsiConsole.MarkupLine($"[grey]{Markup.Escape(run.Task.ReplaceLineEndings(" "))}[/]");
         AnsiConsole.MarkupLine($"[grey]branch {Markup.Escape(run.Branch)}, files in {Markup.Escape(store.RunDir(run.Id))}[/]");
+        if (run.Attachments.Count > 0)
+        {
+            var images = run.Attachments.Count == 1 ? "1 image" : $"{run.Attachments.Count} images";
+            AnsiConsole.MarkupLine(
+                $"[grey]{images} with the task, in {Markup.Escape(store.AttachmentsDir(run.Id))}:[/] {Markup.Escape(string.Join(", ", run.Attachments))}");
+        }
+
         if (run.Error is not null) AnsiConsole.MarkupLine($"[red]{Markup.Escape(run.Error)}[/]");
         AnsiConsole.WriteLine();
 
