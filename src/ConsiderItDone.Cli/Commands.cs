@@ -427,7 +427,7 @@ public static class Commands
         if (args is ["--all"])
         {
             var root = TryRoot() ?? throw new PipelineException("--all means the runs of the repository of the current folder, and this folder is in none.");
-            var mine = store.List().Where(run => run is { Status: RunStatus.Done, PrUrl: not null } && SamePath(run.RepoPath, root)).ToList();
+            var mine = store.List().Where(run => run is { Status: RunStatus.Done, PrUrl: not null } && RunStats.SamePath(run.RepoPath, root)).ToList();
             if (mine.Count == 0) return Print("No run here has a pull request open.");
 
             var open = await AnsiConsole.Status().StartAsync("Asking GitHub how the pull requests stand…", _ => PullRequests.OpenAsync(root, default));
@@ -684,7 +684,7 @@ public static class Commands
         }
 
         var here = TryRoot();
-        return runs.FirstOrDefault(r => here is not null && SamePath(r.RepoPath, here))
+        return runs.FirstOrDefault(r => here is not null && RunStats.SamePath(r.RepoPath, here))
             ?? runs.FirstOrDefault()
             ?? throw new PipelineException("No runs yet.");
     }
@@ -700,10 +700,6 @@ public static class Commands
             return null;
         }
     }
-
-    private static bool SamePath(string a, string b) =>
-        string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static string Version() =>
         typeof(Commands).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";

@@ -108,6 +108,16 @@ public sealed class StatsTests : IDisposable
         // What did not end done is in no figure, and is named as a number.
         Assert.Equal((1, 1, 1, 1), (stats.Failed, stats.Aborted, stats.Interrupted, stats.AtWork));
 
+        // No run says how many steps of "Retest required" it left: that is not known, and not none.
+        Assert.Equal(0, stats.RetestRuns);
+        Assert.Null(stats.RetestSteps);
+
+        // A repository is the same folder in another case where the system takes it as one, as Windows does.
+        Assert.Equal(
+            OperatingSystem.IsWindows() ? new[] { counted.Id } : Array.Empty<string>(),
+            RunStats.Read(_store, _now, _repo.ToUpperInvariant()).Runs.Select(run => run.Run.Id));
+        Assert.Equal(OperatingSystem.IsWindows(), RunStats.SamePath(_repo, _repo.ToUpperInvariant().Replace('\\', '/')));
+
         // Outside a repository: every one of them.
         var all = RunStats.Read(_store, _now);
         Assert.Equal([counted.Id, elsewhere.Id], all.Runs.Select(run => run.Run.Id).Order());

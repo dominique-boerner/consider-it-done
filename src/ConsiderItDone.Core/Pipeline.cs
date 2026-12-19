@@ -636,10 +636,13 @@ public sealed class Pipeline
         var fix = await ImplementerCallAsync(Texts.Interrupted(reason), ct);
 
         var responses = fix.Responses.Where(response => response.FindingId.Trim().Length > 0).ToList();
-        if (responses.Count > 0)
+
+        // What the user asked in a round after the end that was cut off: for their words beside what
+        // it was, and so that a request it gives no answer to is said, as in a round nothing cut off.
+        var asked = _afterEnd ? ReadJson<List<Finding>>(AskedFile) ?? [] : [];
+        var unanswered = asked.Where(request => responses.All(response => response.FindingId.Trim() != request.Id)).ToList();
+        if (responses.Count > 0 || unanswered.Count > 0)
         {
-            // What the user asked in the round that was cut off, for their words beside what it was.
-            var asked = _afterEnd ? ReadJson<List<Finding>>(AskedFile) ?? [] : [];
             _history.AppendLine("Taken up again after an interruption:");
             foreach (var response in responses)
             {
@@ -650,9 +653,17 @@ public sealed class Pipeline
                 _history.AppendLine($"- {response.FindingId.Trim()}: Implementer ({(rejected ? "rejected" : "fixed")}): {response.Note.ReplaceLineEndings(" ")}");
             }
 
+            foreach (var request in unanswered)
+            {
+                Journal(StageId.Implementation, JournalKind.Open, "The implementer gave no answer to this request.", request.Id);
+                _history.AppendLine($"- {request.Id}: Implementer: no answer.");
+            }
+
             _history.AppendLine();
             KeepHistory();
         }
+
+        ForgetAsked();
 
         var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
         Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I went on from where I stopped.", "fix");
@@ -1554,6 +1565,8 @@ public sealed class Pipeline
             _history.AppendLine($"  Implementer ({(rejected ? "did not do it" : "did it")}): {response.Note.ReplaceLineEndings(" ")}");
         }
 
+        ForgetAsked();
+
         _history.AppendLine();
         KeepHistory();
         var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
@@ -1610,6 +1623,21 @@ public sealed class Pipeline
 
     /// <summary>What the user asked in a round after the end, while the implementer works on it.</summary>
     private const string AskedFile = "requests.json";
+
+    /// <summary>
+    /// The round of what the user asked is answered: its requests are in the journal now, and a later
+    /// round that is cut off must not take them for its own.
+    /// </summary>
+    private void ForgetAsked()
+    {
+        try
+        {
+            File.Delete(_store.FilePath(_state.Id, AskedFile));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     /// <summary>
     /// Keeps in the journal what a request the user wrote after the end of the run was, as the

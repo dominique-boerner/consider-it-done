@@ -433,6 +433,27 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task What_the_user_writes_while_the_pull_request_is_brought_up_to_date_is_told_apart_as_after_the_end()
+    {
+        var git = await WithRemoteAsync();
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction" };
+        var published = await PublishedAsync(git, agent);
+        var run = _store.Load(published.Id)!;
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: new FakeGh().RunAsync);
+
+        // Nothing came in, so no implementer is at work to read it: it is a request of its own.
+        pipeline.Say("The greeting is misspelt.");
+        await pipeline.UpdateAsync(_ct);
+
+        // The run was done before: what the implementer calls a correction counts against it.
+        Assert.Null(run.Error);
+        Assert.Equal(RunStatus.Done, run.Status);
+        var told = Assert.Single(_store.ReadJournal(run.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        Assert.Equal((JournalKind.Correction, "U1", "The greeting is misspelt."), (told.Kind, told.Ref, told.Text));
+        Assert.True(RunFigures.Read(_store, run).IsCorrected);
+    }
+
+    [Fact]
     public async Task What_was_merged_since_without_a_conflict_is_pushed_to_the_pull_request_without_another_review()
     {
         var git = await WithRemoteAsync();
@@ -1838,6 +1859,39 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal((JournalKind.Correction, "U1", "The greeting is misspelt."), (told.Kind, told.Ref, told.Text));
         Assert.True(RunFigures.Read(_store, saved).IsCorrected);
         Assert.False(RunFigures.Read(_store, saved).NotToldApart);
+
+        // The requests of that round are answered now: nothing is kept of them for a later round.
+        Assert.False(File.Exists(_store.FilePath(state.Id, "requests.json")));
+    }
+
+    [Fact]
+    public async Task A_request_after_the_end_left_unanswered_when_the_run_is_taken_up_again_leaves_the_run_out_of_the_share()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction", GoesOnWithoutAnswers = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        using var cancel = new CancellationTokenSource();
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), _store.Load(state.Id)!);
+        agent.During = request =>
+        {
+            if (request.Prompt.Contains("## What the user asks")) throw Killed(again, cancel);
+        };
+        again.Say("The greeting is misspelt.");
+        await again.ContinueAsync(cancel.Token);
+
+        agent.During = null;
+        var saved = _store.Load(state.Id)!;
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        // Taken up again, the implementer said nothing about the request: that is said, as in a round nothing cut off,
+        // and whether the run needed a correction is not known.
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Open, Ref: "U1", Text: "The implementer gave no answer to this request." });
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        var figures = RunFigures.Read(_store, saved);
+        Assert.Equal((true, true), (figures.NotToldApart, figures.IsLeftOut));
+        Assert.Contains("- U1: Implementer: no answer.", File.ReadAllText(_store.FilePath(state.Id, "history.md")));
     }
 
     [Fact]
@@ -3169,6 +3223,9 @@ public sealed class PipelineTests : IDisposable
 
         /// <summary>What the implementer says each request of the user was: "correction", "wish", or nothing, as an own copy of the prompt would leave it.</summary>
         public string RequestKind { get; init; } = "wish";
+
+        /// <summary>Taken up again in the round of what the user asked, the implementer answers none of the requests.</summary>
+        public bool GoesOnWithoutAnswers { get; init; }
         public bool AlwaysBlocking { get; init; }
         public string? FailOn { get; init; }
 
@@ -3311,7 +3368,7 @@ public sealed class PipelineTests : IDisposable
                     break;
                 case "fix" when request.Resume && request.Prompt.Contains("Your work stopped") && CutOff() is { } cut:
                     // Taken up again in the round of what the user asked, it goes on with those requests.
-                    result = Requests(cut.Prompt, greeting);
+                    result = GoesOnWithoutAnswers ? new FixResult { CommitMessage = "" } : Requests(cut.Prompt, greeting);
                     break;
                 case "fix" when request.Prompt.Contains("R2-1"):
                     result = new FixResult
