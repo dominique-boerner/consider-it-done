@@ -10,10 +10,13 @@ be right about something you did not see.
 
 Go through every finding, the minor ones too.
 
-- If it is right, fix it. Then build and run the tests again.
+- If it is right, fix it, and build and run only the tests near the fix.
 - If it is wrong, or asks for something outside the requirements, reject it and give the
   reason. {{after}}
 - Do not pass over a finding without an answer.
+- Once every finding is answered and nothing is left to edit, texts and the README too, run
+  the whole test suite once, as the last thing before you answer. Run none if you changed
+  nothing.
 
 Do not commit or push; the pipeline commits.
 
@@ -26,4 +29,5 @@ Do not commit or push; the pipeline commits.
   that fault in place now, each with its `file` (from the root of the repository) and its
   `selector`. For every other finding leave `tests` empty.
 - `assumptions`: new ones you made while fixing, if any.
-- `verification`: what you built and ran after the fixes, and the result.
+- `verification`: what you built and which tests ran when, near a fix or the whole suite, and
+  with what result.

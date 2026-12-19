@@ -79,6 +79,15 @@ public sealed class Git(string directory)
 
     public async Task<string> LineAsync(CancellationToken ct, params string[] args) => (await RunAsync(ct, args)).Trim();
 
+    private string? _emptyTree;
+
+    /// <summary>
+    /// The name of the empty tree, which depends on the hash the repository uses: git is asked once, as the
+    /// figures of growth begin from it in every round of the review. Null where git cannot say.
+    /// </summary>
+    public async Task<string?> EmptyTreeAsync(CancellationToken ct) =>
+        _emptyTree ??= await TryLineAsync(ct, "hash-object", "-t", "tree", "--stdin") is { Length: > 0 } name ? name : null;
+
     public async Task<bool> IsDirtyAsync(CancellationToken ct) => (await LineAsync(ct, "status", "--porcelain")).Length > 0;
 
     /// <summary>Commits everything in the working tree. Returns false when there was nothing to commit.</summary>
