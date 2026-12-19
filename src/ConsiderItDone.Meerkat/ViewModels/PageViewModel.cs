@@ -656,16 +656,23 @@ public sealed class PageViewModel : Observable
         if (IsStarting) return;
         IsStarting = true;
         (QueueClient Queue, QueueLink Link)? taken = null;
+        var asked = false;
         try
         {
             var queue = task is null ? run.State.Queue : null;
             if (queue is not null && run.State.Status == RunStatus.Aborted)
             {
+                // The aborted run may still be giving the task back: it is taken again once that is through.
+                asked = true;
+                await _host.EndedAsync(run.Id);
                 taken = await TakeAgainAsync(run.State.RepoPath, queue);
                 queue = taken.Value.Link;
             }
 
             await StartAsync(run.State.RepoPath, task ?? run.State.Task, images, queue);
+
+            // The new run works the task from here, and tells the queue how it ends.
+            taken = null;
             if (queue is not null) Unlink(run);
 
             // Whoever turned to another run meanwhile stays with it.
@@ -693,12 +700,13 @@ public sealed class PageViewModel : Observable
             IsStarting = false;
 
             // What was taken again, or given back once more, is so in the section below the runs as well.
-            if (taken is not null) _ = Queue.RefreshAsync();
+            if (asked) _ = Queue.RefreshAsync();
         }
     }
 
     /// <summary>
-    /// Takes the task of the queue an aborted run gave back, for the run that starts it anew.
+    /// Takes the task of the queue an aborted run gave back, for the run that starts it anew. One
+    /// that is still the user's, as where giving it back did not reach the queue, goes on as it is.
     /// </summary>
     /// <exception cref="PipelineException">Someone else took it since, it is done, or the queue cannot be reached.</exception>
     private async Task<(QueueClient Queue, QueueLink Link)> TakeAgainAsync(string repository, QueueLink link)
@@ -706,11 +714,11 @@ public sealed class PageViewModel : Observable
         var (queue, by) = await Task.Run(async () =>
             (QueueClient.To(link.Server, CidConfig.Load(_store, repository), _http), await QueueViewModel.WhoAsync(repository)));
         var take = await queue.TakeAsync(link.TaskId, by, CancellationToken.None);
-        if (!take.Accepted)
+        if (!take.Accepted && !(take.Task.Status == QueueTaskStatus.Taken && take.Task.TakenBy == by))
         {
             throw new PipelineException(take.Task.Status == QueueTaskStatus.Done
                 ? $"{link.Name} is done already."
-                : $"{take.Task.TakenBy} took {link.Name} after this run gave it back; it was not started again.");
+                : $"{take.Task.TakenBy} has {link.Name} now; it was not started again.");
         }
 
         return (queue, new QueueLink { Server = link.Server, TaskId = link.TaskId, Key = link.Key, Link = link.Link, TakenBy = by });

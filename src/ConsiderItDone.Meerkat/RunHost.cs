@@ -139,7 +139,27 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
             return;
         }
 
-        _ = AbandonAsync(id, run?.State);
+        _ending[id] = AbandonAsync(id, run?.State);
+    }
+
+    /// <summary>Runs that were interrupted and are being ended for good, by what does it.</summary>
+    private readonly Dictionary<string, Task> _ending = [];
+
+    /// <summary>
+    /// Once what this Meerkat still does for a run that ended is through, such as telling the queue
+    /// that its task is given back: its pipeline, or the abort of a run nothing worked on.
+    /// </summary>
+    public Task EndedAsync(string id)
+    {
+        var work = _runs.TryGetValue(id, out var run) ? run.Work : Task.CompletedTask;
+        var ending = _ending.GetValueOrDefault(id) ?? Task.CompletedTask;
+        return Both();
+
+        async Task Both()
+        {
+            await work.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await ending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
     }
 
     private async Task AbandonAsync(string id, RunState? known)

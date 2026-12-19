@@ -85,6 +85,9 @@ internal sealed class FakeQueue : HttpMessageHandler
     /// <summary>Where set, being told that a task is done is answered only once this is through, as by a queue that is slow.</summary>
     public TaskCompletionSource? HoldsDone { get; set; }
 
+    /// <summary>The same for being told that a task is given back: it is given back only once this is through.</summary>
+    public TaskCompletionSource? HoldsRelease { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Assert.Equal("Bearer s3cret", request.Headers.Authorization?.ToString());
@@ -93,6 +96,7 @@ internal sealed class FakeQueue : HttpMessageHandler
         var by = body?["by"]?.GetValue<string>();
         lock (Tasks) Told.Add($"{request.Method} {path}{(by is null ? "" : $" by {by}")}");
         if (path.EndsWith("/done", StringComparison.Ordinal) && HoldsDone is { } hold) await hold.Task.WaitAsync(cancellationToken);
+        if (path.EndsWith("/release", StringComparison.Ordinal) && HoldsRelease is { } held) await held.Task.WaitAsync(cancellationToken);
 
         lock (Tasks)
         {

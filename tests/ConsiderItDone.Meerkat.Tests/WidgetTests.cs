@@ -2453,7 +2453,7 @@ public sealed class WidgetTests : IDisposable
         var aborted = await Open(page, run => run.Id == state.Id, "the aborted run");
         aborted.Retry.Execute(null);
         await Headless.Until(() => aborted.PublishError.Length > 0 && !page.IsStarting, "the task to be asked for");
-        Assert.Equal("Alex took SHOP-13 after this run gave it back; it was not started again.", aborted.PublishError);
+        Assert.Equal("Alex has SHOP-13 now; it was not started again.", aborted.PublishError);
         Assert.Contains("POST /tasks/t1/take by Test", queue.Told);
         Assert.Single(page.Runs);
 
@@ -2479,6 +2479,67 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
         Assert.Null(_store.Load(state.Id)!.Queue);
         Assert.Equal(3, queue.Told.Count(told => told == "POST /tasks/t1/take by Test"));
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task Retry_of_an_aborted_run_of_the_queue_waits_until_its_task_is_given_back_and_goes_on_with_one_still_its_own() => Headless.Run(async () =>
+    {
+        SetQueue();
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var queue = new FakeQueue { HoldsRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-14", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        queue.Tasks.Add(new QueueTask { Id = "t2", Key = "SHOP-15", Title = "Add a farewell", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+
+        // Aborted while the queue was down: the task was never given back, and is still the user's.
+        var stale = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-15: Add a farewell", default);
+        stale.Queue = new QueueLink { Server = QueueAddress, TaskId = "t2", Key = "SHOP-15", TakenBy = "Test" };
+        stale.Status = RunStatus.Aborted;
+        stale.Stage(StageId.Analysis).Status = StageStatus.Failed;
+        _store.Save(stale);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Aborted here, and the queue is slow to hear that the task is given back.
+        var run = await page.StartAsync(_repo, "# SHOP-14: Add a greeting", queue: new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-14", TakenBy = "Test" });
+        await Headless.Until(() => run.Prompt is QuestionsPrompt, "the question of the analyst");
+        run.Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test") && run.Kind == RunKind.Aborted, "the task being given back");
+
+        // Started again at once, it is taken again only once it was given back, and is the user's then:
+        // taken while it is still being given back, it would be open once that went through.
+        run.Retry.Execute(null);
+        for (var waited = 0; waited < 3000 && !queue.Told.Contains("POST /tasks/t1/take by Test"); waited += 20)
+        {
+            Headless.Settle();
+            await Task.Delay(20);
+        }
+
+        Assert.DoesNotContain("POST /tasks/t1/take by Test", queue.Told);
+        queue.HoldsRelease.SetResult();
+        await Headless.Until(
+            () => page.Runs.Count(other => other.Task.StartsWith("# SHOP-14", StringComparison.Ordinal)) == 2 && !page.IsStarting,
+            "the run started again",
+            () => run.PublishError);
+        Assert.Contains("POST /tasks/t1/take by Test", queue.Told);
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+
+        // The one the queue never heard was given back: still the user's, it goes on with the new run.
+        queue.TakenMeanwhileBy = "Test";
+        var aborted = await Open(page, other => other.Id == stale.Id, "the run aborted while the queue was down");
+        aborted.Retry.Execute(null);
+        await Headless.Until(
+            () => page.Runs.Count(other => other.Task.StartsWith("# SHOP-15", StringComparison.Ordinal)) == 2 && !page.IsStarting,
+            "the run started again",
+            () => aborted.PublishError);
+        Assert.Equal("", aborted.PublishError);
+        var again = page.Runs.Single(other => other.Task.StartsWith("# SHOP-15", StringComparison.Ordinal) && other.Id != stale.Id);
+        Assert.Equal(("t2", "Test"), (_store.Load(again.Id)!.Queue!.TaskId, _store.Load(again.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(stale.Id)!.Queue);
 
         window.Close();
         await widget.StopAsync(default);
