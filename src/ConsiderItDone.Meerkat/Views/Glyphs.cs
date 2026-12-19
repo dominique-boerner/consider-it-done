@@ -55,6 +55,9 @@ public static class Glyphs
     /// <summary>Two checks, one behind the other: a run that is done, as a message that arrived and was read.</summary>
     public static Geometry DoubleCheck { get; } = StreamGeometry.Parse("M1.5,8.5 L4.5,11.5 L10.5,5 M7.5,11 L8,11.5 L14,5");
 
+    /// <summary>A paperclip: images that come with a task.</summary>
+    public static Geometry Attach { get; } = StreamGeometry.Parse("M11,5 L11,11.5 A3,3 0 0 1 5,11.5 L5,4 A2,2 0 0 1 9,4 L9,11 A1,1 0 0 1 7,11 L7,6");
+
     /// <summary>The mark of a stage, for the circle that stands for it.</summary>
     public static IValueConverter OfMark { get; } = new FuncValueConverter<StageMark, Geometry?>(mark => mark switch
     {

@@ -64,6 +64,19 @@ public sealed class CommandsTests : IDisposable
         Assert.Equal("begun\n", File.ReadAllText(Path.Combine(interrupted.WorktreePath, "half.txt")));
         Assert.False(Directory.Exists(failed.WorktreePath));
     }
+
+    [Fact]
+    public async Task An_image_that_cannot_come_with_the_task_is_said_before_anything_is_asked()
+    {
+        var notes = Path.Combine(_root, "notes.txt");
+        File.WriteAllText(notes, "Make it blue.\n");
+
+        // Without a file after it, and with a file that is not there or no image: nothing is asked, and no run begins.
+        Assert.Equal(2, await Commands.RunAsync(["Add a greeting", "--attach"]));
+        Assert.Equal(1, await Commands.RunAsync(["--attach", Path.Combine(_root, "gone.png"), "Add a greeting"]));
+        Assert.Equal(1, await Commands.RunAsync(["run", "Add a greeting", "--attach", notes]));
+        Assert.Empty(_store.List());
+    }
 }
 
 /// <summary>The commands run apart from the other tests: they set CID_HOME for the whole process.</summary>

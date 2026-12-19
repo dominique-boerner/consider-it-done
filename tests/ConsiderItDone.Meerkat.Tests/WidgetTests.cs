@@ -5,7 +5,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using ConsiderItDone.Core;
 using ConsiderItDone.Meerkat.ViewModels;
@@ -210,6 +213,233 @@ public sealed class WidgetTests : IDisposable
         Assert.True(page.ShowsEarlier);
         Assert.False(window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "RunList").IsEffectivelyVisible);
         Assert.DoesNotContain(done.Heading, window.Texts());
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task Images_attached_in_the_field_come_with_the_task_and_stand_with_it_in_the_conversation() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        var mockup = Mockup("mockup.png", Colors.SteelBlue);
+        var flow = Mockup("flow.png", Colors.IndianRed);
+        var notes = Path.Combine(_root, "notes.txt");
+        File.WriteAllText(notes, "Make it blue.\n");
+
+        // The field has a button for them, next to the repository. An image comes as a chip below the
+        // text; the same one twice is one, and what is no image is refused with a word why.
+        Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "AttachButton").IsEffectivelyVisible);
+        Assert.Equal("Attach images", AutomationProperties.GetName(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "AttachButton")));
+        page.TaskText = "Lay the settings out as in the mockup";
+        page.Attach([mockup, flow, mockup]);
+        Assert.Equal(["mockup.png", "flow.png"], page.Images.Select(image => image.Name));
+        Assert.True(page.HasImages);
+        page.Attach([notes]);
+        Assert.Equal("'notes.txt' is not an image the agents can look at: PNG, JPEG, GIF or WebP.", page.StartMessage);
+        Assert.Equal(2, page.Images.Count);
+        Headless.Settle();
+        Assert.Contains("flow.png", window.Texts());
+        Assert.Contains("is not an image the agents can look at", window.Texts());
+        Headless.Picture(window, "start-images");
+
+        // × takes one away again; a task still needs words of its own.
+        page.Images[1].Remove.Execute(null);
+        Assert.Equal(["mockup.png"], page.Images.Select(image => image.Name));
+        page.Attach([flow]);
+        Assert.Equal("", page.StartMessage);
+        page.TaskText = "";
+        Assert.False(page.Start.CanExecute(null));
+        page.TaskText = "Lay the settings out as in the mockup";
+
+        // Started, the run has both, and the field is empty for the next task.
+        page.Start.Execute(null);
+        await Headless.Until(() => page.Attention.Any(run => run.Prompt is QuestionsPrompt), "the question of the analyst");
+        Assert.Empty(page.Images);
+        Assert.False(page.HasImages);
+        Assert.Equal("", page.TaskText);
+        var run = Assert.Single(page.Runs);
+        Assert.Equal(["mockup.png", "flow.png"], run.State.Attachments);
+        var kept = new[] { "mockup.png", "flow.png" }.Select(name => Path.Combine(_store.AttachmentsDir(run.Id), name)).ToList();
+        Assert.All(kept, path => Assert.True(File.Exists(path)));
+        Assert.False(File.Exists(Path.Combine(run.State.WorktreePath, "mockup.png")));
+
+        // What the user chose stays where it was.
+        Assert.True(File.Exists(mockup));
+        Assert.True(File.Exists(flow));
+
+        // The conversation opens with the task and its images, small, each opened with a click.
+        run.Select.Execute(null);
+        await Headless.Until(() => page.Selected?.Conversation.Items.Count > 1, "the conversation");
+        var task = Assert.IsType<YourMessage>(page.Selected!.Conversation.Items[0]);
+        Assert.Equal(kept, task.Images.Select(image => image.Path));
+        Assert.True(task.HasImages);
+
+        // What the journal says of them comes before anybody spoke, and does not make the run look older than the chat.
+        Assert.DoesNotContain(page.Selected.Conversation.Items.OfType<NoteMessage>(), note => note.Text.Contains("older than the chat"));
+        Assert.Contains(
+            page.Selected.Conversation.Items.OfType<GroupMessage>(),
+            group => group.Items.Contains("The task came with 2 images: mockup.png, flow.png."));
+        Headless.Settle();
+        var thumbnails = window.GetVisualDescendants().OfType<Image>().Where(image => image.Name == "Thumbnail" && image.IsEffectivelyVisible).ToList();
+        Assert.Equal(2, thumbnails.Count);
+        Assert.All(thumbnails, thumbnail => Assert.NotNull(thumbnail.Source));
+        Assert.All(thumbnails, thumbnail => Assert.InRange(thumbnail.Bounds.Height, 1, 160));
+        Headless.Picture(window, "chat-images");
+        thumbnails[0].FindAncestorOfType<Button>()!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(new Uri(kept[0]), Assert.Single(_commands.Opened));
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_picture_pasted_into_the_field_comes_with_the_task_and_text_is_pasted_as_text() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        var page = widget.Page;
+
+        // What an earlier session pasted and never sent is deleted when Meerkat starts.
+        var stale = Path.Combine(page.PastedDir, "stale", "pasted.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllBytes(stale, [1, 2, 3]);
+        await widget.StartAsync(default);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(stale)));
+
+        var window = Headless.Show(widget.View);
+        var clipboard = TopLevel.GetTopLevel(window)!.Clipboard!;
+        var input = window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TaskInput");
+        input.Focus();
+
+        // A screenshot: no text, a picture. It is kept as a PNG of its own and attached.
+        using var screenshot = new Bitmap(Mockup("screenshot.png", Colors.SteelBlue));
+        await clipboard.SetBitmapAsync(screenshot);
+        input.Paste();
+        await Headless.Until(() => page.Images.Count == 1, "the pasted picture");
+        var pasted = page.Images[0];
+        Assert.Equal("pasted.png", pasted.Name);
+        Assert.True(File.Exists(pasted.Path));
+        Assert.Equal(page.PastedDir, Path.GetDirectoryName(Path.GetDirectoryName(pasted.Path)));
+        Assert.Equal("", page.TaskText);
+
+        // Text is pasted as text, and attaches nothing.
+        await clipboard.SetTextAsync("Lay the settings out as in the screenshot");
+        input.Paste();
+        await Headless.Until(() => page.TaskText == "Lay the settings out as in the screenshot", "the pasted text");
+        Assert.Same(pasted, Assert.Single(page.Images));
+
+        // Taken away with ×, the picture is deleted: nothing else refers to it.
+        pasted.Remove.Execute(null);
+        Assert.Empty(page.Images);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(pasted.Path)));
+
+        // Pasted again and sent, the run keeps a copy of its own, and the pasted one is deleted.
+        await clipboard.SetBitmapAsync(screenshot);
+        input.Paste();
+        await Headless.Until(() => page.Images.Count == 1, "the picture pasted again");
+        var again = page.Images[0];
+        Assert.NotEqual(pasted.Path, again.Path);
+        page.Start.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 1 && page.Images.Count == 0, "the run with the pasted picture");
+        var run = Assert.Single(page.Runs);
+        Assert.Equal(["pasted.png"], run.State.Attachments);
+        Assert.True(File.Exists(Path.Combine(_store.AttachmentsDir(run.Id), "pasted.png")));
+        Assert.Empty(Directory.GetDirectories(page.PastedDir));
+
+        await Headless.Until(() => page.Attention.Any(r => r.Prompt is QuestionsPrompt), "the question of the analyst");
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task Images_dropped_on_the_field_come_with_the_task() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var input = window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TaskInput");
+        var mockup = Mockup("mockup.png", Colors.SteelBlue);
+        var notes = Path.Combine(_root, "notes.txt");
+        File.WriteAllText(notes, "Make it blue.\n");
+
+        // Files are taken where they are dropped on the field, the text box included; text is left to the text box.
+        var storage = TopLevel.GetTopLevel(window)!.StorageProvider;
+        var files = new DataTransfer();
+        files.Add(DataTransferItem.CreateFile((await storage.TryGetFileFromPathAsync(new Uri(mockup)))!));
+        files.Add(DataTransferItem.CreateFile((await storage.TryGetFileFromPathAsync(new Uri(notes)))!));
+        var over = new DragEventArgs(DragDrop.DragOverEvent, files, input, new Point(10, 10), KeyModifiers.None);
+        input.RaiseEvent(over);
+        Assert.Equal(DragDropEffects.Copy, over.DragEffects);
+        var text = new DataTransfer();
+        text.Add(DataTransferItem.CreateText("hello"));
+        var overWithText = new DragEventArgs(DragDrop.DragOverEvent, text, input, new Point(10, 10), KeyModifiers.None);
+        input.RaiseEvent(overWithText);
+        Assert.False(overWithText.Handled);
+
+        input.RaiseEvent(new DragEventArgs(DragDrop.DropEvent, files, input, new Point(10, 10), KeyModifiers.None));
+        Assert.Equal(["mockup.png"], widget.Page.Images.Select(image => image.Name));
+        Assert.Equal(mockup, widget.Page.Images[0].Path);
+        Assert.Equal("'notes.txt' is not an image the agents can look at: PNG, JPEG, GIF or WebP.", widget.Page.StartMessage);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_that_is_tried_again_takes_its_images_along_and_one_for_what_it_left_open_does_not() => Headless.Run(async () =>
+    {
+        // A run with an image, started at a terminal, that failed and left a point open.
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var mockup = Mockup("mockup.png", Colors.SteelBlue);
+        var broken = Path.Combine(_root, "broken.png");
+        File.WriteAllText(broken, "not a picture");
+        var gone = Mockup("gone.png", Colors.Gold);
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Lay the settings out as in the mockup", default, attachments: [mockup, gone, broken]);
+
+        // One was deleted from the folder of the run since: it is shown nowhere, and does not keep the run from being tried again.
+        File.Delete(Path.Combine(_store.AttachmentsDir(state.Id), "gone.png"));
+        state.Status = RunStatus.Failed;
+        state.Error = "The implementer changed nothing.";
+        state.Stage(StageId.Analysis).Status = StageStatus.Done;
+        state.Stage(StageId.Analysis).Round = 1;
+        state.Stage(StageId.Implementation).Status = StageStatus.Failed;
+        state.Stage(StageId.Implementation).Round = 1;
+        _store.Save(state);
+        _store.AppendJournal(state.Id, new JournalEntry { Stage = StageId.Implementation, Kind = JournalKind.Open, Text = "Add a farewell", Time = DateTimeOffset.UtcNow });
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var failed = await Open(widget.Page, run => run.Id == state.Id, "the failed run");
+        await Headless.Until(() => failed.Conversation.Items.Count > 1, "the conversation of the run");
+
+        // Its images stand with its task as for a run started here; one that cannot be shown by its name.
+        var task = Assert.IsType<YourMessage>(failed.Conversation.Items[0]);
+        Assert.Equal(["mockup.png", "broken.png"], task.Images.Select(image => image.Name));
+        Headless.Settle();
+        Assert.Contains("broken.png", window.Texts());
+        Assert.DoesNotContain("mockup.png", window.Texts());
+        Assert.DoesNotContain("gone.png", window.Texts());
+
+        // Retry: the same task, with the same images.
+        failed.Retry.Execute(null);
+        await Headless.Until(() => widget.Page.Runs.Count == 2 && !widget.Page.IsStarting, "the run started again", () => failed.PublishError);
+        var again = Assert.Single(widget.Page.Runs, run => run != failed);
+        Assert.Equal(["mockup.png", "broken.png"], again.State.Attachments);
+        Assert.Equal(File.ReadAllBytes(mockup), File.ReadAllBytes(Path.Combine(_store.AttachmentsDir(again.Id), "mockup.png")));
+
+        // A run for what it left open is a task of its own, without them.
+        await Open(widget.Page, run => run == failed, "the failed run");
+        failed.LeftOpen[0].Act.Execute(null);
+        await Headless.Until(() => widget.Page.Runs.Count == 3 && !widget.Page.IsStarting, "the run for what was left open", () => failed.PublishError);
+        var open = Assert.Single(widget.Page.Runs, run => run.Task == "Add a farewell");
+        Assert.Empty(open.State.Attachments);
 
         window.Close();
         await widget.StopAsync(default);
@@ -1883,7 +2113,32 @@ public sealed class WidgetTests : IDisposable
         window.Close();
     });
 
-    private CidWidget Widget() => new(_overlay, _settings, _commands, _app, _store, _ => _agent);
+    private CidWidget Widget()
+    {
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, _ => _agent);
+
+        // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
+        widget.Page.PastedDir = Path.Combine(_root, "pasted");
+        return widget;
+    }
+
+    /// <summary>A picture as a mockup is one, in a folder of its own: a field of color with a bar on it.</summary>
+    private string Mockup(string name, Color color)
+    {
+        var folder = Path.Combine(_root, "pictures", Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, name);
+        using var bitmap = new RenderTargetBitmap(new PixelSize(320, 200));
+        using (var context = bitmap.CreateDrawingContext())
+        {
+            context.FillRectangle(new SolidColorBrush(color), new Rect(0, 0, 320, 200));
+            context.FillRectangle(Brushes.White, new Rect(24, 24, 160, 18));
+            context.FillRectangle(Brushes.White, new Rect(24, 60, 272, 90));
+        }
+
+        bitmap.Save(path, PngBitmapEncoderOptions.Default);
+        return path;
+    }
 
     /// <summary>Opens a run from its row once it is in the list, as the user does: a run is not brought into view by itself, not even one just started.</summary>
     private static async Task<RunViewModel> Open(PageViewModel page, Func<RunViewModel, bool> which, string what)

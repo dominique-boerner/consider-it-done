@@ -51,14 +51,17 @@ public sealed class Prompts(RunStore store, string repoRoot)
 public static partial class Texts
 {
     /// <summary>The requirements as agreed with the user: what the implementer and the reviewer both work from.</summary>
+    /// <param name="images">The full paths of the images that came with the task; they follow it.</param>
     public static string Requirements(
         string task,
         AnalysisResult analysis,
         IReadOnlyList<(string Question, string Answer)> clarifications,
-        IReadOnlyList<AnalysisQuestion> unanswered)
+        IReadOnlyList<AnalysisQuestion> unanswered,
+        IReadOnlyList<string>? images = null)
     {
         var text = new StringBuilder();
         text.AppendLine("### Task, as the user wrote it").AppendLine().AppendLine(task.Trim()).AppendLine();
+        if (Images(images ?? []) is { Length: > 0 } attached) text.AppendLine(attached.Trim().ReplaceLineEndings()).AppendLine();
         text.AppendLine("### Understanding").AppendLine().AppendLine(analysis.Understanding.Trim()).AppendLine();
 
         if (clarifications.Count > 0)
@@ -91,6 +94,23 @@ public static partial class Texts
             "Not clarified (the implementer decides and records the decision)",
             unanswered.Select(q => q.Question).ToList());
         return text.ToString().TrimEnd() + "\n";
+    }
+
+    /// <summary>
+    /// The images that came with the task, as an agent reads them below it: where they are, and that
+    /// it looks at each. Empty without images. They are read on demand, so that they cost only where
+    /// they are looked at, and stay there for every later session.
+    /// </summary>
+    public static string Images(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return "";
+        var text = new StringBuilder("\n\n### Images attached to the task\n\n");
+        text.AppendLine(
+            "The user attached these images, such as mockups of what is wanted. Look at each with the Read tool: "
+            + "they are part of the task. They lie outside the repository and are not part of the change, so do not "
+            + "copy them into it unless the task asks for that.").AppendLine();
+        foreach (var path in paths) text.AppendLine($"- {path}");
+        return text.ToString().ReplaceLineEndings("\n").TrimEnd() + "\n";
     }
 
     public static string Answers(IReadOnlyList<AnalysisQuestion> questions, IReadOnlyList<string> answers)
