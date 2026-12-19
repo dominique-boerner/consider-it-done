@@ -32,8 +32,10 @@ Do not commit or push; the pipeline commits.
 - Pictures you look at to check a fix go into {{pictures}} and its `pictures.json`, as in your
   implementation.
 - `acceptance_tests`: where you added or changed the test that proves an acceptance criterion,
-  guards against a threat or checks a criterion of accessibility,
+  guards against a threat, checks a criterion of accessibility or counts the work of a hot path,
   such as for a finding that it had none, that criterion with its `test`, as in your
   implementation. Only those; empty otherwise.
+- `measurements`: where a fix changed a hot path, its time before and after, as in your
+  implementation. Empty otherwise.
 - `verification`: what you built and which tests ran when, near a fix or the whole suite, and
   with what result.

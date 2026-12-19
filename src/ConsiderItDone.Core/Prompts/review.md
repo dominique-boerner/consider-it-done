@@ -35,7 +35,12 @@ broken by it.
   change, going through the outermost layer the tests reach, unless the implementer says above
   why none can. Read each test it names. Such a finding is `blocking`, and names the criterion.
   So is a threat of the requirements without a test that tries the attack, and a criterion of
-  accessibility without a test, unless the implementer says why only a person can check it.
+  accessibility without a test, unless the implementer says why only a person can check it, and
+  a hot path without a test that counts its work.
+- Cost, wherever the change touches a hot path or code that runs often: work that grows with the
+  data, such as a query or a file read per item, reading everything on every tick, a loop in a
+  loop over lists that grow, a list without paging. Such a finding names the size at which it
+  hurts, such as "with 500 runs, 500 files are read every second".
 - Security, wherever the change takes something from outside: injection (into a shell, SQL, a
   script, a page or the prompt of an agent); secrets in logs, errors, addresses or the output of
   a command; a missing check of who may do something; a path that leads out of the folder it must

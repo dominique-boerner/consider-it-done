@@ -2043,6 +2043,16 @@
                                                                             </ItemsControl.ItemTemplate>
                                                                         </ItemsControl>
                                                                     </StackPanel>
+                                                                    <StackPanel x:Name="PlanHotPaths" Spacing="2" IsVisible="{Binding HasHotPaths}">
+                                                                        <TextBlock Text="HOT PATHS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding HotPaths}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <TextBlock FontSize="13" Margin="0,2" TextWrapping="Wrap" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
                                                                     <StackPanel x:Name="PlanAccessibility" Spacing="2" IsVisible="{Binding HasAccessibility}">
                                                                         <TextBlock Text="ACCESSIBILITY" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
                                                                         <ItemsControl ItemsSource="{Binding Accessibility}">
