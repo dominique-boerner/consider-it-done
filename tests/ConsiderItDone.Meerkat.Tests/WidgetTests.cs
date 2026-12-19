@@ -139,6 +139,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("DECISIONS\nOne file for the greeting, not a line in README.md.", window.Texts());
         Assert.Contains("ACCEPTANCE CRITERIA\nA1. When the run is done, then greeting.txt says hello.", window.Texts());
         Assert.Contains("THREATS\nT1. A greeting that runs a command, through the greeting, against the machine. Protection: written as data. Test: a hostile greeting runs nothing", window.Texts());
+        Assert.Contains("ACCESSIBILITY\nW1. 4.1.2 Name, role, value: the greeting is read out by its text", window.Texts());
         Assert.DoesNotContain("implementation", _agent.Calls);
 
         // The notes for the implementer are folded away, and open on a click.
@@ -904,7 +905,7 @@ public sealed class WidgetTests : IDisposable
             .GetVisualDescendants().OfType<TextBlock>().Single(text => text.Classes.Contains("dot"));
         Assert.True(dot.IsEffectivelyVisible);
         Assert.Equal(Icons.Dot, dot.Text);
-        Assert.True(dot.TryFindResource("Overlay.Warning", dot.ActualThemeVariant, out var warning));
+        Assert.True(dot.TryFindResource("Cid.WarningText", dot.ActualThemeVariant, out var warning));
         Assert.Same(warning, dot.Foreground);
 
         window.Close();
@@ -1578,15 +1579,17 @@ public sealed class WidgetTests : IDisposable
         var pillTexts = pill.Texts();
         Assert.Contains("18%", pillTexts);
         Assert.Contains("42m", pillTexts);
+        // Its text in the colour of danger for text, which keeps its contrast in either look; its edge in the theme's.
         Assert.True(pill.TryFindResource("Overlay.Danger", pill.ActualThemeVariant, out var danger));
+        Assert.True(pill.TryFindResource("Cid.DangerText", pill.ActualThemeVariant, out var dangerText));
         Assert.True(pill.TryFindResource("Overlay.DangerSurface", pill.ActualThemeVariant, out var dangerSurface));
-        Assert.Same(danger, pill.Foreground);
+        Assert.Same(dangerText, pill.Foreground);
         Assert.Same(danger, pill.BorderBrush);
         Assert.Same(dangerSurface, pill.Background);
-        Assert.Same(danger, pill.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "18%").Foreground);
+        Assert.Same(dangerText, pill.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "18%").Foreground);
         var meter = pill.GetVisualDescendants().OfType<Meter>().Single();
         Assert.Equal(0.18, meter.Value, 6);
-        Assert.Same(danger, meter.Fill);
+        Assert.Same(dangerText, meter.Fill);
         AssertIconsFromTheFont(window);
 
         // Its menu has the session and the week, each in its own color, with when it starts anew, and when the numbers came in.
@@ -1604,8 +1607,9 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("84% left", menuTexts);
         Assert.Contains($"Resets {week.ToLocalTime().ToString("ddd HH:mm", CultureInfo.InvariantCulture)}", menuTexts);
         Assert.True(card.TryFindResource("Overlay.Success", card.ActualThemeVariant, out var success));
-        Assert.Same(danger, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "18% left").Foreground);
-        Assert.Same(success, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "84% left").Foreground);
+        Assert.True(card.TryFindResource("Cid.SuccessText", card.ActualThemeVariant, out var successText));
+        Assert.Same(dangerText, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "18% left").Foreground);
+        Assert.Same(successText, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "84% left").Foreground);
         Assert.Equal(new[] { danger, success }, card.GetVisualDescendants().OfType<Meter>().Select(bar => (object?)bar.Fill));
         Headless.Picture(window, "usage");
         pill.IsChecked = false;
@@ -1758,9 +1762,10 @@ public sealed class WidgetTests : IDisposable
         _store.SaveUsage(new PlanUsage(new UsageWindow(0.3, session), new UsageWindow(0.85, week), now.AddMinutes(-5)));
         await Headless.Until(() => card.Texts().Contains("Weekly"), "the week");
         Assert.True(card.TryFindResource("Overlay.Success", card.ActualThemeVariant, out var success));
+        Assert.True(card.TryFindResource("Cid.SuccessText", card.ActualThemeVariant, out var successText));
         Assert.Contains("100% left", card.Texts());
         Assert.Contains($"Reset {week.ToLocalTime().ToString("ddd HH:mm", CultureInfo.InvariantCulture)}", card.Texts());
-        Assert.Same(success, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "100% left").Foreground);
+        Assert.Same(successText, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "100% left").Foreground);
         var weekly = card.GetVisualDescendants().OfType<Meter>().Where(bar => bar.IsEffectivelyVisible).Last();
         Assert.Equal(1, weekly.Value, 6);
         Assert.Same(success, weekly.Fill);
@@ -1773,9 +1778,10 @@ public sealed class WidgetTests : IDisposable
         _store.SaveUsage(new PlanUsage(new UsageWindow(0.7, session), null, now.AddMinutes(-1)));
         await Headless.Until(() => pill.Texts().Contains("30%"), "the session at 30 %");
         Assert.True(pill.TryFindResource("Overlay.Warning", pill.ActualThemeVariant, out var warning));
+        Assert.True(pill.TryFindResource("Cid.WarningText", pill.ActualThemeVariant, out var warningText));
         Assert.True(pill.TryFindResource("Overlay.WarningSurface", pill.ActualThemeVariant, out var warningSurface));
         Assert.Equal(UsageLevel.Fine, page.Usage.Week.Level);
-        Assert.Same(warning, pill.Foreground);
+        Assert.Same(warningText, pill.Foreground);
         Assert.Same(warning, pill.BorderBrush);
         Assert.Same(warningSurface, pill.Background);
 
@@ -1819,7 +1825,7 @@ public sealed class WidgetTests : IDisposable
             Assert.True(page.Runs.Single().IsActive);
 
             // Under the pointer it dims a little and keeps its color; its tip says what it is.
-            Assert.True(pill.TryFindResource("Overlay.Danger", pill.ActualThemeVariant, out var danger));
+            Assert.True(pill.TryFindResource("Cid.DangerText", pill.ActualThemeVariant, out var danger));
             Assert.Equal("Usage of your Claude plan", ToolTip.GetTip(pill));
             window.MouseMove(pill.TranslatePoint(new Point(pill.Bounds.Width / 2, pill.Bounds.Height / 2), window)!.Value);
             Headless.Settle();
@@ -1896,16 +1902,17 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(variant, pill.ActualThemeVariant);
 
         // Each level of the session, with the week a level apart, as one sets them by hand in usage.json.
-        (double Used, string Left, string Color, string Surface, string Name)[] levels =
+        // Text takes the colours for text, which keep their contrast in either look; edges and bars keep the theme's.
+        (double Used, string Left, string Color, string Text, string Surface, string Name)[] levels =
         [
-            (0.85, "15", "Overlay.Danger", "Overlay.DangerSurface", "danger"),
-            (0.65, "35", "Overlay.Warning", "Overlay.WarningSurface", "warning"),
-            (0.45, "55", "Overlay.Accent", "Overlay.Hover", "neutral"),
-            (0.1, "90", "Overlay.Success", "Overlay.SuccessSurface", "fine"),
+            (0.85, "15", "Overlay.Danger", "Cid.DangerText", "Overlay.DangerSurface", "danger"),
+            (0.65, "35", "Overlay.Warning", "Cid.WarningText", "Overlay.WarningSurface", "warning"),
+            (0.45, "55", "Overlay.Accent", "Overlay.Accent", "Overlay.Hover", "neutral"),
+            (0.1, "90", "Overlay.Success", "Cid.SuccessText", "Overlay.SuccessSurface", "fine"),
         ];
         for (var i = 0; i < levels.Length; i++)
         {
-            var (used, left, color, surface, name) = levels[i];
+            var (used, left, color, text, surface, name) = levels[i];
             var week = levels[(i + 2) % levels.Length];
             var now = DateTimeOffset.Now;
             WriteUsage($$"""
@@ -1918,20 +1925,22 @@ public sealed class WidgetTests : IDisposable
             await Headless.Until(() => pill.Texts().Contains($"{left}%"), $"the session at {left} %");
 
             Assert.True(pill.TryFindResource(color, variant, out var brush));
+            Assert.True(pill.TryFindResource(text, variant, out var textBrush));
             Assert.True(pill.TryFindResource(surface, variant, out var tint));
             Assert.True(pill.TryFindResource(week.Color, variant, out var weekBrush));
-            Assert.Same(brush, pill.Foreground);
+            Assert.True(pill.TryFindResource(week.Text, variant, out var weekText));
+            Assert.Same(textBrush, pill.Foreground);
             Assert.Same(brush, pill.BorderBrush);
             Assert.Same(tint, pill.Background);
-            Assert.Same(brush, pill.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == $"{left}%").Foreground);
-            Assert.Same(brush, pill.GetVisualDescendants().OfType<Meter>().Single().Fill);
+            Assert.Same(textBrush, pill.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == $"{left}%").Foreground);
+            Assert.Same(textBrush, pill.GetVisualDescendants().OfType<Meter>().Single().Fill);
 
             pill.IsChecked = true;
             Headless.Settle();
             var card = menu.Child!;
             Assert.Equal(variant, card.ActualThemeVariant);
-            Assert.Same(brush, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == $"{left}% left").Foreground);
-            Assert.Same(weekBrush, card.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == $"{week.Left}% left").Foreground);
+            Assert.Same(textBrush, card.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == $"{left}% left").Foreground);
+            Assert.Same(weekText, card.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == $"{week.Left}% left").Foreground);
             Assert.Equal(new[] { brush, weekBrush }, card.GetVisualDescendants().OfType<Meter>().Select(bar => (object?)bar.Fill));
             Headless.Picture(window, $"usage-{name}-{look.ToLowerInvariant()}");
             pill.IsChecked = false;
@@ -1942,7 +1951,7 @@ public sealed class WidgetTests : IDisposable
         var then = DateTimeOffset.Now.AddMinutes(-3);
         WriteUsage($$"""{ "session": { "used": 0.85, "resets_at": "{{then:O}}" }, "reported_at": "{{then.AddMinutes(-30):O}}" }""");
         await Headless.Until(() => !page.Usage.HasWeek, "the report without a week");
-        Assert.True(pill.TryFindResource("Overlay.Success", variant, out var success));
+        Assert.True(pill.TryFindResource("Cid.SuccessText", variant, out var success));
         Assert.Contains("100%", pill.Texts());
         Assert.DoesNotContain("·", pill.Texts());
         Assert.Same(success, pill.Foreground);
@@ -2270,6 +2279,50 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Implementer", ((AgentMessage)run.Conversation.Items[^1]).Name);
         Headless.Picture(window, "chat-follow-up");
 
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Theory]
+    [InlineData("Dark")]
+    [InlineData("Light")]
+    public Task Every_control_has_a_name_for_screen_readers_and_every_text_keeps_its_contrast_on_the_way_through_a_run(string look) => Headless.Run(async () =>
+    {
+        var variant = look == "Light" ? ThemeVariant.Light : ThemeVariant.Dark;
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, width: 900);
+        window.RequestedThemeVariant = variant;
+        // The shell lays the surface of its theme behind the page.
+        window.Background = widget.View.TryFindResource("Overlay.Surface", variant, out var surface) ? (IBrush)surface! : null;
+        var page = widget.Page;
+        var found = new List<string>();
+        void Check(string where)
+        {
+            Headless.Settle();
+            found.AddRange(Accessibility.Unnamed(window).Select(what => $"{where}: no name: {what}"));
+            found.AddRange(Accessibility.Faint(window, variant).Select(what => $"{where}: {what}"));
+        }
+
+        Check("the empty page");
+        page.TaskText = "Add a greeting";
+        page.Start.Execute(null);
+        var run = await Open(page, started => started.Prompt is QuestionsPrompt, "the question of the analyst");
+        Check("the question");
+        ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        Check("the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        Check("the pull request");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
+        Check("the end");
+        page.NewRun();
+        Check("the list of runs");
+
+        Assert.True(found.Count == 0, string.Join("\n", found.Distinct()));
         window.Close();
         await widget.StopAsync(default);
     });

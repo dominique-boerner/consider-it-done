@@ -31,8 +31,8 @@ Do not commit or push; the pipeline commits.
 - `assumptions`: new ones you made while fixing, if any.
 - Pictures you look at to check a fix go into {{pictures}} and its `pictures.json`, as in your
   implementation.
-- `acceptance_tests`: where you added or changed the test that proves an acceptance criterion
-  or guards against a threat,
+- `acceptance_tests`: where you added or changed the test that proves an acceptance criterion,
+  guards against a threat or checks a criterion of accessibility,
   such as for a finding that it had none, that criterion with its `test`, as in your
   implementation. Only those; empty otherwise.
 - `verification`: what you built and which tests ran when, near a fix or the whole suite, and

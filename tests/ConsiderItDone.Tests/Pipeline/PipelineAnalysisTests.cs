@@ -374,7 +374,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("`acceptance_tests`: where you added or changed the test that proves an acceptance criterion", Flat("fix"));
         Assert.Contains("Such a finding is `blocking`, and names the criterion.", Flat("review"));
         var report = Flat("report");
-        Assert.Contains("`## Acceptance criteria`: only where the requirements have criteria or threats", report);
+        Assert.Contains("`## Acceptance criteria`: only where the requirements have criteria, threats or criteria of accessibility", report);
         Assert.Contains("Where the requirements have acceptance criteria, that is the criteria without a test, each with why it needs a person, and nothing else.", report);
         Assert.Contains("\"acceptance\"", Schemas.Analysis);
         Assert.Contains("\"acceptance_tests\"", Schemas.Implementation);
@@ -412,6 +412,61 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         var review = agent.Calls.First(call => call.Name == "review").Prompt.ReplaceLineEndings("\n");
         Assert.Contains("## How the implementer says each acceptance criterion and each threat is tested\n\n- T1 is tested by tests/GreetingTests.cs: A_hostile_greeting_runs_nothing", review);
         Assert.Contains("Threat T1 is tested by tests/GreetingTests.cs: A_hostile_greeting_runs_nothing", _store.ReadJournal(state.Id).Select(entry => entry.Text));
+    }
+
+    [Fact]
+    public async Task Each_criterion_of_accessibility_goes_to_the_user_the_implementer_and_the_reviewer_with_the_test_that_checks_it()
+    {
+        var agent = new FakeAgent
+        {
+            Acceptance = ["When the run is done, then the page greets"],
+            Accessibility = ["1.4.3 Contrast: the greeting keeps 4.5:1 in the light and the dark look, computed in a test", "  ", "4.1.2 Name, role, value: the button that closes the greeting is named"],
+            AcceptanceTests =
+            [
+                new AcceptanceTest { Criterion = "A1", Test = "tests/GreetingTests.cs: The_page_greets" },
+                new AcceptanceTest { Criterion = "W1", Test = "tests/GreetingTests.cs: The_greeting_keeps_its_contrast" },
+                new AcceptanceTest { Criterion = "W2", Untested = "only a screen reader tells whether the name is read" },
+            ],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        const string first = "W1. 1.4.3 Contrast: the greeting keeps 4.5:1 in the light and the dark look, computed in a test";
+        const string second = "W2. 4.1.2 Name, role, value: the button that closes the greeting is named";
+        var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
+        Assert.Contains($"Accessibility:\n{first}\n{second}", plan);
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
+        Assert.Contains($"### Accessibility (WCAG 2.1 AA), each criterion with how it is checked\n\n{first}\n{second}", requirements);
+        var review = agent.Calls.First(call => call.Name == "review").Prompt.ReplaceLineEndings("\n");
+        Assert.Contains(
+            "## How the implementer says each acceptance criterion and each criterion of accessibility is tested\n\n"
+            + "- A1 is tested by tests/GreetingTests.cs: The_page_greets\n"
+            + "- W1 is tested by tests/GreetingTests.cs: The_greeting_keeps_its_contrast\n"
+            + "- W2 has no test: only a screen reader tells whether the name is read",
+            review);
+        var journal = _store.ReadJournal(state.Id).Select(entry => entry.Text).ToList();
+        Assert.Contains("Accessibility criterion W1 is tested by tests/GreetingTests.cs: The_greeting_keeps_its_contrast", journal);
+        Assert.Contains("Accessibility criterion W2 has no test: only a screen reader tells whether the name is read", journal);
+    }
+
+    [Fact]
+    public void The_agents_are_asked_for_the_criteria_of_accessibility_a_test_for_each_and_a_look_for_controls_without_a_name()
+    {
+        static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
+        var analysis = Flat("analysis");
+        Assert.Contains("`accessibility`: empty unless the change touches a user interface", analysis);
+        Assert.Contains("A change to a command line, a server or a library has none.", analysis);
+        var implementation = Flat("implementation");
+        Assert.Contains("For each criterion of accessibility of the requirements (W1, W2, …)", implementation);
+        Assert.Contains("axe-core through Playwright (`@axe-core/playwright`) or `jest-axe`", implementation);
+        Assert.Contains("computed from the colours, not judged from a picture", implementation);
+        var review = Flat("review");
+        Assert.Contains("a control without a name for screen readers (a button that shows only an icon), colour as the only signal, a keyboard trap", review);
+        Assert.Contains("and a criterion of accessibility without a test, unless the implementer says why only a person can check it.", review);
+        Assert.Contains("Of accessibility, only a test with a real screen reader is a step (NVDA or Narrator on Windows, VoiceOver on macOS)", Flat("report"));
+        Assert.Contains("\"accessibility\"", Schemas.Analysis);
     }
 
     [Fact]
@@ -461,6 +516,9 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.DoesNotContain("{{security}}", review);
         Assert.DoesNotContain("each threat is tested", review);
         Assert.DoesNotContain("Threats", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.DoesNotContain("Accessibility", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.DoesNotContain("criterion of accessibility is tested", review);
+        Assert.DoesNotContain("Accessibility:", Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text);
         Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal));
     }
 
@@ -475,7 +533,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         var review = Flat("review");
         Assert.Contains("injection (into a shell, SQL, a script, a page or the prompt of an agent)", review);
         Assert.Contains("Such a finding names the concrete input that does harm, and is `blocking`.", review);
-        Assert.Contains("So is a threat of the requirements without a test that tries the attack.", review);
+        Assert.Contains("So is a threat of the requirements without a test that tries the attack,", review);
         Assert.Contains("Where the journal has `Security scan` notes, the line also says which scanners ran and what they found.", Flat("report"));
         Assert.Contains("\"threats\"", Schemas.Analysis);
     }

@@ -33,7 +33,7 @@
                 <Setter Property="FontWeight" Value="SemiBold" />
             </Style>
             <Style Selector="^.danger">
-                <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+                <Setter Property="Foreground" Value="{DynamicResource Cid.DangerText}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
             </Style>
         </ControlTheme>
@@ -88,7 +88,7 @@
             <Setter Property="FontFamily" Value="{DynamicResource Overlay.MonoFont}" />
         </Style>
         <Style Selector="Button.danger">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.DangerText}" />
         </Style>
         <!-- A card as the options below are in, so that the section reads as part of the same page. -->
         <Style Selector="Border.card">
@@ -195,7 +195,7 @@
                                                    TextWrapping="Wrap"
                                                    FontSize="11"
                                                    Margin="0,10,0,0"
-                                                   Foreground="{DynamicResource Overlay.Danger}"
+                                                   Foreground="{DynamicResource Cid.DangerText}"
                                                    IsVisible="{Binding HasStatus}" />
 
                                         <DockPanel Margin="0,14,0,0" IsVisible="{Binding !IsRemoving}">
@@ -251,7 +251,7 @@
                            Margin="0,0,0,11"
                            FontSize="12"
                            TextWrapping="Wrap"
-                           Foreground="{DynamicResource Overlay.Danger}"
+                           Foreground="{DynamicResource Cid.DangerText}"
                            IsVisible="{Binding HasError}" />
             </StackPanel>
         </Border>
@@ -295,7 +295,7 @@
                     <TextBlock Margin="0,4,0,0"
                                FontSize="12"
                                TextWrapping="Wrap"
-                               Foreground="{DynamicResource Overlay.Danger}"
+                               Foreground="{DynamicResource Cid.DangerText}"
                                Text="{Binding LinkError}"
                                IsVisible="{Binding HasLinkError}" />
                 </StackPanel>

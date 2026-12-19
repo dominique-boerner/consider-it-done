@@ -15,6 +15,7 @@ public partial class CidView : UserControl
     public CidView()
     {
         InitializeComponent();
+        Resources.MergedDictionaries.Add(new CidColors());
 
         // Over a card or a button the pointer belongs to them, so the dots behind follow it on the way down, whoever handles it.
         AddHandler(PointerMovedEvent, (_, e) => Dots.Pointer = e.GetPosition(Dots), RoutingStrategies.Tunnel, handledEventsToo: true);

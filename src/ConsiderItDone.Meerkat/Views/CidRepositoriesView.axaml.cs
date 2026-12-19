@@ -9,6 +9,7 @@ public partial class CidRepositoriesView : UserControl
     public CidRepositoriesView()
     {
         InitializeComponent();
+        Resources.MergedDictionaries.Add(new CidColors());
 
         // The file is edited elsewhere; coming back to the window shows what it says now.
         AttachedToVisualTree += (_, _) =>

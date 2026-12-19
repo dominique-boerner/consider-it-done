@@ -317,6 +317,7 @@ public sealed class CommandsTests : IDisposable
             Plan = ["Write greeting.txt"],
             Acceptance = ["When the run is done, then greeting.txt says hello"],
             Threats = [new Threat { Asset = "the machine", Entry = "the greeting", Attack = "A greeting that runs a command", Protection = "written as data", Test = "a hostile greeting runs nothing" }],
+            Accessibility = ["1.4.3 Contrast: the greeting keeps 4.5:1"],
             Notes = ["Use File.WriteAllText in the root", "No test: the file is data"],
             Files = ["README.md: says where such files go"],
         };
@@ -343,6 +344,8 @@ public sealed class CommandsTests : IDisposable
         Assert.Contains("A1. When the run is done, then greeting.txt says hello", text);
         Assert.True(text.IndexOf("Threats", StringComparison.Ordinal) is var threats && threats > text.IndexOf("A1. When", StringComparison.Ordinal), text);
         Assert.Contains("T1. A greeting that runs a command, through the greeting,", text);
+        Assert.True(text.IndexOf("Accessibility", StringComparison.Ordinal) is var accessibility && accessibility > threats, text);
+        Assert.Contains("W1. 1.4.3 Contrast: the greeting keeps 4.5:1", text);
         Assert.Contains("Details for the implementer: 2 notes, shown on request.", text);
         Assert.True(asked >= 0 && shown > asked, text);
         Assert.Contains("README.md: says where such files go", text[shown..]);
