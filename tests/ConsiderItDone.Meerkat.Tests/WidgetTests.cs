@@ -585,6 +585,19 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public void What_the_review_of_the_fixes_after_the_review_left_for_the_pull_request_stands_out_with_its_count()
+    {
+        // As the pipeline ends the review where its last round, of the fixes after it, left minor findings.
+        var review = new StageRow(StageId.Review);
+        review.Update(new StageState { Id = StageId.Review, Status = StageStatus.Done, Round = 2, Detail = "1 minor finding in the fixes after the review, for the pull request" }, frozen: false);
+        Assert.Equal(("Review ×2 · 1", StageMark.Bubble, true), (review.Caption, review.Mark, review.IsNoted));
+
+        // Where it left nothing, the stage is checked off.
+        review.Update(new StageState { Id = StageId.Review, Status = StageStatus.Done, Round = 2, Detail = "no findings in the fixes after the review" }, frozen: false);
+        Assert.Equal(("Review ×2", StageMark.Check, true), (review.Caption, review.Mark, review.IsGood));
+    }
+
+    [Fact]
     public Task A_finished_run_tells_its_history_as_a_conversation_with_its_decisions_standing_out() => Headless.Run(async () =>
     {
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Plugins: the page of a plugin names what it can do", default);
@@ -2370,7 +2383,7 @@ public sealed class WidgetTests : IDisposable
 
         // What the agents are told can be opened too. A copy nobody changed is no text of the user's.
         var analyst = repositories.Instructions[0];
-        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer, from the second round", "Implementer, after a review", "Implementer, at your word", "Implementer, catching up", "Reporter"],
+        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer, from the second round", "Implementer, after a review", "Reviewer, of the fixes after the review", "Implementer, at your word", "Implementer, catching up", "Reporter"],
             repositories.Instructions.Select(instruction => instruction.Name));
         Assert.Equal("built in", analyst.State);
         var copy = analyst.Ensure();

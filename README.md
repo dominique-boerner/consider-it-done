@@ -56,7 +56,13 @@ the next is a document, never a memory.
    with a reason; a new reviewer, again without history of its own, checks the result. After
    three rounds (configurable) the open findings come to you. The reviewer also sees the size
    and the last 30 days of history of every file in the diff, and reports code added where it
-   does not belong, such as one more line in a list that grows with every change.
+   does not belong, such as one more line in a list that grows with every change. Once the
+   review has passed, what it left goes to the implementer as well: its minor findings
+   (`fix_minor_findings`) and the faults the tests did not notice. A last reviewer then checks
+   only what the implementer changed for them: whether each change does what its finding asked,
+   and whether it breaks anything around it. Its blocking findings go back to the implementer as
+   in any round, and count against `max_review_rounds`; its minor ones go to the pull request.
+   Where the implementer changes nothing for them, there is nothing to review again.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open. Retest required keeps only the steps that need a person, each
@@ -377,6 +383,8 @@ Nothing is written into your repository except the branch.
     task.md, requirements.md  what was asked, what was agreed
     attachments/              the images that came with the task, which the agents look at
     review-1.diff, review-1.json, …
+                              what each round of review read and found; the diff of the
+                              review of the fixes after the review holds only those fixes
     history.md                what later reviewers are told of the earlier rounds
     pr.md                     the pull request text
     logs/                     the raw event stream of every agent

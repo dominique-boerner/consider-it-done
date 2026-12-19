@@ -74,6 +74,7 @@ would say them to a colleague.
   implementer refused, a fault the tests do not notice that was refused or never handed on,
   a fault the implementer says it fixed that the tests still do not notice when tried again or
   that could not be tried again,
+  a finding of the review of the fixes after the review, which was left for the pull request,
   a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product. Leave the section
   out when there is nothing; most runs have nothing.
 
@@ -89,6 +90,9 @@ Rules:
   one bullet of `## Changes` says so, so that it is seen without unfolding the journal.
 - State only what the journal, the implementer or the code supports. If nothing says a test
   was run, do not say it was. Do not smooth over what is open.
+- Where the journal says that the fixes after the review were reviewed, they are not
+  unreviewed: do not say they were. What that last review left is a known issue; the fixes
+  themselves are not.
 - You did none of the work you report. Where the journal or the implementer says "I", write
   who it was.
 - Name a type or a file only where the reader needs it to find the place.
