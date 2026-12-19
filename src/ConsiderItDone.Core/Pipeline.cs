@@ -1324,23 +1324,26 @@ public sealed class Pipeline
                     $"The fixes after the review were reviewed in round {round}: "
                     + (left == 0 ? "nothing found." : $"nothing blocks; {Count(left, "minor finding")} left for the pull request.")
                     + $" {review.Summary.Trim()}".TrimEnd());
+                // Each says what it keeps open: it is read without the finding it refers to, as a
+                // point left open that can be handed on from Meerkat.
                 foreach (var finding in review.Findings)
                 {
                     Journal(
                         StageId.Review,
                         JournalKind.Open,
-                        "This finding of the review of the fixes after the review was not handed to the implementer; it is left for the pull request.",
+                        $"Left for the pull request by the review of the fixes after the review, not handed to the implementer: {Texts.Finding(finding)}",
                         finding.Id);
                 }
 
-                var found = left == 0 ? "no findings" : Count(left, "minor finding");
+                // The count comes first, where Meerkat reads how many findings the review left open.
+                var found = (left == 0 ? "no findings" : Count(left, "minor finding")) + " in the fixes after the review";
                 if (Inbox.HasMail)
                 {
-                    End(StageId.Review, StageStatus.Pending, $"fixes after the review: {found}; you asked for more");
+                    End(StageId.Review, StageStatus.Pending, $"{found}; you asked for more");
                     continue;
                 }
 
-                End(StageId.Review, StageStatus.Done, $"fixes after the review: {(left == 0 ? found : $"{found}, for the pull request")}");
+                End(StageId.Review, StageStatus.Done, left == 0 ? found : $"{found}, for the pull request");
                 return;
             }
 

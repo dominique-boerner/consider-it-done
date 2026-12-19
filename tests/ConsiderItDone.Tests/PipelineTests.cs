@@ -228,12 +228,17 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(journal, e => e is { Kind: JournalKind.Note }
             && e.Text == "The fixes after the review were reviewed in round 2: nothing blocks; 1 minor finding left for the pull request. Read the fixes.");
         Assert.Contains(journal, e => e is { Kind: JournalKind.Finding, Ref: "R2-1" });
-        Assert.Contains(journal, e => e is { Kind: JournalKind.Open, Ref: "R2-1" });
+        // Each says what it keeps open, as it is read without the finding where a point left open is handed on.
+        Assert.Contains(journal, e => e is { Kind: JournalKind.Open, Ref: "R2-1" }
+            && e.Text == "Left for the pull request by the review of the fixes after the review, not handed to the implementer: "
+            + "[minor] greeting.txt: Short of its finding. The test checks only the first line.");
         Assert.DoesNotContain(journal, e => e is { Kind: JournalKind.Fixed or JournalKind.Rejected, Ref: "R2-1" });
         Assert.DoesNotContain(journal, e => e.Text.Contains("not reviewed again"));
         Assert.Contains("Review / Open (R2-1)", agent.Calls.Single(c => c.Name == "report").Prompt);
+
+        // The count comes first in what the stage says, where Meerkat reads how many findings are left open.
         Assert.Equal(
-            (StageStatus.Done, "fixes after the review: 1 minor finding, for the pull request", 2),
+            (StageStatus.Done, "1 minor finding in the fixes after the review, for the pull request", 2),
             (state.Stage(StageId.Review).Status, state.Stage(StageId.Review).Detail, state.Stage(StageId.Review).Round));
     }
 
@@ -319,8 +324,11 @@ public sealed class PipelineTests : IDisposable
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
         var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
         var told = false;
+        (StageStatus, string?)? stood = null;
         agent.During = request =>
         {
+            // How the review stands while what was asked is done.
+            if (request.Prompt.Contains("## What the user asks")) stood = (state.Stage(StageId.Review).Status, state.Stage(StageId.Review).Detail);
             if (request.Name != "review" || !request.Prompt.Contains(FakeAgent.ReviewOfTheFixes) || told) return;
             told = true;
             pipeline.Say("Trim the empty lines.");
@@ -338,6 +346,43 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal([false, true, false, true], reviews.Select(review => review.Prompt.Contains(FakeAgent.ReviewOfTheFixes)));
         Assert.Contains("## Earlier rounds", reviews[2].Prompt);
         Assert.Contains("Asked for by the user:", reviews[2].Prompt);
+
+        // The review is not over while what was asked is done: it goes on after it.
+        Assert.Equal((StageStatus.Pending, "1 minor finding in the fixes after the review; you asked for more"), stood);
+
+        // The last review is told only what went to the implementer after the review passed the second
+        // time, not the rounds and the request before it.
+        Assert.Contains("- R3-1 [minor] greeting.txt: No test", reviews[3].Prompt);
+        Assert.DoesNotContain("R1-1", reviews[3].Prompt);
+        Assert.DoesNotContain("Asked for by the user:", reviews[3].Prompt);
+    }
+
+    [Fact]
+    public async Task Where_only_the_faults_went_to_the_implementer_after_the_review_the_journal_names_only_them()
+    {
+        var agent = new FakeAgent
+        {
+            WritesCode = true,
+            Mutants = TwoMutants(),
+            PassesAtOnce = true,
+            MutantTests = [new MutantTest { File = "tests/SpaceTests.cs", Selector = "SpaceTests" }],
+        };
+        var config = Measuring();
+        config.FixMinorFindings = false;
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns([])).RunAsync(_ct);
+
+        // The minor finding of the review stays where it is; the fault goes, and what the implementer changed for it is reviewed.
+        Assert.Equal(RunStatus.Done, state.Status);
+        var fix = Assert.Single(agent.Calls, call => call.Name == "fix").Prompt;
+        Assert.Contains("- M2 [", fix);
+        Assert.DoesNotContain("R1-1", fix);
+        var last = agent.Calls.Last(call => call.Name == "review").Prompt;
+        Assert.Contains(FakeAgent.ReviewOfTheFixes, last);
+        Assert.Contains("- M2 [minor]", last);
+        Assert.Contains(_store.ReadJournal(state.Id), e => e is { Kind: JournalKind.Note }
+            && e.Text == "The faults the tests did not notice went to the implementer after the review had passed. What it changed for them is reviewed once more, on its own.");
     }
 
     [Fact]
