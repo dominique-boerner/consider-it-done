@@ -21,6 +21,9 @@ Do not commit or push; the pipeline commits.
 
 {{lesson}}
 
+Where a request is about a picture you looked at, it names the picture: look at it again. Pictures
+you look at to check what you did go into {{pictures}} and its `pictures.json`, as before.
+
 ## What to return
 
 The result of a round of fixes:

@@ -1614,6 +1614,30 @@
                                                      IsLit="{Binding #ChatInput.IsFocused}"
                                                      IsSpinning="{Binding IsRunning}">
                                             <DockPanel>
+                                                <!-- The pictures what is written next is about, each to be taken away again. -->
+                                                <ItemsControl x:Name="Replying" DockPanel.Dock="Top" ItemsSource="{Binding Replying}" IsVisible="{Binding IsReplying}" Margin="4,0,0,4">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <WrapPanel />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="vm:ImageFile">
+                                                            <Button Theme="{StaticResource Bare}"
+                                                                    Margin="0,0,8,0"
+                                                                    Click="OnForgetPicture"
+                                                                    ToolTip.Tip="Take it away again"
+                                                                    AutomationProperties.Name="{Binding Name, StringFormat='About {0}; take it away again'}">
+                                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                    <Border Classes="thumbnail">
+                                                                        <Image Source="{Binding Path, Converter={x:Static v:Thumbnails.Large}}" MaxHeight="36" MaxWidth="64" Stretch="Uniform" />
+                                                                    </Border>
+                                                                    <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Name, StringFormat='About {0} ×'}" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
                                                 <Button x:Name="SendButton"
                                                         DockPanel.Dock="Right"
                                                         Theme="{StaticResource Send}"
@@ -1673,6 +1697,44 @@
                                                                 <Border Classes="bubble" Margin="32,0,0,0" HorizontalAlignment="Left">
                                                                     <StackPanel Spacing="8">
                                                                         <v:Prose x:Name="Said" FontSize="13" Folds="True" Text="{Binding Text}" IsVisible="{Binding HasText}" />
+                                                                        <!-- The pictures the agent looked at to check its work, each with what it shows; a click opens one whole, Reply takes it along with what the user writes next. -->
+                                                                        <ItemsControl x:Name="Pictures" ItemsSource="{Binding Pictures}" IsVisible="{Binding HasPictures}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate DataType="vm:ImageFile">
+                                                                                    <StackPanel Spacing="4" Margin="0,4,0,6">
+                                                                                        <Button Theme="{StaticResource Bare}"
+                                                                                                HorizontalAlignment="Left"
+                                                                                                Click="OnImageClick"
+                                                                                                ToolTip.Tip="{Binding Name}"
+                                                                                                AutomationProperties.Name="{Binding Name, StringFormat='Open {0}'}">
+                                                                                            <Border Classes="thumbnail">
+                                                                                                <Panel>
+                                                                                                    <Image x:Name="Picture" Source="{Binding Path, Converter={x:Static v:Thumbnails.Large}}" MaxHeight="200" MaxWidth="400" Stretch="Uniform" />
+                                                                                                    <TextBlock Classes="muted"
+                                                                                                               Margin="10,6"
+                                                                                                               FontSize="12"
+                                                                                                               Text="{Binding Name}"
+                                                                                                               IsVisible="{Binding #Picture.Source, Converter={x:Static ObjectConverters.IsNull}}" />
+                                                                                                </Panel>
+                                                                                            </Border>
+                                                                                        </Button>
+                                                                                        <DockPanel>
+                                                                                            <Button x:Name="ReplyToPicture"
+                                                                                                    DockPanel.Dock="Right"
+                                                                                                    Theme="{StaticResource Bare}"
+                                                                                                    VerticalAlignment="Top"
+                                                                                                    Margin="12,0,0,0"
+                                                                                                    Click="OnReplyToPicture"
+                                                                                                    IsVisible="{Binding $parent[ScrollViewer].DataContext.CanSay}"
+                                                                                                    AutomationProperties.Name="{Binding Name, StringFormat='Reply to {0}'}">
+                                                                                                <TextBlock Classes="muted" FontSize="11.5" Text="Reply" />
+                                                                                            </Button>
+                                                                                            <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding Caption}" IsVisible="{Binding HasCaption}" />
+                                                                                        </DockPanel>
+                                                                                    </StackPanel>
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
                                                                         <!-- What the agent does at this moment, while it works. -->
                                                                         <StackPanel Orientation="Horizontal" IsVisible="{Binding HasStep}">
                                                                             <TextBlock x:Name="Spinner" Classes="spinner" Text="{x:Static vm:Icons.Spinner}" />

@@ -30,6 +30,12 @@ you need cannot be made without it, and do not read the change through.
 
 {{how_to_test}}
 
+## Pictures the agents looked at to check their work
+
+{{pictures}}
+
+They go into the pull request below your text, each with its caption: do not list them again.
+
 ## Commits
 
 {{commits}}
@@ -64,9 +70,10 @@ would say them to a colleague.
   a display, a command the user did not give the implementer leave for). Build them from what
   the implementer says only a person can try, and from the requirements. Keep to what this
   change touches: a step is here because the change could have broken or made what it tries.
-  What the journal's `Tried in the worktree:` notes show as tried is not a step. Of
-  accessibility, only a test with a real screen reader is a step (NVDA or Narrator on Windows,
-  VoiceOver on macOS), where the change matters to one: say what to listen for.
+  What the journal's `Tried in the worktree:` notes show as tried is not a step, and neither
+  is what a picture the agents checked answers: name the picture in the closing line instead.
+  Of accessibility, only a test with a real screen reader is a step (NVDA or Narrator on
+  Windows, VoiceOver on macOS), where the change matters to one: say what to listen for.
   End the section with a closing line, two or three sentences where needed, that says what
   was checked automatically (build, tests) and with what result, what the implementer tried
   in the worktree and what it saw, and what was not run. Where the journal has `Security scan`

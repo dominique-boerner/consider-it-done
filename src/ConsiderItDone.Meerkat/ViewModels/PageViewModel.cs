@@ -641,7 +641,7 @@ public sealed class PageViewModel : Observable
                 run = new RunViewModel(
                     state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl,
                     (r, task, images) => _ = StartFromAsync(r, task, images), NewRun,
-                    (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r), r => _ = CatchUpAsync(r), r => _host.ContinueNow(r.Id));
+                    (r, text, pictures) => _ = SayAsync(r, text, pictures), r => _ = ResumeAsync(r), r => _ = CatchUpAsync(r), r => _host.ContinueNow(r.Id));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
             }
@@ -912,7 +912,8 @@ public sealed class PageViewModel : Observable
     /// What the user wrote to a run, where it belongs: as the answer to what the run asks right now,
     /// to the agent at work, or to a run that is done, which takes it up again.
     /// </summary>
-    internal async Task SayAsync(RunViewModel run, string text)
+    /// <param name="pictures">The pictures of the run it is about; they go to the agent where it is the agent this goes to.</param>
+    internal async Task SayAsync(RunViewModel run, string text, IReadOnlyList<string>? pictures = null)
     {
         switch (run.Prompt)
         {
@@ -933,13 +934,13 @@ public sealed class PageViewModel : Observable
                 return;
         }
 
-        if (_host.Say(run.Id, text)) return;
+        if (_host.Say(run.Id, text, pictures)) return;
         if (run.Kind != RunKind.Done) return;
 
         run.PublishError = "";
         try
         {
-            await _host.ContinueAsync(run.State, text);
+            await _host.ContinueAsync(run.State, text, pictures);
         }
         catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {

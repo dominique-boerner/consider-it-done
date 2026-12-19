@@ -91,6 +91,15 @@ done in the worktree. Every step you try here is one a person does not have to t
 - A user interface: render it headless where the repository can, save its pictures, and look at
   them with the Read tool.
 
+Every picture you look at to check your work goes into this folder, as PNG:
+
+{{pictures}}
+
+List each in `pictures.json` there, as `[{"file": "…", "shows": "…", "checked": "…"}]`: its name
+in that folder, what it shows, and what you checked on it. The user sees them with your answer
+and in the pull request. Where the tests of the repository save pictures to a folder that an
+environment variable names, point it there. At most 20 pictures, of at most 2 MB each.
+
 Where a README, a CLAUDE.md or a contributing guide says how to start or try the product,
 follow it. Use temporary folders and free ports: never the user's own data, configuration or
 accounts, and never a real remote service or tracker. Stop every process you started before
