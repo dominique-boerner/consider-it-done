@@ -385,8 +385,8 @@ public static class Views
                 {
                     JournalKind.Finding or JournalKind.Rejected => "red",
                     JournalKind.Fixed => "green",
-                    JournalKind.Assumption or JournalKind.Deviation or JournalKind.Open => "yellow",
-                    JournalKind.Human or JournalKind.Answer => "aqua",
+                    JournalKind.Assumption or JournalKind.Deviation or JournalKind.Open or JournalKind.Correction => "yellow",
+                    JournalKind.Human or JournalKind.Answer or JournalKind.Wish => "aqua",
                     _ => "grey",
                 };
                 var kind = entry.Kind.ToString().ToLowerInvariant();

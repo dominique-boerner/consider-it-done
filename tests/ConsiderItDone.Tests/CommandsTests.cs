@@ -278,12 +278,71 @@ public sealed class CommandsTests : IDisposable
             lines);
     }
 
+    [Fact]
+    public async Task Stats_says_how_many_runs_of_this_repository_needed_no_correction_and_how_it_went_week_by_week()
+    {
+        var root = Path.GetFullPath(await new Git(_repo).LineAsync(_ct, "rev-parse", "--show-toplevel"));
+        var now = DateTimeOffset.Now;
+        var clean = Ended(root, "Add a greeting", now.AddDays(-1));
+        var corrected = Ended(root, "Add a farewell", now.AddDays(-9), "Kept the result local; nothing was pushed.");
+        _store.AppendJournal(corrected.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Correction, Text = "It says helo.", Ref = "U1" });
+        var old = Ended(root, "Add a welcome", now.AddDays(-2), "Pushed and opened https://example.invalid/pull/8.");
+        _store.AppendJournal(old.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Fixed, Text = "Trimmed it.", Ref = "U1" });
+        var failed = Ended(root, "Add a footer", now.AddDays(-1));
+        failed.Status = RunStatus.Failed;
+        _store.Save(failed);
+
+        // Corrected as well, in another repository: not one of these.
+        var elsewhere = Ended(Path.Combine(_root, "elsewhere"), "Add a header", now.AddDays(-1));
+        _store.AppendJournal(elsewhere.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Correction, Text = "Wrong.", Ref = "U1" });
+
+        var (code, said) = await AtTheConsoleAsync(["stats"], "", width: 200);
+
+        Assert.Equal(0, code);
+        Assert.Contains(_store.RunsDir, said);
+        Assert.Contains("1 of 2 runs needed no correction in the last 30 days: 50%.", said);
+        Assert.Contains("1 run is left out: what was written to it after its end was not told apart", said);
+        Assert.Contains("Not counted, as they did not end done: 1 failed.", said);
+
+        // A row for each week with runs, and one for the 30 days.
+        foreach (var run in new[] { clean, corrected, old })
+            Assert.Contains(RunStats.Monday(run.CreatedAt).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), said);
+        Assert.Contains("30 days", said);
+
+        // The run that was corrected is named, for cid show, and the one of the other repository is not.
+        Assert.Contains("Corrected after their end:", said);
+        Assert.Contains(corrected.Id, said);
+        Assert.DoesNotContain(elsewhere.Id, said);
+        Assert.DoesNotContain(clean.Id, said);
+    }
+
+    /// <summary>A run that ended done, as the pipeline leaves it on disk, with what its journal says at the end.</summary>
+    private RunState Ended(string repository, string task, DateTimeOffset created, string? end = null)
+    {
+        var run = new RunState
+        {
+            Id = $"{created:yyyyMMdd-HHmmss}-{Pipeline.Slug(task)}",
+            Task = task,
+            RepoPath = repository,
+            Status = RunStatus.Done,
+            CreatedAt = created,
+            Stages = Enum.GetValues<StageId>().Select(id => new StageState { Id = id, Status = StageStatus.Done, Round = 1 }).ToList(),
+        };
+        _store.Save(run);
+        if (end is not null)
+            _store.AppendJournal(run.Id, new JournalEntry { Time = created, Stage = StageId.Publish, Kind = JournalKind.Human, Text = end });
+        return run;
+    }
+
     /// <summary>A command of cid in the repository, with someone at the console who answers what it asks; what it said.</summary>
-    private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer)
+    /// <param name="width">How wide the console is; that of a console that is no terminal where none is given.</param>
+    private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer, int? width = null)
     {
         var said = new StringWriter();
         var (console, output, directory) = (AnsiConsole.Console, Console.Out, Directory.GetCurrentDirectory());
-        AnsiConsole.Console = new Answering(said, answer);
+        var answering = new Answering(said, answer);
+        if (width is { } columns) answering.Profile.Width = columns;
+        AnsiConsole.Console = answering;
         Console.SetOut(said);
         Directory.SetCurrentDirectory(_repo);
         Commands.Answering = true;

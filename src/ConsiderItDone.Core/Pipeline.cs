@@ -269,6 +269,7 @@ public sealed class Pipeline
     public Task ContinueAsync(CancellationToken ct) => WorkAsync(
         async () =>
         {
+            _afterEnd = true;
             _state.Status = RunStatus.Running;
             _state.Error = null;
             _state.OwnerPid = Environment.ProcessId;
@@ -353,6 +354,7 @@ public sealed class Pipeline
 
     private async Task UpdateWorkAsync(CancellationToken ct)
     {
+        _afterEnd = true;
         _state.Status = RunStatus.Running;
         _state.Error = null;
         _state.OwnerPid = Environment.ProcessId;
@@ -469,6 +471,10 @@ public sealed class Pipeline
         LoadImplementation();
         LoadMutants();
         LoadHistory();
+
+        // A run that came to its end once before was taken up after it: what the user wrote then
+        // is told apart as it is in a round after the end that nothing cut off.
+        _afterEnd = _store.ReadJournal(_state.Id).Any(Texts.EndsTheRun);
 
         if (stopped is null)
         {
@@ -632,11 +638,15 @@ public sealed class Pipeline
         var responses = fix.Responses.Where(response => response.FindingId.Trim().Length > 0).ToList();
         if (responses.Count > 0)
         {
+            // What the user asked in the round that was cut off, for their words beside what it was.
+            var asked = _afterEnd ? ReadJson<List<Finding>>(AskedFile) ?? [] : [];
             _history.AppendLine("Taken up again after an interruption:");
             foreach (var response in responses)
             {
                 var rejected = Rejected(response);
-                Journal(StageId.Implementation, rejected ? JournalKind.Rejected : JournalKind.Fixed, response.Note, response.FindingId.Trim());
+                var id = response.FindingId.Trim();
+                KeepWhatItWas(response, asked.FirstOrDefault(request => request.Id == id)?.Detail ?? response.Note);
+                Journal(StageId.Implementation, rejected ? JournalKind.Rejected : JournalKind.Fixed, response.Note, id);
                 _history.AppendLine($"- {response.FindingId.Trim()}: Implementer ({(rejected ? "rejected" : "fixed")}): {response.Note.ReplaceLineEndings(" ")}");
             }
 
@@ -833,7 +843,7 @@ public sealed class Pipeline
             {
                 _state.Answer = analysis.Answer.Trim();
                 Chat(StageId.Analysis, ChatKind.Result, _state.Answer, "analysis");
-                Journal(StageId.Analysis, JournalKind.Note, "The task asked for an answer, not for a change: the analyst answered it, and nothing was built.");
+                Journal(StageId.Analysis, JournalKind.Note, Texts.Answered);
                 End(StageId.Analysis, StageStatus.Done, "answered");
                 return requirements;
             }
@@ -856,7 +866,7 @@ public sealed class Pipeline
 
             var feedback = decision.Feedback?.Trim() ?? "";
             Chat(StageId.Analysis, ChatKind.You, feedback);
-            Journal(StageId.Analysis, JournalKind.Human, $"Asked for a change to the plan: {feedback}");
+            Journal(StageId.Analysis, JournalKind.Human, Texts.PlanChange + feedback);
             analysis = await CallAsync<AnalysisResult>(
                 StageId.Analysis,
                 ReadOnly("analysis", "analysis", Texts.PlanFeedback(feedback), Schemas.Analysis, session, resume: true),
@@ -1105,11 +1115,11 @@ public sealed class Pipeline
         var survived = mutants.Where(mutant => mutant.Survived).ToList();
         var invalid = mutants.Count(mutant => mutant.Outcome == MutantOutcome.Invalid);
         var killed = mutants.Count - survived.Count - invalid;
-        var basis = measured ? "measured: the tests were run with each in place" : "estimated by an agent that read the tests; nothing was run";
+        var basis = measured ? Texts.MutationMeasured : Texts.MutationEstimated;
         Journal(
             StageId.Mutation,
             JournalKind.Note,
-            $"Mutation testing ({basis}): {Count(mutants.Count, "fault")} tried, {killed} noticed by the tests, {survived.Count} not noticed"
+            $"{Texts.MutationTesting}{basis}): {Count(mutants.Count, "fault")} tried, {killed} noticed by the tests, {survived.Count} not noticed"
             + (invalid > 0 ? $", {invalid} told nothing" : "") + ".");
         foreach (var mutant in mutants.Where(mutant => mutant.Outcome == MutantOutcome.Invalid))
             Journal(StageId.Mutation, JournalKind.Note, $"Told nothing: {Texts.Mutant(mutant)} {mutant.OutcomeNote}", mutant.Id);
@@ -1519,6 +1529,9 @@ public sealed class Pipeline
             .ToList();
         Begin(StageId.Implementation, requests.Count == 1 ? "doing what you asked" : $"doing {requests.Count} things you asked");
         var before = await _git.LineAsync(ct, "rev-parse", "HEAD");
+
+        // Kept so that a round cut off after the end still has the user's words once it is taken up again.
+        if (_afterEnd) _store.Write(_state.Id, AskedFile, JsonSerializer.Serialize(requests, Json.Indented));
         var fix = await ImplementerCallAsync(
             context => _prompts.Fill("requests", ("context", context), ("requests", Texts.Requests(requests))),
             ct);
@@ -1536,6 +1549,7 @@ public sealed class Pipeline
             }
 
             var rejected = Rejected(response);
+            KeepWhatItWas(response, request.Detail);
             Journal(StageId.Implementation, rejected ? JournalKind.Rejected : JournalKind.Fixed, response.Note, request.Id);
             _history.AppendLine($"  Implementer ({(rejected ? "did not do it" : "did it")}): {response.Note.ReplaceLineEndings(" ")}");
         }
@@ -1587,6 +1601,34 @@ public sealed class Pipeline
 
     /// <summary>What the user asked for after the analysis, counted for the ids U1, U2 and so on.</summary>
     private int _requests;
+
+    /// <summary>
+    /// Whether this round of the run began after its end: what the user writes now is a correction
+    /// or a wish, and cid stats counts the corrections against the run.
+    /// </summary>
+    private bool _afterEnd;
+
+    /// <summary>What the user asked in a round after the end, while the implementer works on it.</summary>
+    private const string AskedFile = "requests.json";
+
+    /// <summary>
+    /// Keeps in the journal what a request the user wrote after the end of the run was, as the
+    /// implementer told it apart: a correction or a wish, under the id of the request and with the
+    /// user's words. Nothing before the end, and nothing where the implementer did not say: cid
+    /// stats then leaves the run out, as one whose corrections cannot be counted.
+    /// </summary>
+    private void KeepWhatItWas(FindingResponse response, string words)
+    {
+        var id = response.FindingId.Trim();
+        if (!_afterEnd || !Texts.IsRequest(id)) return;
+        JournalKind? kind = (response.Kind ?? "").Trim().ToLowerInvariant() switch
+        {
+            "correction" => JournalKind.Correction,
+            "wish" => JournalKind.Wish,
+            _ => null,
+        };
+        if (kind is { } told) Journal(StageId.Implementation, told, Texts.OneLine(words), id);
+    }
 
     // ---- Catching up ------------------------------------------------------------------------
 
@@ -1819,7 +1861,7 @@ public sealed class Pipeline
         if (choice == PublishChoice.KeepLocal)
         {
             Chat(StageId.Publish, ChatKind.Decided, "Keep it local.");
-            Journal(StageId.Publish, JournalKind.Human, "Kept the result local; nothing was pushed.");
+            Journal(StageId.Publish, JournalKind.Human, Texts.KeptLocal);
             End(StageId.Publish, StageStatus.Skipped, "kept local");
             return true;
         }
@@ -1830,7 +1872,7 @@ public sealed class Pipeline
         // The user may have taken a while to decide, and the remote moved on meanwhile.
         if (await CatchUpAsync(ct) == CatchUp.Changed) return ReviewAgain();
         _state.PrUrl = await Publisher.PublishAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct);
-        Journal(StageId.Publish, JournalKind.Human, $"Pushed and opened {_state.PrUrl}.");
+        Journal(StageId.Publish, JournalKind.Human, $"{Texts.PushedAndOpened}{_state.PrUrl}.");
         Chat(StageId.Publish, ChatKind.Note, $"Pushed and opened {_state.PrUrl}.");
         End(StageId.Publish, StageStatus.Done, _state.PrUrl);
         return true;
@@ -2265,7 +2307,7 @@ public sealed class Pipeline
 
         _requests = _store.ReadJournal(_state.Id)
             .Select(entry => entry.Ref)
-            .Where(reference => reference is ['U', _, ..] && reference[1..].All(char.IsAsciiDigit))
+            .Where(Texts.IsRequest)
             .Distinct()
             .Count();
     }
@@ -2396,7 +2438,7 @@ public static class Publisher
             Time = DateTimeOffset.Now,
             Stage = StageId.Publish,
             Kind = JournalKind.Human,
-            Text = $"Pushed and opened {state.PrUrl}.",
+            Text = $"{Texts.PushedAndOpened}{state.PrUrl}.",
         });
         return await QueueReport.TellAsync(store, config, state, queue);
     }

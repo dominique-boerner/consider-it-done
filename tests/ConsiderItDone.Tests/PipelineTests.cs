@@ -1636,6 +1636,11 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "fix", Text: "Trimmed the empty lines." });
         Assert.Contains(_store.ReadJournal(state.Id), entry => entry is { Kind: JournalKind.Fixed, Ref: "U1" });
         Assert.Contains("asked for", File.ReadAllText(Path.Combine(state.WorktreePath, "greeting.txt")));
+
+        // Written while the run worked, it is neither a correction nor a wish: the run had not said done yet.
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        var figures = RunFigures.Read(_store, state);
+        Assert.Equal((0, 0, false), (figures.Corrections, figures.Wishes, figures.NotToldApart));
     }
 
     [Fact]
@@ -1727,6 +1732,125 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(reviewRounds, state.Stage(StageId.Review).Round);
         Assert.False(Directory.Exists(state.WorktreePath));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "fix", Text: "It trims them already, in Tail()." });
+    }
+
+    [Fact]
+    public async Task A_correction_after_the_end_is_kept_in_the_journal_and_counts_against_the_run()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+        Assert.False(RunFigures.Read(_store, _store.Load(state.Id)!).IsCorrected);
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), loaded);
+        again.Say("The greeting is misspelt:\nit says helo.");
+        await again.ContinueAsync(_ct);
+
+        // The round of what the user asked wants to know what each request was.
+        var asked = agent.Calls.Last(call => call.Prompt.Contains("## What the user asks")).Prompt;
+        Assert.Contains("`kind`", asked);
+        Assert.Contains("`correction`: it fixes something the run did wrong", asked);
+        Assert.Contains("`wish`: it asks for something beyond what was agreed", asked);
+        Assert.Contains("Where in doubt, it is a correction.", asked);
+
+        // The implementer called it a correction: the journal keeps it under the request, with the user's words on one line.
+        var told = Assert.Single(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        Assert.Equal(
+            (JournalKind.Correction, StageId.Implementation, "U1", "The greeting is misspelt: it says helo."),
+            (told.Kind, told.Stage, told.Ref, told.Text));
+
+        // And the run counts as one that needed a correction.
+        var figures = RunFigures.Read(_store, _store.Load(state.Id)!);
+        Assert.Equal((1, 0, true, false), (figures.Corrections, figures.Wishes, figures.IsCorrected, figures.IsLeftOut));
+        var stats = RunStats.Read(_store, DateTimeOffset.Now, state.RepoPath);
+        Assert.Equal("0 of 1 run needed no correction in the last 30 days", stats.Sentence);
+    }
+
+    [Fact]
+    public async Task A_wish_after_the_end_does_not_count_against_the_run()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "wish" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), loaded);
+        again.Say("Also say goodbye.");
+        await again.ContinueAsync(_ct);
+
+        var told = Assert.Single(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        Assert.Equal((JournalKind.Wish, "U1", "Also say goodbye."), (told.Kind, told.Ref, told.Text));
+
+        // Told apart, it is no correction: the run needed none.
+        var figures = RunFigures.Read(_store, _store.Load(state.Id)!);
+        Assert.Equal((0, 1, false, false, false), (figures.Corrections, figures.Wishes, figures.NotToldApart, figures.IsCorrected, figures.IsLeftOut));
+        var stats = RunStats.Read(_store, DateTimeOffset.Now, state.RepoPath);
+        Assert.Equal("1 of 1 run needed no correction in the last 30 days", stats.Sentence);
+    }
+
+    [Fact]
+    public async Task A_request_after_the_end_that_the_implementer_does_not_tell_apart_leaves_the_run_out_of_the_share()
+    {
+        // As with an own copy of the prompt, which asks for no kind.
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), loaded);
+        again.Say("Trim the empty lines.");
+        await again.ContinueAsync(_ct);
+
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        var figures = RunFigures.Read(_store, _store.Load(state.Id)!);
+        Assert.Equal((true, true), (figures.NotToldApart, figures.IsLeftOut));
+        var stats = RunStats.Read(_store, DateTimeOffset.Now, state.RepoPath);
+        Assert.Equal((1, 0, ""), (stats.LeftOut, stats.Counted, stats.Sentence));
+    }
+
+    [Fact]
+    public async Task A_correction_after_the_end_that_was_cut_off_is_told_apart_once_the_run_is_taken_up_again()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // The process ends while the implementer works on what the user wrote after the end.
+        using var cancel = new CancellationTokenSource();
+        var loaded = _store.Load(state.Id)!;
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), loaded);
+        agent.During = request =>
+        {
+            if (request.Prompt.Contains("## What the user asks")) throw Killed(again, cancel);
+        };
+        again.Say("The greeting is misspelt.");
+        await again.ContinueAsync(cancel.Token);
+        Assert.Equal(RunStatus.Interrupted, _store.Load(state.Id)!.Status);
+
+        agent.During = null;
+        var saved = _store.Load(state.Id)!;
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        // Taken up again, the implementer goes on with it in its session, and what it says it was is kept as before.
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var told = Assert.Single(_store.ReadJournal(state.Id), entry => entry.Kind is JournalKind.Correction or JournalKind.Wish);
+        Assert.Equal((JournalKind.Correction, "U1", "The greeting is misspelt."), (told.Kind, told.Ref, told.Text));
+        Assert.True(RunFigures.Read(_store, saved).IsCorrected);
+        Assert.False(RunFigures.Read(_store, saved).NotToldApart);
+    }
+
+    [Fact]
+    public void The_implementer_may_say_what_a_request_was_and_a_finding_needs_no_such_thing()
+    {
+        foreach (var schema in new[] { Schemas.Fix, Schemas.Implementer })
+        {
+            var json = JsonNode.Parse(schema)!;
+            var fix = json["properties"]!["fix"] ?? json;
+            var items = fix["properties"]!["responses"]!["items"]!;
+            Assert.Equal(["correction", "wish"], items["properties"]!["kind"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()));
+            Assert.DoesNotContain("kind", items["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+        }
     }
 
     [Fact]
@@ -3042,6 +3166,9 @@ public sealed class PipelineTests : IDisposable
 
         /// <summary>Whether the implementer changes something for what the user asks, or only answers.</summary>
         public bool DoesWhatIsAsked { get; init; } = true;
+
+        /// <summary>What the implementer says each request of the user was: "correction", "wish", or nothing, as an own copy of the prompt would leave it.</summary>
+        public string RequestKind { get; init; } = "wish";
         public bool AlwaysBlocking { get; init; }
         public string? FailOn { get; init; }
 
@@ -3180,20 +3307,11 @@ public sealed class PipelineTests : IDisposable
                     result = new FixResult { CommitMessage = "", Verification = "Built it and ran the tests: they pass." };
                     break;
                 case "fix" when request.Prompt.Contains("## What the user asks"):
-                    if (DoesWhatIsAsked) File.AppendAllText(greeting, "asked for\n");
-                    result = new FixResult
-                    {
-                        CommitMessage = DoesWhatIsAsked ? "Do what was asked" : "",
-                        Responses = Regex.Matches(request.Prompt, @"^- (U\d+):", RegexOptions.Multiline)
-                            .Select(match => new FindingResponse
-                            {
-                                FindingId = match.Groups[1].Value,
-                                Action = "fixed",
-                                Note = DoesWhatIsAsked ? "Trimmed the empty lines." : "It trims them already, in Tail().",
-                            })
-                            .ToList(),
-                        Verification = DoesWhatIsAsked ? "Read the file." : "",
-                    };
+                    result = Requests(request.Prompt, greeting);
+                    break;
+                case "fix" when request.Resume && request.Prompt.Contains("Your work stopped") && CutOff() is { } cut:
+                    // Taken up again in the round of what the user asked, it goes on with those requests.
+                    result = Requests(cut.Prompt, greeting);
                     break;
                 case "fix" when request.Prompt.Contains("R2-1"):
                     result = new FixResult
@@ -3240,5 +3358,31 @@ public sealed class PipelineTests : IDisposable
                 json = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { [property] = json });
             return Task.FromResult(new AgentResult(true, json, "", 0.01, null));
         }
+
+        /// <summary>What the implementer answers to the requests of the user in a prompt: each done, or answered.</summary>
+        private FixResult Requests(string prompt, string greeting)
+        {
+            if (DoesWhatIsAsked) File.AppendAllText(greeting, "asked for\n");
+            return new FixResult
+            {
+                CommitMessage = DoesWhatIsAsked ? "Do what was asked" : "",
+                Responses = Regex.Matches(prompt, @"^- (U\d+):", RegexOptions.Multiline)
+                    .Select(match => new FindingResponse
+                    {
+                        FindingId = match.Groups[1].Value,
+                        Action = "fixed",
+                        Kind = RequestKind,
+                        Note = DoesWhatIsAsked ? "Trimmed the empty lines." : "It trims them already, in Tail().",
+                    })
+                    .ToList(),
+                Verification = DoesWhatIsAsked ? "Read the file." : "",
+            };
+        }
+
+        /// <summary>The call before this one of the implementer in a round of fixes, where it worked what the user asked.</summary>
+        private AgentRequest? CutOff() =>
+            Calls.Take(Calls.Count - 1).LastOrDefault(call => call.Name == "fix") is { } before && before.Prompt.Contains("## What the user asks")
+                ? before
+                : null;
     }
 }

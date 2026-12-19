@@ -252,11 +252,59 @@ public sealed class PageViewModel : Observable
     /// <summary>The clock is next to the field for a task, where there are earlier runs; a run in view has no use for it.</summary>
     public bool ShowsEarlier => IsComposing && Earlier.Count > 0;
 
-    /// <summary>Whether the menu of earlier runs is open. Choosing one of them closes it.</summary>
+    /// <summary>
+    /// Whether the menu of earlier runs is open. Choosing one of them closes it. Opened, it reads
+    /// anew how many runs needed no correction (<see cref="CorrectionLine"/>).
+    /// </summary>
     public bool IsEarlierOpen
     {
         get => _earlierOpen;
-        set => Set(ref _earlierOpen, value);
+        set
+        {
+            if (Set(ref _earlierOpen, value) && value) _ = RefreshCorrectionsAsync();
+        }
+    }
+
+    /// <summary>
+    /// At the top of the menu of earlier runs: how many runs of every repository needed no
+    /// correction after their end in the last 30 days, as cid stats says it. Empty while it is not
+    /// read yet, and where no run counts.
+    /// </summary>
+    public string CorrectionLine
+    {
+        get => _correctionLine;
+        private set
+        {
+            if (Set(ref _correctionLine, value)) Raise(nameof(ShowsCorrectionLine));
+        }
+    }
+
+    public bool ShowsCorrectionLine => CorrectionLine.Length > 0;
+
+    private string _correctionLine = "";
+    private bool _readingCorrections;
+
+    /// <summary>
+    /// Reads the runs of the last 30 days for <see cref="CorrectionLine"/>, away from the screen: it
+    /// reads the journal of each, so it is done when the menu opens, and not with every look at disk.
+    /// </summary>
+    internal async Task RefreshCorrectionsAsync()
+    {
+        if (_readingCorrections) return;
+        _readingCorrections = true;
+        try
+        {
+            var stats = await Task.Run(() => RunStats.Read(_store, DateTimeOffset.Now));
+            CorrectionLine = stats.Sentence.Length > 0 ? stats.Sentence + "." : "";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The next time the menu opens reads again.
+        }
+        finally
+        {
+            _readingCorrections = false;
+        }
     }
 
     /// <summary>The pill is next to the heading of the field for a task, once there is a report; a run in view has no use for it.</summary>

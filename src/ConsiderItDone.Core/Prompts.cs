@@ -235,6 +235,44 @@ public static partial class Texts
     public static string Requests(IEnumerable<Finding> requests) =>
         string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));
 
+    /// <summary>Whether a ref of the journal names what the user asked for: U1, U2 and so on.</summary>
+    public static bool IsRequest(string? reference) => reference is ['U', _, ..] && reference[1..].All(char.IsAsciiDigit);
+
+    // The journal texts cid stats reads back. Writer and reader share them, so that they cannot drift apart.
+
+    /// <summary>How the journal begins the user's feedback on the plan.</summary>
+    public const string PlanChange = "Asked for a change to the plan: ";
+
+    /// <summary>The journal at the end of a run the user kept local.</summary>
+    public const string KeptLocal = "Kept the result local; nothing was pushed.";
+
+    /// <summary>How the journal begins the end of a run that was published, before the address of its pull request.</summary>
+    public const string PushedAndOpened = "Pushed and opened ";
+
+    /// <summary>The journal at the end of a run whose task asked for an answer.</summary>
+    public const string Answered = "The task asked for an answer, not for a change: the analyst answered it, and nothing was built.";
+
+    /// <summary>How the journal begins what mutation testing came to, before what it rests on.</summary>
+    public const string MutationTesting = "Mutation testing (";
+
+    /// <summary>What mutation testing rests on where the tests were run.</summary>
+    public const string MutationMeasured = "measured: the tests were run with each in place";
+
+    /// <summary>What mutation testing rests on where an agent only read the tests.</summary>
+    public const string MutationEstimated = "estimated by an agent that read the tests; nothing was run";
+
+    /// <summary>
+    /// Whether an entry of the journal marks the end of the run, as the pipeline has always written
+    /// it: the user kept the result local, the pull request was opened, or the task was answered.
+    /// </summary>
+    public static bool EndsTheRun(JournalEntry entry) => entry switch
+    {
+        { Stage: StageId.Publish, Kind: JournalKind.Human } =>
+            entry.Text == KeptLocal || entry.Text.StartsWith(PushedAndOpened, StringComparison.Ordinal),
+        { Stage: StageId.Analysis, Kind: JournalKind.Note } => entry.Text == Answered,
+        _ => false,
+    };
+
     public static string PlanFeedback(string feedback) =>
         "The user read your analysis and wants it changed:\n\n" + feedback.Trim()
         + "\n\nReturn the updated analysis. Return no questions unless this change opened one.";
@@ -294,7 +332,7 @@ public static partial class Texts
         + "again after you and runs the tests named for it above and those you name in `tests` of your response; the report "
         + $"says whether they notice it then. A selector there is what stands for {{test}} in `{testCommand}`.";
 
-    private static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    internal static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>The journal as the reporter reads it.</summary>
     public static string Journal(IEnumerable<JournalEntry> entries)

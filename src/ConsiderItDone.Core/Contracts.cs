@@ -74,6 +74,13 @@ public sealed class FindingResponse
     public string Note { get; set; } = "";
 
     /// <summary>
+    /// For what the user asked: "correction" where it fixes what the run did wrong or left out of
+    /// what was agreed, "wish" where it asks for more than that. Empty for a finding, and where the
+    /// implementer did not say.
+    /// </summary>
+    public string Kind { get; set; } = "";
+
+    /// <summary>
     /// For a fault from mutation testing answered with "fixed": the tests that fail with it now.
     /// Where the tests are run, the pipeline puts the fault in place again and runs these too.
     /// </summary>
@@ -165,6 +172,7 @@ public static class Schemas
           "commit_message":{"type":"string"},
           "responses":{"type":"array","items":{"type":"object","properties":{
             "finding_id":{"type":"string"},"action":{"type":"string","enum":["fixed","rejected"]},"note":{"type":"string"},
+            "kind":{"type":"string","enum":["correction","wish"]},
             "tests":{"type":"array","items":{"type":"object","properties":{
               "file":{"type":"string"},"selector":{"type":"string"}},"required":["file","selector"]}} },
             "required":["finding_id","action","note"]}},

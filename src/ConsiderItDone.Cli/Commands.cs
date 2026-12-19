@@ -20,6 +20,9 @@ public static class Commands
                                   it goes to, resolving the conflicts; --all: every one here that
                                   has conflicts
           cid clean [run|--all]   remove the worktree of a run (its branch and record stay)
+          cid stats               how many runs of this repository still needed a correction
+                                  after their end, in the last 30 days and week by week, with
+                                  what the review and mutation testing found on the way
           cid queue               the tasks of the queue for the repository of the current folder
           cid take [key|id]       take a task of the queue and work it here: the one named, or
                                   else the oldest open one for this repository
@@ -101,6 +104,7 @@ public static class Commands
                 ["publish", .. var rest] => await PublishAsync([.. rest]),
                 ["update", .. var rest] => await UpdateAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
+                ["stats"] => Stats(),
                 ["queue"] => await QueueAsync(),
                 ["queue", "remove", var name] when name.Trim().Length > 0 => await RemoveAsync(name.Trim()),
                 // No name, an empty one or more than one: nothing is removed, and no run is started with these words.
@@ -497,6 +501,100 @@ public static class Commands
 
         AnsiConsole.Write(table);
         return 0;
+    }
+
+    /// <summary>
+    /// How many runs of the repository of the current folder still needed a correction after their
+    /// end, in the last 30 days and week by week, with what the review and mutation testing found on
+    /// the way; outside a repository, of every run. Read from the folder of the runs alone: nothing
+    /// is asked of anyone.
+    /// </summary>
+    private static int Stats()
+    {
+        var store = new RunStore();
+        var root = TryRoot();
+        var stats = RunStats.Read(store, DateTimeOffset.Now, root);
+        var days = RunStats.Window.Days;
+        AnsiConsole.MarkupLine(root is null
+            ? $"[grey]All runs of the last {days} days, from {Markup.Escape(store.RunsDir)}[/]"
+            : $"[grey]Runs of {Markup.Escape(root)} in the last {days} days, from {Markup.Escape(store.RunsDir)}[/]");
+
+        if (stats.Runs.Count == 0)
+        {
+            AnsiConsole.WriteLine(root is null ? $"No run ended in the last {days} days." : $"No run here ended in the last {days} days.");
+            NotCounted(stats);
+            return 0;
+        }
+
+        if (stats.Percent is { } percent) AnsiConsole.MarkupLine($"{Markup.Escape(stats.Sentence)}: [bold]{percent}%[/].");
+        if (stats.LeftOut > 0)
+        {
+            AnsiConsole.MarkupLine(stats.LeftOut == 1
+                ? "[grey]1 run is left out: what was written to it after its end was not told apart, as in runs from before cid stats.[/]"
+                : $"[grey]{stats.LeftOut} runs are left out: what was written to them after their end was not told apart, as in runs from before cid stats.[/]");
+        }
+
+        NotCounted(stats);
+        AnsiConsole.WriteLine();
+
+        var table = new Table().Border(TableBorder.Rounded).BorderColor(Color.Grey35);
+        // A narrow terminal wraps the headings, and never a date.
+        table.AddColumn(new TableColumn("Week").NoWrap());
+        foreach (var heading in new[] { "Runs", "No correction", "Corrections", "Plan changes", "Review rounds", "Findings blocking / minor", "Faults noticed", "Retest steps" })
+            table.AddColumn(new TableColumn(heading).RightAligned());
+        foreach (var (monday, week) in stats.Weeks())
+            table.AddRow(StatsRow(monday.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), week));
+        table.AddRow(StatsRow($"[bold]{days} days[/]", stats));
+        AnsiConsole.Write(table);
+
+        // Named, so that 'cid show' finds what was corrected.
+        if (stats.Corrected.Count > 0)
+        {
+            AnsiConsole.WriteLine();
+            AnsiConsole.MarkupLine("Corrected after their end:");
+            foreach (var run in stats.Corrected)
+            {
+                var task = run.Run.Task.ReplaceLineEndings(" ");
+                var times = run.Corrections == 1 ? "1 correction" : $"{run.Corrections} corrections";
+                AnsiConsole.MarkupLine(
+                    $"  {Markup.Escape(run.Run.Id)}  [grey]{times}[/]  {Markup.Escape(task.Length > 60 ? task[..59] + "…" : task)}");
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>A row of the table of <see cref="Stats"/>: a week, or the whole span.</summary>
+    private static string[] StatsRow(string label, RunStats stats)
+    {
+        var below = (string text) => $"\n[grey]{text}[/]";
+        return
+        [
+            label,
+            $"{stats.Runs.Count}",
+            stats.Percent is { } percent ? $"{stats.WithoutCorrection} of {stats.Counted}{below($"{percent}%")}" : "–",
+            $"{stats.Corrections}" + (stats.Wishes > 0 ? below(stats.Wishes == 1 ? "1 wish" : $"{stats.Wishes} wishes") : ""),
+            $"{stats.PlanChanges}",
+            $"{stats.ReviewRounds}",
+            $"{stats.Blocking} / {stats.Minor}",
+            stats.FaultsTried == 0
+                ? "–"
+                : $"{stats.FaultsNoticed} of {stats.FaultsTried}" + (stats.FaultsEstimated > 0 ? below($"{stats.FaultsEstimated} estimated") : ""),
+            stats.RetestSteps is not { } steps
+                ? "–"
+                : $"{steps}" + (stats.RetestRuns < stats.Runs.Count ? below($"in {stats.RetestRuns} of {stats.Runs.Count} runs") : ""),
+        ];
+    }
+
+    /// <summary>The runs of the span that are in no figure, as they did not end done; nothing where there are none.</summary>
+    private static void NotCounted(RunStats stats)
+    {
+        var not = new List<string>();
+        if (stats.Failed > 0) not.Add($"{stats.Failed} failed");
+        if (stats.Aborted > 0) not.Add($"{stats.Aborted} aborted");
+        if (stats.Interrupted > 0) not.Add($"{stats.Interrupted} interrupted");
+        if (stats.AtWork > 0) not.Add($"{stats.AtWork} at work");
+        if (not.Count > 0) AnsiConsole.MarkupLine($"[grey]Not counted, as they did not end done: {string.Join(", ", not)}.[/]");
     }
 
     private static int Show(IReadOnlyList<string> args)

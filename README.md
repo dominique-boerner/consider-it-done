@@ -295,6 +295,40 @@ what it saw, and what you decided on the way. The pipeline writes it from the st
 results of the agents, so it does not depend on an agent remembering to. `cid show` prints it;
 the reporter builds the pull request from it.
 
+## How often a run is corrected
+
+Whether the agents check their work well enough shows in how often you still find something
+after they said done. `cid stats` shows it for the runs of the repository of the current
+folder that were started in the last 30 days and ended done; outside a repository, for all
+runs. Above all it says how many needed no correction, such as "8 of 10 runs needed no
+correction in the last 30 days".
+
+What you write to a run in Meerkat after its end, also while it resolves the conflicts of its
+pull request, goes to the implementer, which also says what it was: a **correction**, where it
+fixes what the run did wrong or adds what the task, the requirements or the plan asked for and
+the run left out, or a **wish**, where it asks for more than was agreed, changes your mind, or
+asks a question that turns up nothing wrong. It decides by what the run owed, not by how you
+put it, and where in doubt it is a correction. The journal keeps which it was; only
+corrections count against a run. What you write while a run works, or when it asks whether to
+push, is no correction.
+
+Runs from before this, and runs whose implementer was not asked (as with your own copy of the
+`requests` prompt), cannot tell a correction from a wish. Where such a run had something worked
+after its end, it is left out of the share, and `cid stats` says how many were; one that was
+corrected all the same counts as corrected. A run with nothing written after its end counts as
+one that needed no correction. Runs that failed, were aborted or interrupted, or are at work
+count in nothing, and are named as a number.
+
+For the 30 days and each week since Monday, a table shows the runs, how many needed no
+correction, the corrections, the changes you asked for to the plan, the review rounds, the
+findings by severity, the faults mutation testing tried and how many the tests noticed (where
+an agent only estimated that, it says how many), and the steps of "Retest required" left for a
+person. Those come from `retest_steps` in `run.json`, which a run writes once the agents try
+"Retest required" themselves (#28); a run without it has no figure there, rather than none,
+and the table says how many runs the sum covers. Below the table the corrected runs are named,
+for `cid show`. Everything is read from `~/.consider-it-done/runs` on your machine, and nothing
+is sent anywhere.
+
 ## Install
 
 Needs the [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer, git, Claude Code
@@ -326,6 +360,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid publish [run]` | push the branch of a run and open its pull request later |
 | `cid update [run\|--all]` | bring the open pull request of a run up to date with the branch it goes to, resolving its conflicts; `--all`: every one of this repository that has conflicts |
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
+| `cid stats` | how many runs of this repository still needed a [correction](#how-often-a-run-is-corrected) after their end, in the last 30 days and week by week |
 | `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
 | `cid queue remove <key\|id>` | take a task out of the queue for good; asks first where someone has it |
@@ -591,7 +626,9 @@ release is the same for every system and is started with `dotnet`.
   what needs you stays together at the top, and each of its runs names its repository. With one
   repository the list has no such names. A search narrows it. What ended and was looked at is in
   a menu behind the clock next to the heading, the newest first, each with its last word; a run
-  that was aborted is shown in neither. No run is brought into view by itself, not even one just
+  that was aborted is shown in neither. At the top of that menu a line says how many runs of
+  every repository needed no [correction](#how-often-a-run-is-corrected) after their end in the
+  last 30 days, read when the menu opens. No run is brought into view by itself, not even one just
   started: sent from the field, it joins the list, and the field is empty for the next task;
   started from a run in view ("Retry", or a point it left open), the page goes back to the list
   once it is set up. A click on a run opens it, and the arrow at its head leads back.
