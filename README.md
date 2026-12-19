@@ -128,11 +128,11 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 
 ### Backing it up
 
-`cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which waits
-for a change being written and copies the file whole:
+`cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies
+the file whole and, told so with `.timeout`, waits up to ten seconds for a change being written:
 
 ```
-sqlite3 <folder>/cid-queue.db ".backup '<backup>/cid-queue.db'"
+sqlite3 -cmd ".timeout 10000" <folder>/cid-queue.db ".backup '<backup>/cid-queue.db'"
 ```
 
 Otherwise stop the queue and copy the file. Never copy it as a file while the queue runs: a change

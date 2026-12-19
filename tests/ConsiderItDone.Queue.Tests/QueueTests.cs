@@ -199,6 +199,29 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
+    public async Task A_task_given_back_keeps_nothing_of_its_run_and_one_marked_done_by_hand_keeps_the_run_that_worked_it()
+    {
+        var task = await AddAsync("Add a dark theme");
+        await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Alex", "run_id": "20261219-0900-add" }"""));
+
+        // Given back, it names no one and no run, in the answer as in the list: whoever takes it next starts anew.
+        var released = await Read<QueueTask>(await _http.PostAsync($"/tasks/{task.Id}/release", Body("""{ "by": "Alex" }""")));
+        Assert.Equal(
+            (QueueTaskStatus.Open, (string?)null, (DateTimeOffset?)null, (string?)null),
+            (released.Status, released.TakenBy, released.TakenAt, released.RunId));
+        var listed = Assert.Single(await Read<List<QueueTask>>(await _http.GetAsync("/tasks")));
+        Assert.Equal(((string?)null, (string?)null), (listed.TakenBy, listed.RunId));
+
+        // Taken by Kim's run and marked done by hand, which names no run: the run that worked it stays.
+        await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Kim", "run_id": "20261219-1000-add" }"""));
+        var done = await Read<QueueTask>(await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "pr_url": "https://github.com/team/shop/pull/7" }""")));
+        Assert.Equal(
+            (QueueTaskStatus.Done, "Kim", "20261219-1000-add", "https://github.com/team/shop/pull/7"),
+            (done.Status, done.TakenBy, done.RunId, done.PrUrl));
+        Assert.Equal("20261219-1000-add", (await Read<QueueTask>(await _http.GetAsync($"/tasks/{task.Id}"))).RunId);
+    }
+
+    [Fact]
     public async Task The_token_in_the_address_is_not_written_to_the_log()
     {
         var said = new Said();
@@ -369,7 +392,10 @@ public sealed class QueueTests : IDisposable
               "created_at": "2026-11-27T12:00:00+00:00"
             }
             """);
+        // And JSON files that are no task: one no JSON at all, one of some other tool, with no id, and one whose status the queue does not know.
         File.WriteAllText(Path.Combine(data, "broken.json"), "{ this is no task");
+        File.WriteAllText(Path.Combine(data, "settings.json"), """{ "theme": "dark" }""");
+        File.WriteAllText(Path.Combine(data, "9e8d7c6b5a4f.json"), $$"""{ "id": "9e8d7c6b5a4f", "repository": "{{Shop}}", "title": "Odd", "status": 3 }""");
         var said = new Said();
 
         var http = Start(said, data);
@@ -390,16 +416,18 @@ public sealed class QueueTests : IDisposable
             ("Pay by invoice", "Customers ask for it.", Shop, DateTimeOffset.Parse("2026-12-03T08:30:00.1234567+00:00")),
             (open.Title, open.Text, open.Repository, open.CreatedAt));
 
-        // The files of the tasks are moved aside, not deleted; the one that is no task stays, and the log names it.
+        // The files of the tasks are moved aside, not deleted; those that are no task stay, and the log names each.
         var aside = Path.Combine(data, "json-imported");
         Assert.Equal(
             ["0a1b2c3d4e5f.json", "7c6b5a4f3e2d.json", "f1d0e2c3b4a5.json"],
             Directory.EnumerateFiles(aside).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal(
-            ["broken.json", "cid-queue.db"],
+            ["9e8d7c6b5a4f.json", "broken.json", "cid-queue.db", "settings.json"],
             Directory.EnumerateFiles(data).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Contains(said.Lines, line => line.Contains("Took over 3 tasks", StringComparison.Ordinal));
         Assert.Contains(said.Lines, line => line.Contains("broken.json", StringComparison.Ordinal));
+        Assert.Contains(said.Lines, line => line.Contains("settings.json", StringComparison.Ordinal) && line.Contains("no id", StringComparison.Ordinal));
+        Assert.Contains(said.Lines, line => line.Contains("9e8d7c6b5a4f.json", StringComparison.Ordinal) && line.Contains("status", StringComparison.Ordinal));
 
         // Kim takes the open one. Started again, even with an old copy of its file put back, the queue doubles nothing and keeps what changed since.
         Assert.Equal(HttpStatusCode.OK, (await http.PostAsync($"/tasks/{open.Id}/take", Body("""{ "by": "Kim" }"""))).StatusCode);
