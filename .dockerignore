@@ -1,0 +1,8 @@
+# Only what the image of the queue is built from (src/ConsiderItDone.Queue/Dockerfile), without
+# what a build on the machine left there. The prompts of Core (*.md) are part of it.
+*
+!Directory.Build.props
+!src/ConsiderItDone.Core/
+!src/ConsiderItDone.Queue/
+**/bin/
+**/obj/

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using ConsiderItDone.Core;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Logging;
 
@@ -283,6 +284,34 @@ public sealed class QueueTests : IDisposable
         Directory.Delete(blocked);
         Assert.True(store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1")!.Accepted);
         Assert.Equal(QueueTaskStatus.Done, new QueueStore(store.Folder).Get(task.Id)!.Status);
+    }
+
+    [Fact]
+    public async Task Behind_a_proxy_the_queue_knows_it_is_reached_over_https_and_by_whom()
+    {
+        // As Caddy forwards it from a container of its own: from an address that is not the queue's
+        // own, with what the client asked over and from where.
+        var proxy = IPAddress.Parse("172.18.0.3");
+        Task<HttpContext> Get(bool forwarded) => _servers[0].Server.SendAsync(context =>
+        {
+            context.Request.Method = "GET";
+            context.Request.Path = "/tasks";
+            context.Request.Headers.Authorization = $"Bearer {Token}";
+            context.Connection.RemoteIpAddress = proxy;
+            if (!forwarded) return;
+            context.Request.Headers["X-Forwarded-Proto"] = "https";
+            context.Request.Headers["X-Forwarded-For"] = "203.0.113.7";
+        });
+
+        var behind = await Get(forwarded: true);
+
+        Assert.Equal(StatusCodes.Status200OK, behind.Response.StatusCode);
+        Assert.Equal(("https", true, IPAddress.Parse("203.0.113.7")), (behind.Request.Scheme, behind.Request.IsHttps, behind.Connection.RemoteIpAddress));
+
+        // Without the headers it is what it is: plain HTTP, from the one who sent it.
+        var plain = await Get(forwarded: false);
+        Assert.Equal(StatusCodes.Status200OK, plain.Response.StatusCode);
+        Assert.Equal(("http", false, proxy), (plain.Request.Scheme, plain.Request.IsHttps, plain.Connection.RemoteIpAddress));
     }
 
     [Fact]

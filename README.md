@@ -99,8 +99,72 @@ nothing anywhere: whoever put a task there asks it with `GET /tasks/<id>`.
 ### Starting it
 
 The queue is a project of its own, `src/ConsiderItDone.Queue`, and runs where the team and
-whatever sends it tasks can reach it. It needs the ASP.NET Core runtime 10 there; the cid of each
-developer does not.
+whatever sends it tasks can reach it. CI publishes it as an image,
+`ghcr.io/dominique-boerner/cid-queue`, so a machine with Docker is all it needs there; the cid of
+each developer needs neither.
+
+With Caddy in front of it for HTTPS, take `docker-compose.yml` and `Caddyfile` from the root of a
+clone, or from main:
+
+```
+curl -O https://raw.githubusercontent.com/dominique-boerner/consider-it-done/main/docker-compose.yml
+curl -O https://raw.githubusercontent.com/dominique-boerner/consider-it-done/main/Caddyfile
+```
+
+Write a `.env` beside them with the domain the queue is to be reached at and its token, such as one
+from `openssl rand -hex 32`:
+
+```
+CID_QUEUE_DOMAIN=queue.example.com
+CID_QUEUE_TOKEN=<a long random token>
+```
+
+Point the DNS of the domain at the machine, open ports 80 and 443 there, and start it:
+
+```
+docker compose up -d
+```
+
+Caddy gets the certificate for the domain by itself and renews it, and the queue answers at
+`https://queue.example.com`. The token belongs in `.env` and not only on the command line, as every
+later `docker compose` needs it again. To update the queue, `docker compose pull && docker compose
+up -d`: the tasks are kept in a volume of their own and stay. `docker compose down -v` deletes them.
+
+To try it on your own machine, where nothing else listens on ports 80 and 443, set
+`CID_QUEUE_DOMAIN=localhost`. Caddy then makes a certificate of its own, which curl takes with `-k`,
+or with the root Caddy made it with:
+
+```
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
+curl --cacert root.crt -H "Authorization: Bearer <token>" https://localhost/tasks
+```
+
+The curl of Windows wants `--ssl-no-revoke` as well, as that root names nowhere to ask whether a
+certificate was revoked.
+
+Within a network or a VPN, a published port is enough, without Caddy:
+
+```
+docker run -d --name cid-queue --restart unless-stopped -e CID_QUEUE_TOKEN=<token> -v cid-queue:/data -p 8080:8080 ghcr.io/dominique-boerner/cid-queue
+```
+
+To update it, `docker pull ghcr.io/dominique-boerner/cid-queue`, then `docker rm -f cid-queue` and
+the same line again; the tasks stay in the volume `cid-queue`. In the container the queue runs as a
+user of its own (UID 1654), not as root: a folder of the machine given as `/data` instead of a
+volume has to be writable by that UID.
+
+A team that has a proxy already, such as Traefik or nginx, leaves Caddy out as well. It starts the
+queue as above and has the proxy forward to port 8080 with `X-Forwarded-Proto` set, in nginx with
+`proxy_set_header X-Forwarded-Proto $scheme;`. A Caddy of its own sets it by itself and needs no
+more than this, with the name it reaches the queue by in place of `cid`:
+
+```
+cid.example.com {
+    reverse_proxy cid:8080
+}
+```
+
+From source, the queue needs the ASP.NET Core runtime 10 on the machine, and the SDK to build it:
 
 ```
 CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Queue -- --urls http://0.0.0.0:5080
@@ -109,12 +173,16 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 - `CID_QUEUE_TOKEN` is the token every request has to bring, as `Authorization: Bearer <token>`
   or as `?token=<token>` in the address. The queue does not start without one. It does not log the
   addresses it is called at, but a proxy in front of it does unless told otherwise: there a token
-  in the address ends up in its access log.
+  in the address ends up in its access log. Caddy writes no access log unless told to, and the
+  `Caddyfile` of the repository replaces such a token in what it does log.
 - `CID_QUEUE_DATA` is the folder the tasks are kept in, one JSON file each. Without it they are in
   `cid-queue` in the local application data of the user it runs as (`~/.local/share/cid-queue` on
-  Linux).
-- `--urls` or `ASPNETCORE_URLS` say where it listens. It speaks plain HTTP: put a reverse proxy
-  with HTTPS in front of it, as the token goes along with every request.
+  Linux). In the image it is `/data`, a volume.
+- `--urls` or `ASPNETCORE_URLS` say where it listens; the image listens on 8080. It speaks plain
+  HTTP: put a reverse proxy with HTTPS in front of it, as the token goes along with every request.
+  It trusts the `X-Forwarded-For` and `X-Forwarded-Proto` of that proxy, so that it knows it is
+  reached over HTTPS and from whom, from whatever address they come: the queue decides nothing on
+  them.
 
 | | |
 |---|---|
@@ -516,7 +584,9 @@ it up again where it stopped.
 - `src/ConsiderItDone.Cli`: the terminal surface.
 - `src/ConsiderItDone.Meerkat`: the surface in Meerkat.
 - `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core. It is
-  deployed apart, and is not part of the cid a developer installs.
+  deployed apart, and is not part of the cid a developer installs. Its `Dockerfile` builds the
+  image, with the root of the repository as context; `docker-compose.yml` and `Caddyfile` at the
+  root start that image with Caddy in front of it.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
@@ -531,7 +601,12 @@ dotnet test
 
 ## Releases
 
-CI builds and tests every push on Windows and Linux. Pushing a tag `v<version>`, with the
+CI builds and tests every push on Windows and Linux. Then it builds the image of the queue, tries
+it as `docker-compose.yml` starts it, behind Caddy on `localhost`, and builds it for arm64 as well.
+From main it publishes the image for amd64 and arm64 as `ghcr.io/dominique-boerner/cid-queue:latest`,
+and as `sha-` with the first seven characters of the commit.
+
+Pushing a tag `v<version>`, with the
 version `src/ConsiderItDone.Meerkat/ConsiderItDone.Meerkat.csproj` states, publishes the plugin
 as a release: `ConsiderItDone.Meerkat.zip`, with what an entry in the registry of Meerkat has
 to name for it.

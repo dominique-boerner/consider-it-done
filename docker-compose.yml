@@ -1,0 +1,46 @@
+# The queue of consider-it-done, with Caddy in front of it for HTTPS. Beside this file lie the
+# Caddyfile and a .env that names the domain and the token:
+#
+#   CID_QUEUE_DOMAIN=queue.example.com
+#   CID_QUEUE_TOKEN=<a long random token>
+#
+# docker compose up -d starts it, and Caddy gets the certificate for the domain by itself. To update
+# it, docker compose pull && docker compose up -d: the tasks are kept in the volume "data" and stay.
+# docker compose down -v deletes them. With CID_QUEUE_DOMAIN=localhost it runs on one's own machine,
+# with a certificate Caddy makes of its own. A team with a proxy of its own leaves Caddy out and
+# starts the image alone, as the README says.
+#
+# The project has a name of its own, so that the volumes keep theirs wherever this file lies.
+name: cid-queue
+
+services:
+  cid:
+    image: ghcr.io/dominique-boerner/cid-queue:latest
+    restart: unless-stopped
+    environment:
+      CID_QUEUE_TOKEN: "${CID_QUEUE_TOKEN:?Set CID_QUEUE_TOKEN in the .env beside docker-compose.yml to the token every request to the queue has to bring.}"
+    volumes:
+      - data:/data
+    # No port of its own: it is reached through Caddy alone.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CID_QUEUE_DOMAIN: "${CID_QUEUE_DOMAIN:?Set CID_QUEUE_DOMAIN in the .env beside docker-compose.yml to the domain the queue is reached at, or to localhost to try it on this machine.}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificates and the account Caddy gets them with; without them it has to ask for them again.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - cid
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:

@@ -1,6 +1,8 @@
 name: CI
 
-# Builds everything and runs the tests where cid and Meerkat run: on Windows and on Linux.
+# Builds everything and runs the tests where cid and Meerkat run: on Windows and on Linux. Then it
+# builds the image of the queue, tries it as docker-compose.yml starts it, and, on main, publishes it
+# to the GitHub Container Registry.
 on:
   push:
     branches: [main]
@@ -35,3 +37,88 @@ jobs:
       # a window no display shows: neither Claude Code nor a display is needed.
       - name: Test
         run: dotnet test --configuration Release --no-build
+
+  image:
+    name: Image of the queue
+    runs-on: ubuntu-latest
+    # Only what passed the tests on both systems is published.
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The registry of the owner of the repository, in the small letters it takes names in.
+      - name: Name the image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "IMAGE=ghcr.io/${OWNER,,}/cid-queue" >> "$GITHUB_ENV"
+
+      # A builder in a container of its own, as the one of Docker builds for one platform at a time.
+      - name: Set up the builder
+        run: docker buildx create --use
+
+      # For the runner alone first, loaded into its Docker under the name docker-compose.yml starts,
+      # so that the next step tries this image and not the one published last.
+      - name: Build
+        run: >-
+          docker buildx build --platform linux/amd64 --load
+          -f src/ConsiderItDone.Queue/Dockerfile
+          -t ghcr.io/dominique-boerner/cid-queue:latest .
+
+      # As a team starts it, with Caddy in front and the certificate Caddy makes of its own for
+      # localhost: the queue answers over HTTPS, and a task is still there once the container of the
+      # queue was made anew, as after docker compose pull.
+      - name: Try it
+        env:
+          CID_QUEUE_DOMAIN: localhost
+          CID_QUEUE_TOKEN: tried-in-ci
+        run: |
+          trap 'ended=$?; [ "$ended" -eq 0 ] || docker compose logs; docker compose down -v; exit "$ended"' EXIT
+          ask() { curl -sSk -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' -H "Authorization: Bearer $CID_QUEUE_TOKEN" "$@"; }
+          answers() {
+            for _ in $(seq 60); do
+              if [ "$(ask https://localhost/tasks)" = 200 ]; then return 0; fi
+              sleep 1
+            done
+            echo "::error::The queue did not answer at https://localhost/tasks within a minute."
+            return 1
+          }
+
+          docker compose up -d
+          answers
+          status=$(ask -H "Content-Type: application/json" -d '{"repository": "https://github.com/team/shop.git", "title": "Tried in CI"}' https://localhost/tasks)
+          if [ "$status" != 201 ]; then
+            echo "::error::Putting a task there was answered with $status."
+            exit 1
+          fi
+          id=$(jq -r .id "$RUNNER_TEMP/answer.json")
+
+          docker compose up -d --force-recreate cid
+          answers
+          status=$(ask "https://localhost/tasks/$id")
+          if [ "$status" != 200 ] || [ "$(jq -r .title "$RUNNER_TEMP/answer.json")" != "Tried in CI" ]; then
+            echo "::error::The task $id was gone once the container of the queue was made anew ($status)."
+            exit 1
+          fi
+
+      # Only from main, with the token of the run, which may write the packages of this repository.
+      - name: Log in to the registry
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # For both platforms on every run, so that a change that breaks the image for arm64 shows
+      # before it is merged; arm64 is compiled on the runner and needs no emulation. From main it is
+      # published as latest, which docker compose pull fetches, and as sha- with its commit.
+      - name: Build for amd64 and arm64, and publish from main
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          push=""
+          if [ "$EVENT_NAME" = "push" ]; then push="--push"; fi
+          docker buildx build --platform linux/amd64,linux/arm64 $push \
+            -f src/ConsiderItDone.Queue/Dockerfile \
+            -t "$IMAGE:latest" -t "$IMAGE:sha-${GITHUB_SHA::7}" .
