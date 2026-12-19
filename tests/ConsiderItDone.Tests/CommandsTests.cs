@@ -408,6 +408,8 @@ public sealed class CommandsTests : IDisposable
             ColorSystem = ColorSystemSupport.NoColors,
             Interactive = InteractionSupport.Yes,
             Out = new AnsiConsoleOutput(writer),
+            // On a CI server, such as GitHub Actions, Spectre.Console turns ANSI on by itself otherwise.
+            Enrichment = new ProfileEnrichment { UseDefaultEnrichers = false },
         });
 
         private readonly Queue<ConsoleKeyInfo> _keys = new(
