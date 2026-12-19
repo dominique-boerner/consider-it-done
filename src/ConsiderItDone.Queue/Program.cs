@@ -8,7 +8,8 @@ using Microsoft.AspNetCore.HttpOverrides;
 // The queue of consider-it-done. A task comes in with a POST to /tasks, from whatever sends it: a
 // person with curl, a rule of an issue tracker, a script. The queue knows none of them. The cid of
 // each developer lists the tasks, takes one on purpose, and says what came of it; the queue keeps
-// who has which task and the pull request it led to. It sends nothing anywhere.
+// who has which task and the pull request it led to. A task that should not be worked, sent by
+// mistake or no longer wanted, is removed with a DELETE. It sends nothing anywhere.
 //
 // CID_QUEUE_TOKEN  the token every request has to bring; the queue does not start without one
 // CID_QUEUE_DATA   the folder of the one file the queue keeps its tasks in, cid-queue.db
@@ -81,7 +82,8 @@ app.MapGet("/tasks", (HttpRequest request) =>
 
 app.MapGet("/tasks/{id}", (string id) => store.Get(id) is { } task ? Program.Json(task) : Program.NotFound(id));
 
-// The one way a task comes in: by hand, or from any tool that can send a request. Each POST is a task of its own.
+// The one way a task comes in: by hand, or from any tool that can send a request. One task per key:
+// while a task of the repository has the key and is open or taken, a POST of it is answered with that one.
 app.MapPost("/tasks", async (HttpRequest request) =>
 {
     var (body, problem) = await Program.BodyAsync<NewTask>(request);
@@ -89,8 +91,21 @@ app.MapPost("/tasks", async (HttpRequest request) =>
     if (body?.Repository?.Trim() is not { Length: > 0 } repository || body.Title?.Trim() is not { Length: > 0 } title)
         return Program.Json(Program.Error("A task needs \"repository\", the address it is cloned from, and a \"title\"."), StatusCodes.Status400BadRequest);
 
-    var task = store.Add(repository, title, body.Text ?? "", body.Key ?? "", body.Link);
-    return Program.Json(task, StatusCodes.Status201Created);
+    var answer = store.Add(repository, title, body.Text ?? "", body.Key ?? "", body.Link);
+    return Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status201Created : StatusCodes.Status200OK);
+});
+
+// For good: an open or a done task; a taken one only with force=true, and its run learns of it at its end.
+app.MapDelete("/tasks/{id}", (string id, HttpRequest request) =>
+{
+    var said = request.Query["force"].ToString().Trim();
+    var force = false;
+    if (said.Length > 0 && !bool.TryParse(said, out force))
+        return Program.Json(Program.Error("force is true or false."), StatusCodes.Status400BadRequest);
+
+    return store.Remove(id, force) is { } answer
+        ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
+        : Program.NotFound(id);
 });
 
 // Of two who take at the same moment, one gets it; the other is told who has it.

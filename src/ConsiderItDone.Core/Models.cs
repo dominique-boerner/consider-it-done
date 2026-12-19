@@ -122,6 +122,13 @@ public sealed class RunState
     /// </summary>
     public QueueLink? Queue { get; set; }
 
+    /// <summary>
+    /// How many steps the pull request leaves for a person to try by hand, as the reporter last wrote
+    /// it: what the agents could not try themselves. Null before the report, in a run that answered
+    /// its task, and in runs older than this.
+    /// </summary>
+    public int? RetestSteps { get; set; }
+
     /// <summary>A run that answered its task and changed nothing: nothing to review, report or publish.</summary>
     [JsonIgnore]
     public bool IsAnswer => Answer is { Length: > 0 } && Commits == 0;

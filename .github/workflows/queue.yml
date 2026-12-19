@@ -7,6 +7,8 @@ name: Queue
 # issues decides that an agent works on one. The queue is the one in the secrets CID_QUEUE_URL (such
 # as https://queue.example.com) and CID_QUEUE_TOKEN. The task is the issue as it is: its title, its
 # text with a line that has the pull request close it, GH-<number> as its key, and its link.
+# Labelled again while its task is open or taken, the issue makes no second task: the queue holds
+# one task per key, and answers with the one it has.
 on:
   issues:
     types: [labeled]
@@ -46,9 +48,12 @@ jobs:
           status=$(curl -sS --retry 3 --retry-connrefused -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' \
             -H "Authorization: Bearer $CID_QUEUE_TOKEN" -H "Content-Type: application/json" \
             --data-binary @"$RUNNER_TEMP/task.json" "${CID_QUEUE_URL%/}/tasks")
-          if [ "$status" != 201 ]; then
-            echo "::error::The queue answered $status: $(head -c 500 "$RUNNER_TEMP/answer.json")"
-            exit 1
-          fi
-
-          echo "Put into the queue as GH-$NUMBER, task $(jq -r .id "$RUNNER_TEMP/answer.json")." >> "$GITHUB_STEP_SUMMARY"
+          # 201: a new task. 200: the task the key has in the queue already, as it is.
+          case "$status" in
+            201) echo "Put into the queue as GH-$NUMBER, task $(jq -r .id "$RUNNER_TEMP/answer.json")." >> "$GITHUB_STEP_SUMMARY" ;;
+            200) echo "GH-$NUMBER is in the queue already, as task $(jq -r .id "$RUNNER_TEMP/answer.json"); nothing was added." >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              echo "::error::The queue answered $status: $(head -c 500 "$RUNNER_TEMP/answer.json")"
+              exit 1
+              ;;
+          esac

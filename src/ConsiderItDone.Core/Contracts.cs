@@ -46,7 +46,18 @@ public sealed class ImplementationResult
     public List<string> Deviations { get; set; } = [];
     public string Verification { get; set; } = "";
 
-    /// <summary>How a person can try the change by hand: where to go, what to do, what to see. The implementer built it and knows; the reporter never saw it run.</summary>
+    /// <summary>
+    /// What the implementer tried itself in the worktree as a user of the change would, after building
+    /// and testing: a server called over HTTP, a command run, a page rendered and looked at. Each entry
+    /// is what it ran and what it saw. Empty where the change cannot be tried that way.
+    /// </summary>
+    public List<string> Tried { get; set; } = [];
+
+    /// <summary>
+    /// What only a person can try by hand, because the implementer could not: where to go, what to do,
+    /// what to see, and why it needs a person. Its name is older than that meaning, which was every way
+    /// to try the change, and stays so that the <c>implementation.json</c> of older runs is still read.
+    /// </summary>
     public List<string> HowToTest { get; set; } = [];
     public List<string> OpenIssues { get; set; } = [];
 
@@ -117,6 +128,9 @@ public sealed class PrDraft
 {
     public string Title { get; set; } = "";
     public string Body { get; set; } = "";
+
+    /// <summary>How many numbered steps the reporter left under Retest required for a person to try: 0 where there are none.</summary>
+    public int RetestSteps { get; set; }
 }
 
 public static class Schemas
@@ -147,12 +161,13 @@ public static class Schemas
           "decisions":{{{Strings}}} ,
           "deviations":{{{Strings}}} ,
           "verification":{"type":"string"},
+          "tried":{{{Strings}}} ,
           "how_to_test":{{{Strings}}} ,
           "open_issues":{{{Strings}}} ,
           "question":{"type":"object","properties":{
             "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
             "required":["question","why"]}},
-         "required":["summary","commit_message","assumptions","decisions","deviations","verification","how_to_test"]}
+         "required":["summary","commit_message","assumptions","decisions","deviations","verification","tried","how_to_test"]}
         """;
 
     public const string Fix = $$$"""
@@ -193,6 +208,6 @@ public static class Schemas
         """;
 
     public const string Report = """
-        {"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}
+        {"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"retest_steps":{"type":"integer"}},"required":["title","body","retest_steps"]}
         """;
 }
