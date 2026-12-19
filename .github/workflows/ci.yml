@@ -60,35 +60,70 @@ jobs:
         run: docker buildx create --use
 
       # For the runner alone first, loaded into its Docker under the name docker-compose.yml starts,
-      # so that the next step tries this image and not the one published last.
+      # so that the next step tries this image and not the one published last. Its version is its
+      # commit, sha- and the first seven characters.
       - name: Build
-        run: >-
-          docker buildx build --platform linux/amd64 --load
-          -f src/ConsiderItDone.Queue/Dockerfile
-          -t ghcr.io/dominique-boerner/cid-queue:latest .
+        run: |
+          docker buildx build --platform linux/amd64 --load \
+            --build-arg VERSION="sha-${GITHUB_SHA::7}" \
+            -f src/ConsiderItDone.Queue/Dockerfile \
+            -t ghcr.io/dominique-boerner/cid-queue:latest .
+          version=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' ghcr.io/dominique-boerner/cid-queue:latest)
+          if [ "$version" != "sha-${GITHUB_SHA::7}" ]; then
+            echo "::error::The image names \"$version\" as its version, not sha-${GITHUB_SHA::7}."
+            exit 1
+          fi
 
-      # As a team starts it, with Caddy in front and the certificate Caddy makes of its own for
-      # localhost: the queue answers over HTTPS, and a task is still there once the container of the
-      # queue was made anew, as after docker compose pull.
+      # As a team starts it. Without the domain or the token, compose refuses and says what to set.
+      # With them, Caddy is in front with a certificate of its own for localhost, which curl checks
+      # against the root Caddy made it with: the queue answers over HTTPS, refuses a request without
+      # the token, and a task is still there once the container of the queue was made anew, as after
+      # docker compose pull.
       - name: Try it
         env:
           CID_QUEUE_DOMAIN: localhost
           CID_QUEUE_TOKEN: tried-in-ci
         run: |
           trap 'ended=$?; [ "$ended" -eq 0 ] || docker compose logs; docker compose down -v; exit "$ended"' EXIT
-          ask() { curl -sSk -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' -H "Authorization: Bearer $CID_QUEUE_TOKEN" "$@"; }
-          answers() {
+          ask() { curl -sS --cacert "$RUNNER_TEMP/root.crt" -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' "$@"; }
+          bearer="Authorization: Bearer $CID_QUEUE_TOKEN"
+          # Once a second, for a minute at most, until what is asked holds.
+          within_a_minute() {
             for _ in $(seq 60); do
-              if [ "$(ask https://localhost/tasks)" = 200 ]; then return 0; fi
+              if "$@"; then return 0; fi
               sleep 1
             done
-            echo "::error::The queue did not answer at https://localhost/tasks within a minute."
             return 1
           }
+          root() { docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/root.crt" > /dev/null 2>&1; }
+          answers() { [ "$(ask -H "$bearer" https://localhost/tasks 2> "$RUNNER_TEMP/curl.err")" = 200 ]; }
+          refused() {
+            local without=$1 said
+            if said=$(env -u "$without" docker compose config 2>&1 > /dev/null) || ! grep -qF "Set $without in the .env" <<< "$said"; then
+              echo "::error::Without $without, docker compose did not refuse with what to set: ${said:-it went on}"
+              exit 1
+            fi
+          }
+
+          refused CID_QUEUE_DOMAIN
+          refused CID_QUEUE_TOKEN
 
           docker compose up -d
-          answers
-          status=$(ask -H "Content-Type: application/json" -d '{"repository": "https://github.com/team/shop.git", "title": "Tried in CI"}' https://localhost/tasks)
+          if ! within_a_minute root; then
+            echo "::error::Caddy made no root for its certificate of localhost within a minute."
+            exit 1
+          fi
+          if ! within_a_minute answers; then
+            cat "$RUNNER_TEMP/curl.err"
+            echo "::error::The queue did not answer at https://localhost/tasks, with a certificate of that root, within a minute."
+            exit 1
+          fi
+          status=$(ask https://localhost/tasks)
+          if [ "$status" != 401 ]; then
+            echo "::error::Without the token the queue answered $status, not 401."
+            exit 1
+          fi
+          status=$(ask -H "$bearer" -H "Content-Type: application/json" -d '{"repository": "https://github.com/team/shop.git", "title": "Tried in CI"}' https://localhost/tasks)
           if [ "$status" != 201 ]; then
             echo "::error::Putting a task there was answered with $status."
             exit 1
@@ -96,8 +131,12 @@ jobs:
           id=$(jq -r .id "$RUNNER_TEMP/answer.json")
 
           docker compose up -d --force-recreate cid
-          answers
-          status=$(ask "https://localhost/tasks/$id")
+          if ! within_a_minute answers; then
+            cat "$RUNNER_TEMP/curl.err"
+            echo "::error::The queue did not answer again within a minute once its container was made anew."
+            exit 1
+          fi
+          status=$(ask -H "$bearer" "https://localhost/tasks/$id")
           if [ "$status" != 200 ] || [ "$(jq -r .title "$RUNNER_TEMP/answer.json")" != "Tried in CI" ]; then
             echo "::error::The task $id was gone once the container of the queue was made anew ($status)."
             exit 1
@@ -112,9 +151,10 @@ jobs:
 
       # For both platforms on every run, so that a change that breaks the image for arm64 shows
       # before it is merged; arm64 is compiled on the runner and needs no emulation. From main it is
-      # published as latest, which docker compose pull fetches, and as sha- with its commit. For an
-      # image of several platforms, the page of the package shows the description and the source the
-      # index names, not the labels of the images in it: those of the Dockerfile, taken from there.
+      # published as latest, which docker compose pull fetches, and as sha- with its commit, which
+      # is its version as well. For an image of several platforms, the page of the package shows the
+      # description, the source and the version the index names, not the labels of the images in it:
+      # the description and the source of the Dockerfile, taken from there.
       - name: Build for amd64 and arm64, and publish from main
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -126,10 +166,13 @@ jobs:
             echo "::error::The Dockerfile has no label org.opencontainers.image.source or .description to name in the index."
             exit 1
           fi
+          version="sha-${GITHUB_SHA::7}"
           push=""
           if [ "$EVENT_NAME" = "push" ]; then push="--push"; fi
           docker buildx build --platform linux/amd64,linux/arm64 $push \
+            --build-arg VERSION="$version" \
             --annotation "index:org.opencontainers.image.source=$source" \
             --annotation "index:org.opencontainers.image.description=$description" \
+            --annotation "index:org.opencontainers.image.version=$version" \
             -f src/ConsiderItDone.Queue/Dockerfile \
-            -t "$IMAGE:latest" -t "$IMAGE:sha-${GITHUB_SHA::7}" .
+            -t "$IMAGE:latest" -t "$IMAGE:$version" .

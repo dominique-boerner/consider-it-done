@@ -30,6 +30,11 @@ RUN mkdir /data
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 LABEL org.opencontainers.image.source=https://github.com/dominique-boerner/consider-it-done
 LABEL org.opencontainers.image.description="The queue of consider-it-done: tasks come in with a POST, and the cid of each developer takes them."
+
+# The commit it was built from, as CI names it: sha- and its first seven characters. Built without
+# it, the image names no version, rather than the one of Ubuntu the .NET image brings.
+ARG VERSION=
+LABEL org.opencontainers.image.version=$VERSION
 WORKDIR /app
 COPY --from=build /app .
 

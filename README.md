@@ -604,7 +604,8 @@ dotnet test
 CI builds and tests every push on Windows and Linux. Then it builds the image of the queue, tries
 it as `docker-compose.yml` starts it, behind Caddy on `localhost`, and builds it for arm64 as well.
 From main it publishes the image for amd64 and arm64 as `ghcr.io/dominique-boerner/cid-queue:latest`,
-and as `sha-` with the first seven characters of the commit.
+and as `sha-` with the first seven characters of the commit, which the image names as its version
+as well.
 
 Pushing a tag `v<version>`, with the
 version `src/ConsiderItDone.Meerkat/ConsiderItDone.Meerkat.csproj` states, publishes the plugin
