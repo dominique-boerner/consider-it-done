@@ -38,15 +38,6 @@
             </Style>
         </ControlTheme>
 
-        <!--
-            Drawn rather than taken from the icon font of Meerkat, which holds only the glyphs Meerkat
-            uses itself. Both fit a square of 16.
-        -->
-        <StreamGeometry x:Key="SendGlyph">M2,2 L14.5,8 L2,14 L4.5,8 Z</StreamGeometry>
-        <StreamGeometry x:Key="CheckGlyph">M3,8.5 L6.5,12 L13,4.5</StreamGeometry>
-        <!-- A clock whose ring runs back: what ran before. -->
-        <StreamGeometry x:Key="HistoryGlyph">M2.5,8 A5.5,5.5 0 1 1 4.1,11.9 M0.8,6.3 L2.5,8 L4.2,6.3 M8,5 L8,8 L10.2,9.6</StreamGeometry>
-
         <!-- A button of its own at the edge of the page, for what is there but not in the way. -->
         <ControlTheme x:Key="Square" TargetType="Button">
             <Setter Property="Width" Value="36" />
@@ -306,14 +297,14 @@
         <DataTemplate x:Key="StageCell" DataType="{x:Type vm:StageRow}">
             <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent" ToolTip.Tip="{Binding Tip}">
                 <Panel Width="16" Height="16" VerticalAlignment="Center">
-                    <Ellipse Classes="ahead" IsVisible="{Binding !HasLineMark}" />
-                    <Path Classes="mark"
-                          Classes.good="{Binding IsDone}"
-                          Classes.busy="{Binding IsRunning}"
-                          Classes.ask="{Binding IsWaiting}"
-                          Classes.bad="{Binding IsFailed}"
-                          Data="{Binding LineMark, Converter={x:Static v:Glyphs.OfMark}}"
-                          IsVisible="{Binding HasLineMark}" />
+                    <TextBlock Classes="ahead" Text="{x:Static vm:Icons.Ring}" IsVisible="{Binding !HasLineMark}" />
+                    <TextBlock Classes="mark"
+                               Classes.good="{Binding IsDone}"
+                               Classes.busy="{Binding IsRunning}"
+                               Classes.ask="{Binding IsWaiting}"
+                               Classes.bad="{Binding IsFailed}"
+                               Text="{Binding LineMark, Converter={x:Static v:Glyphs.OfMark}}"
+                               IsVisible="{Binding HasLineMark}" />
                 </Panel>
                 <TextBlock FontSize="12.5"
                            VerticalAlignment="Center"
@@ -392,7 +383,7 @@
                       ColumnDefinitions="Auto,*,Auto">
                     <Panel Classes="face" Width="36" Height="36" Margin="0,0,12,0" VerticalAlignment="Center">
                         <Border Classes="avatar" />
-                        <Path Classes="mark agent" Data="{Binding RowMark, Converter={x:Static v:Glyphs.OfMark}}" />
+                        <TextBlock Classes="mark agent" Text="{Binding RowMark, Converter={x:Static v:Glyphs.OfMark}}" />
                         <Border Classes="badge" IsVisible="{Binding HasBadge}">
                             <TextBlock Text="{Binding Badge}" />
                         </Border>
@@ -425,7 +416,7 @@
                                    HorizontalAlignment="Right"
                                    Text="{Binding TimeText}" />
                         <TextBlock Classes="busy mono" FontSize="11.5" HorizontalAlignment="Right" Text="{Binding Elapsed}" IsVisible="{Binding IsRunning}" />
-                        <Path Classes="mark good" Data="{x:Static v:Glyphs.DoubleCheck}" HorizontalAlignment="Right" IsVisible="{Binding IsDone}" />
+                        <TextBlock Classes="mark good" Text="{x:Static vm:Icons.DoubleCheck}" HorizontalAlignment="Right" IsVisible="{Binding IsDone}" />
                     </StackPanel>
                 </Grid>
             </Button>
@@ -451,16 +442,6 @@
             <Setter Property="MinWidth" Value="220" />
             <Setter Property="BoxShadow" Value="0 8 24 0 #59000000" />
         </Style>
-        <Style Selector="Path.glyph">
-            <Setter Property="Width" Value="14" />
-            <Setter Property="Height" Value="14" />
-            <Setter Property="Stretch" Value="Uniform" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
-            <Setter Property="StrokeThickness" Value="1.6" />
-            <Setter Property="StrokeLineCap" Value="Round" />
-            <Setter Property="StrokeJoin" Value="Round" />
-        </Style>
         <!-- Where the run waits for its user. -->
         <Style Selector="Border.card.ask">
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
@@ -476,19 +457,6 @@
         <Style Selector="Border.rule">
             <Setter Property="Height" Value="1" />
             <Setter Property="Background" Value="{DynamicResource Overlay.Border}" />
-        </Style>
-
-        <!-- A glyph drawn on a square of 16, as it stands. -->
-        <Style Selector="Path.mark">
-            <Setter Property="Width" Value="16" />
-            <Setter Property="Height" Value="16" />
-            <Setter Property="Stretch" Value="None" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.TextMuted}" />
-            <Setter Property="StrokeThickness" Value="1.6" />
-            <Setter Property="StrokeLineCap" Value="Round" />
-            <Setter Property="StrokeJoin" Value="Round" />
         </Style>
 
         <!-- What a run is and how far it got. -->
@@ -509,22 +477,13 @@
             <Setter Property="Background" Value="{DynamicResource Overlay.SuccessSurface}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.SuccessSurface}" />
         </Style>
-        <Style Selector="Border.node.good Path.mark">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Success}" />
-        </Style>
         <Style Selector="Border.node.warn">
             <Setter Property="Background" Value="{DynamicResource Overlay.WarningSurface}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
         </Style>
-        <Style Selector="Border.node.warn Path.mark">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Warning}" />
-        </Style>
         <Style Selector="Border.node.info">
             <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Accent}" />
-        </Style>
-        <Style Selector="Border.node.info Path.mark">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
         </Style>
         <Style Selector="Border.node.busy">
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Border}" />
@@ -532,9 +491,6 @@
         <Style Selector="Border.node.bad">
             <Setter Property="Background" Value="{DynamicResource Overlay.DangerSurface}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Danger}" />
-        </Style>
-        <Style Selector="Border.node.bad Path.mark">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Danger}" />
         </Style>
         <Style Selector="Border.link">
             <Setter Property="Height" Value="2" />
@@ -575,12 +531,6 @@
         <Style Selector="Border.tag.warn">
             <Setter Property="Background" Value="{DynamicResource Overlay.WarningSurface}" />
         </Style>
-        <Style Selector="Path.chevron">
-            <Setter Property="RenderTransformOrigin" Value="50%,50%" />
-        </Style>
-        <Style Selector="Path.chevron.open">
-            <Setter Property="RenderTransform" Value="rotate(90deg)" />
-        </Style>
 
         <!-- The state of the run in a word. -->
         <Style Selector="Border.state">
@@ -612,18 +562,33 @@
         <Style Selector="Border.kind.notable">
             <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
         </Style>
-        <Style Selector="Ellipse.dot">
-            <Setter Property="Width" Value="7" />
-            <Setter Property="Height" Value="7" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Fill" Value="{DynamicResource Overlay.Accent}" />
-        </Style>
-        <Style Selector="Ellipse.dot.warn">
-            <Setter Property="Fill" Value="{DynamicResource Overlay.Warning}" />
-        </Style>
 
         <Style Selector="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
+        </Style>
+        <!--
+            The icons are glyphs of the font the plugin brings, in a box as wide and as high as the
+            font size, which the glyph fills centred. Before the colors of a state, which color them.
+        -->
+        <Style Selector="TextBlock.mark">
+            <Setter Property="FontFamily" Value="{x:Static v:Glyphs.Font}" />
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
+        </Style>
+        <!-- A dot that says a run is active, in the accent, or in the color of its state. -->
+        <Style Selector="TextBlock.dot">
+            <Setter Property="FontFamily" Value="{x:Static v:Glyphs.Font}" />
+            <Setter Property="FontSize" Value="7.5" />
+            <Setter Property="Width" Value="7.5" />
+            <Setter Property="Height" Value="7.5" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
         </Style>
         <Style Selector="TextBlock.muted">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
@@ -636,7 +601,7 @@
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="TextBlock.icon">
-            <Setter Property="FontFamily" Value="{DynamicResource Overlay.IconFont}" />
+            <Setter Property="FontFamily" Value="{x:Static v:Glyphs.Font}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Width" Value="18" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -673,14 +638,17 @@
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
         </Style>
 
-        <!-- Busy, which is neither good nor bad: a ring that turns. -->
-        <Style Selector="Arc.spinner">
+        <!--
+            Busy, which is neither good nor bad: a ring that turns. The glyph fills its box centred,
+            so it turns about its middle.
+        -->
+        <Style Selector="TextBlock.spinner">
+            <Setter Property="FontFamily" Value="{x:Static v:Glyphs.Font}" />
+            <Setter Property="FontSize" Value="12" />
             <Setter Property="Width" Value="12" />
             <Setter Property="Height" Value="12" />
-            <Setter Property="StartAngle" Value="0" />
-            <Setter Property="SweepAngle" Value="270" />
-            <Setter Property="StrokeThickness" Value="1.5" />
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
             <Setter Property="Margin" Value="0,0,6,0" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Style.Animations>
@@ -694,13 +662,6 @@
                 </Animation>
             </Style.Animations>
         </Style>
-        <Style Selector="Arc.spinner.node">
-            <Setter Property="Width" Value="18" />
-            <Setter Property="Height" Value="18" />
-            <Setter Property="StrokeThickness" Value="2" />
-            <Setter Property="Margin" Value="0" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-        </Style>
 
         <!-- The head of a run: what it is, how it stands, its stages; a line sets it off from the conversation. -->
         <Style Selector="Border.head">
@@ -709,26 +670,17 @@
             <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="Padding" Value="16,12,16,12" />
         </Style>
-        <Style Selector="Ellipse.ahead">
+        <!-- A stage nobody has reached yet: an empty ring, faint. -->
+        <Style Selector="TextBlock.ahead">
+            <Setter Property="FontFamily" Value="{x:Static v:Glyphs.Font}" />
+            <Setter Property="FontSize" Value="10" />
             <Setter Property="Width" Value="10" />
             <Setter Property="Height" Value="10" />
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.TextMuted}" />
-            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
             <Setter Property="Opacity" Value="0.6" />
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-        <Style Selector="Path.mark.good">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Success}" />
-        </Style>
-        <Style Selector="Path.mark.busy">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
-        </Style>
-        <Style Selector="Path.mark.ask">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Warning}" />
-        </Style>
-        <Style Selector="Path.mark.bad">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Danger}" />
         </Style>
 
         <!-- What the filter of the conversation leaves out takes no room in it. -->
@@ -765,17 +717,11 @@
         <Style Selector=":is(Panel).analyst Border.avatar">
             <Setter Property="Background" Value="{DynamicResource Overlay.Accent}" />
         </Style>
-        <Style Selector=":is(Panel).analyst Path.agent">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
-        </Style>
         <Style Selector=":is(Panel).analyst TextBlock.agent">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
         </Style>
         <Style Selector=":is(Panel).implementer Border.avatar">
             <Setter Property="Background" Value="{StaticResource ImplementerBrush}" />
-        </Style>
-        <Style Selector=":is(Panel).implementer Path.agent">
-            <Setter Property="Stroke" Value="{StaticResource ImplementerBrush}" />
         </Style>
         <Style Selector=":is(Panel).implementer TextBlock.agent">
             <Setter Property="Foreground" Value="{StaticResource ImplementerBrush}" />
@@ -783,26 +729,17 @@
         <Style Selector=":is(Panel).mutation Border.avatar">
             <Setter Property="Background" Value="{StaticResource MutationBrush}" />
         </Style>
-        <Style Selector=":is(Panel).mutation Path.agent">
-            <Setter Property="Stroke" Value="{StaticResource MutationBrush}" />
-        </Style>
         <Style Selector=":is(Panel).mutation TextBlock.agent">
             <Setter Property="Foreground" Value="{StaticResource MutationBrush}" />
         </Style>
         <Style Selector=":is(Panel).reviewer Border.avatar">
             <Setter Property="Background" Value="{StaticResource ReviewerBrush}" />
         </Style>
-        <Style Selector=":is(Panel).reviewer Path.agent">
-            <Setter Property="Stroke" Value="{StaticResource ReviewerBrush}" />
-        </Style>
         <Style Selector=":is(Panel).reviewer TextBlock.agent">
             <Setter Property="Foreground" Value="{StaticResource ReviewerBrush}" />
         </Style>
         <Style Selector=":is(Panel).reporter Border.avatar">
             <Setter Property="Background" Value="{StaticResource ReporterBrush}" />
-        </Style>
-        <Style Selector=":is(Panel).reporter Path.agent">
-            <Setter Property="Stroke" Value="{StaticResource ReporterBrush}" />
         </Style>
         <Style Selector=":is(Panel).reporter TextBlock.agent">
             <Setter Property="Foreground" Value="{StaticResource ReporterBrush}" />
@@ -818,26 +755,17 @@
         <Style Selector="Grid.row.ask Border.avatar">
             <Setter Property="Background" Value="{DynamicResource Overlay.Warning}" />
         </Style>
-        <Style Selector="Grid.row.ask Path.agent">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Warning}" />
-        </Style>
         <Style Selector="Grid.row.ask TextBlock.agent">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Warning}" />
         </Style>
         <Style Selector="Grid.row.bad Border.avatar">
             <Setter Property="Background" Value="{DynamicResource Overlay.Danger}" />
         </Style>
-        <Style Selector="Grid.row.bad Path.agent">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Danger}" />
-        </Style>
         <Style Selector="Grid.row.bad TextBlock.agent">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
         </Style>
         <Style Selector="Grid.row.good Border.avatar">
             <Setter Property="Background" Value="{DynamicResource Overlay.Success}" />
-        </Style>
-        <Style Selector="Grid.row.good Path.agent">
-            <Setter Property="Stroke" Value="{DynamicResource Overlay.Success}" />
         </Style>
         <Style Selector="Grid.row.good TextBlock.agent">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Success}" />
@@ -877,9 +805,6 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="ClipToBounds" Value="True" />
-        </Style>
-        <Style Selector="Ellipse.dot.good">
-            <Setter Property="Fill" Value="{DynamicResource Overlay.Success}" />
         </Style>
         <!-- What a card that waits for the user is about, above it. -->
         <Style Selector="TextBlock.label">
@@ -994,7 +919,7 @@
                                               IsChecked="{Binding IsEarlierOpen, Mode=TwoWay}"
                                               ToolTip.Tip="Earlier runs"
                                               AutomationProperties.Name="Earlier runs">
-                                    <Path Classes="glyph" Data="{StaticResource HistoryGlyph}" Stroke="{Binding $parent[ToggleButton].Foreground}" Width="16" Height="16" />
+                                    <TextBlock Classes="mark" Text="{x:Static vm:Icons.History}" Foreground="{Binding $parent[ToggleButton].Foreground}" />
                                 </ToggleButton>
                                 <Popup x:Name="EarlierMenu"
                                        PlacementTarget="{Binding #HistoryButton}"
@@ -1090,7 +1015,7 @@
                                             Command="{Binding Start}"
                                             ToolTip.Tip="Consider it done (Ctrl+Enter)"
                                             AutomationProperties.Name="Consider it done">
-                                        <Path Data="{StaticResource SendGlyph}" Fill="{Binding $parent[Button].Foreground}" Width="15" Height="15" Stretch="Uniform" />
+                                        <TextBlock Classes="mark" Text="{x:Static vm:Icons.Send}" Foreground="{Binding $parent[Button].Foreground}" FontSize="15" Width="15" Height="15" />
                                     </Button>
                                     <!-- The keys that send, next to the arrow, small enough not to be in the way. -->
                                     <TextBlock x:Name="SendKeys"
@@ -1107,7 +1032,7 @@
                                                       DataContext="{Binding Repository}"
                                                       ToolTip.Tip="{Binding Path}">
                                             <StackPanel Orientation="Horizontal" Spacing="2">
-                                                <TextBlock Classes="icon" Text="&#xE8B7;" Foreground="{Binding $parent[ToggleButton].Foreground}" />
+                                                <TextBlock Classes="icon" Text="{x:Static vm:Icons.Folder}" Foreground="{Binding $parent[ToggleButton].Foreground}" />
                                                 <TextBlock Text="{Binding Name}" FontSize="12.5" VerticalAlignment="Center" Foreground="{Binding $parent[ToggleButton].Foreground}" />
                                             </StackPanel>
                                         </ToggleButton>
@@ -1125,12 +1050,16 @@
                                                             <DataTemplate>
                                                                 <Button Theme="{StaticResource Row}" Click="OnRepositoryChosen">
                                                                     <DockPanel>
-                                                                        <Path DockPanel.Dock="Right"
-                                                                              Classes="glyph"
-                                                                              Data="{StaticResource CheckGlyph}"
-                                                                              Margin="12,0,2,0"
-                                                                              IsVisible="{Binding IsChosen}" />
-                                                                        <TextBlock DockPanel.Dock="Left" Classes="icon" Text="&#xE8B7;" VerticalAlignment="Top" Margin="0,2,4,0" />
+                                                                        <TextBlock DockPanel.Dock="Right"
+                                                                                   Classes="mark"
+                                                                                   Text="{x:Static vm:Icons.Check}"
+                                                                                   FontSize="14"
+                                                                                   Width="14"
+                                                                                   Height="14"
+                                                                                   Foreground="{DynamicResource Overlay.Accent}"
+                                                                                   Margin="12,0,2,0"
+                                                                                   IsVisible="{Binding IsChosen}" />
+                                                                        <TextBlock DockPanel.Dock="Left" Classes="icon" Text="{x:Static vm:Icons.Folder}" VerticalAlignment="Top" Margin="0,2,4,0" />
                                                                         <StackPanel Spacing="1">
                                                                             <TextBlock Text="{Binding Name}" FontSize="12.5" />
                                                                             <TextBlock Classes="muted mono" FontSize="10.5" Text="{Binding Path}" MaxWidth="340" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" />
@@ -1173,7 +1102,7 @@
                         <Border x:Name="RunList" Classes="list" IsVisible="{Binding ShowsList}">
                             <StackPanel>
                                 <DockPanel Margin="14,6,14,6">
-                                    <Path DockPanel.Dock="Left" Classes="mark" Data="{x:Static v:Glyphs.Search}" Margin="0,0,4,0" />
+                                    <TextBlock DockPanel.Dock="Left" Classes="mark" Text="{x:Static vm:Icons.Search}" Margin="0,0,4,0" />
                                     <TextBox x:Name="SearchInput"
                                              Text="{Binding Query}"
                                              PlaceholderText="Search runs …"
@@ -1238,8 +1167,8 @@
                                                             Padding="10,3"
                                                             VerticalAlignment="Center">
                                                         <StackPanel Orientation="Horizontal" Spacing="6">
-                                                            <Ellipse Classes="dot" Classes.warn="{Binding IsWaiting}" IsVisible="{Binding IsActive}" VerticalAlignment="Center" />
-                                                            <Path Classes="mark good" Data="{x:Static v:Glyphs.Check}" IsVisible="{Binding IsDone}" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
+                                                            <TextBlock Classes="dot" Classes.ask="{Binding IsWaiting}" Text="{x:Static vm:Icons.Dot}" IsVisible="{Binding IsActive}" />
+                                                            <TextBlock Classes="mark good" Text="{x:Static vm:Icons.Check}" IsVisible="{Binding IsDone}" FontSize="14" Width="14" Height="14" />
                                                             <TextBlock Classes="strong"
                                                                        Classes.good="{Binding IsDone}"
                                                                        Classes.ask="{Binding IsWaiting}"
@@ -1269,7 +1198,7 @@
                                                             VerticalAlignment="Center"
                                                             ToolTip.Tip="Abort the run"
                                                             AutomationProperties.Name="Abort the run">
-                                                        <Path Classes="mark" Data="{x:Static v:Glyphs.Stop}" Stroke="{Binding $parent[Button].Foreground}" />
+                                                        <TextBlock Classes="mark" Text="{x:Static vm:Icons.Stop}" Foreground="{Binding $parent[Button].Foreground}" />
                                                     </Button>
                                                 </StackPanel>
                                                 <Button x:Name="Back"
@@ -1280,12 +1209,12 @@
                                                         VerticalAlignment="Center"
                                                         ToolTip.Tip="All runs"
                                                         AutomationProperties.Name="All runs">
-                                                    <Path Classes="mark" Data="{x:Static v:Glyphs.Back}" Stroke="{Binding $parent[Button].Foreground}" />
+                                                    <TextBlock Classes="mark" Text="{x:Static vm:Icons.Back}" Foreground="{Binding $parent[Button].Foreground}" />
                                                 </Button>
                                                 <StackPanel Spacing="4" VerticalAlignment="Center">
                                                     <TextBlock x:Name="Heading" Classes="strong" FontSize="15" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Heading}" />
                                                     <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding Where}">
-                                                        <Path Classes="mark" Data="{x:Static v:Glyphs.Branch}" Width="13" Height="13" Stretch="Uniform" />
+                                                        <TextBlock Classes="mark" Text="{x:Static vm:Icons.Branch}" FontSize="13" Width="13" Height="13" />
                                                         <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" />
                                                         <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="·" IsVisible="{Binding TotalDuration, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                                                         <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding TotalDuration}" />
@@ -1316,7 +1245,7 @@
                                                     <Button x:Name="AllFilter" Theme="{StaticResource Tab}" Classes.chosen="{Binding IsAllChosen}" Command="{Binding ShowAll}" Content="{Binding AllLabel}" />
                                                     <Button x:Name="DecisionsFilter" Theme="{StaticResource Tab}" Classes="decision" Classes.chosen="{Binding IsDecisionsChosen}" Command="{Binding ShowDecisions}" IsVisible="{Binding HasDecisions}">
                                                         <StackPanel Orientation="Horizontal" Spacing="6">
-                                                            <Ellipse Width="7" Height="7" Fill="{DynamicResource Overlay.Warning}" VerticalAlignment="Center" />
+                                                            <TextBlock Classes="dot ask" Text="{x:Static vm:Icons.Dot}" />
                                                             <TextBlock Text="{Binding DecisionsLabel}" VerticalAlignment="Center" />
                                                         </StackPanel>
                                                     </Button>
@@ -1344,7 +1273,7 @@
                                                         VerticalAlignment="Bottom"
                                                         ToolTip.Tip="Send"
                                                         AutomationProperties.Name="Send">
-                                                    <Path Data="{StaticResource SendGlyph}" Fill="{Binding $parent[Button].Foreground}" Width="15" Height="15" Stretch="Uniform" />
+                                                    <TextBlock Classes="mark" Text="{x:Static vm:Icons.Send}" Foreground="{Binding $parent[Button].Foreground}" FontSize="15" Width="15" Height="15" />
                                                 </Button>
                                                 <!-- Enter sends, Shift+Enter starts a new line: CidView sees the key before the box does. -->
                                                 <TextBox x:Name="ChatInput"
@@ -1387,7 +1316,7 @@
                                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                                     <Panel Width="24" Height="24">
                                                                         <Border Classes="avatar" />
-                                                                        <Path Classes="mark agent" Data="{Binding Mark, Converter={x:Static v:Glyphs.OfMark}}" />
+                                                                        <TextBlock Classes="mark agent" Text="{Binding Mark, Converter={x:Static v:Glyphs.OfMark}}" />
                                                                     </Panel>
                                                                     <TextBlock Classes="strong agent" FontSize="13" VerticalAlignment="Center" Text="{Binding Name}" />
                                                                     <TextBlock Classes="muted mono" FontSize="11" VerticalAlignment="Center" Text="{Binding Time}" />
@@ -1397,7 +1326,7 @@
                                                                         <v:Prose x:Name="Said" FontSize="13" Folds="True" Text="{Binding Text}" IsVisible="{Binding HasText}" />
                                                                         <!-- What the agent does at this moment, while it works. -->
                                                                         <StackPanel Orientation="Horizontal" IsVisible="{Binding HasStep}">
-                                                                            <Arc Classes="spinner" />
+                                                                            <TextBlock x:Name="Spinner" Classes="spinner" Text="{x:Static vm:Icons.Spinner}" />
                                                                             <TextBlock Classes="muted mono" FontSize="11.5" MaxWidth="620" Text="{Binding Step}" TextTrimming="CharacterEllipsis" />
                                                                         </StackPanel>
                                                                         <!-- What it said on the way to it, folded away. -->
@@ -1499,7 +1428,7 @@
                                                         <DataTemplate DataType="{x:Type vm:DecisionMessage}">
                                                             <StackPanel Classes="decided" Classes.you="{Binding IsYours}" Spacing="6" MaxWidth="760">
                                                                 <StackPanel Classes="said" Orientation="Horizontal" Spacing="8">
-                                                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Overlay.Warning}" VerticalAlignment="Center" />
+                                                                    <TextBlock Classes="dot ask" Text="{x:Static vm:Icons.Dot}" />
                                                                     <TextBlock Classes="ask label" VerticalAlignment="Center" Text="{Binding Label}" />
                                                                     <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Who, StringFormat='· {0}'}" />
                                                                     <TextBlock Classes="muted mono" FontSize="11" VerticalAlignment="Center" Text="{Binding Time}" />
@@ -1518,7 +1447,7 @@
                                                                 <StackPanel Spacing="6">
                                                                     <Button Theme="{StaticResource Bare}" Command="{Binding Toggle}" HorizontalAlignment="Left">
                                                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                            <TextBlock Classes="muted" FontSize="11" Width="10" VerticalAlignment="Center" Text="{Binding Arrow}" />
+                                                                            <TextBlock Classes="mark" FontSize="10" Width="10" Height="10" Text="{Binding Arrow}" />
                                                                             <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding Heading}" />
                                                                             <TextBlock Classes="muted mono" FontSize="11" VerticalAlignment="Center" Text="{Binding Time}" />
                                                                         </StackPanel>
@@ -1545,7 +1474,7 @@
                                                                 <StackPanel Spacing="8">
                                                                     <Button Theme="{StaticResource Bare}" Command="{Binding Toggle}" HorizontalAlignment="Left">
                                                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                            <TextBlock Classes="muted" FontSize="11" Width="10" VerticalAlignment="Center" Text="{Binding Arrow}" />
+                                                                            <TextBlock Classes="mark" FontSize="10" Width="10" Height="10" Text="{Binding Arrow}" />
                                                                             <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding Heading}" />
                                                                             <TextBlock Classes="muted mono" FontSize="11" VerticalAlignment="Center" Text="{Binding Time}" />
                                                                         </StackPanel>
@@ -1785,7 +1714,7 @@
                                                 <Border Classes="card error" IsVisible="{Binding ShowsError}">
                                                     <Border Classes="tinted bad">
                                                         <DockPanel>
-                                                        <TextBlock DockPanel.Dock="Left" Classes="icon bad" VerticalAlignment="Top" Margin="0,2,0,0" Text="&#xE711;" />
+                                                        <TextBlock DockPanel.Dock="Left" Classes="icon bad" VerticalAlignment="Top" Margin="0,2,0,0" Text="{x:Static vm:Icons.Cross}" />
                                                         <v:Prose x:Name="Error" Classes="bad" FontSize="12.5" Text="{Binding Message}" />
                                                         </DockPanel>
                                                     </Border>
@@ -1795,8 +1724,8 @@
                                                 <Border x:Name="Outcome" Classes="card outcome" Classes.good="{Binding IsDone}" Classes.bad="{Binding IsBad}" IsVisible="{Binding ShowsOutcome}">
                                                     <StackPanel Spacing="10">
                                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                                            <Path Classes="mark good" Data="{x:Static v:Glyphs.CheckCircle}" IsVisible="{Binding IsDone}" />
-                                                            <Path Classes="mark bad" Data="{x:Static v:Glyphs.Cross}" IsVisible="{Binding IsBad}" />
+                                                            <TextBlock Classes="mark good" Text="{x:Static vm:Icons.CheckCircle}" IsVisible="{Binding IsDone}" />
+                                                            <TextBlock Classes="mark bad" Text="{x:Static vm:Icons.Cross}" IsVisible="{Binding IsBad}" />
                                                             <TextBlock Classes="strong"
                                                                        Classes.good="{Binding IsDone}"
                                                                        Classes.bad="{Binding IsBad}"
@@ -1815,7 +1744,7 @@
                                                         <!-- What is left to do after the run, each with the way to it: a round of its own, or a new run. -->
                                                         <StackPanel x:Name="LeftOpen" Spacing="8" IsVisible="{Binding HasLeftOpen}" Margin="0,4,0,0">
                                                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                <Ellipse Classes="dot warn" />
+                                                                <TextBlock Classes="dot ask" Text="{x:Static vm:Icons.Dot}" />
                                                                 <TextBlock Classes="strong ask" FontSize="11.5" LetterSpacing="0.6" Text="{Binding LeftOpenHeading}" />
                                                             </StackPanel>
                                                             <ItemsControl ItemsSource="{Binding LeftOpen}">

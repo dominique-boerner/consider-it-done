@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -6,12 +7,16 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using ConsiderItDone.Core;
 using ConsiderItDone.Meerkat.ViewModels;
 using ConsiderItDone.Meerkat.Views;
 using Meerkat.Abstractions;
 using Meerkat.Abstractions.Notes;
+using Shape = Avalonia.Controls.Shapes.Shape;
 
 namespace ConsiderItDone.Meerkat.Tests;
 
@@ -197,6 +202,7 @@ public sealed class WidgetTests : IDisposable
         Assert.True(page.Selected.ShowsInput);
         Assert.Equal("Ask something or ask for a change …", page.Selected.Placeholder);
         Assert.Equal("", page.TaskText);
+        Assert.Empty(DrawnShapes(window));
         Headless.Picture(window, "done");
 
         // Back leads to the field for a task. The list holds the runs at work, so this one is behind the clock now.
@@ -386,6 +392,8 @@ public sealed class WidgetTests : IDisposable
         Assert.True(widget.Page.IsEarlierOpen);
         Assert.Contains("Plugins: the page of a plugin names what it can do", menu.Child!.Texts());
         Assert.Contains("PR #336 open · 713 files", menu.Child!.Texts());
+        Assert.Empty(DrawnShapes(window));
+        Assert.Empty(DrawnShapes(menu.Child!));
         Headless.Picture(window, "start");
 
         // A run chosen there comes into view, and the menu goes.
@@ -424,6 +432,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Whether another pull request is open could not be looked up.", run.LeftOpen[0].Text);
         Assert.Equal("Do it", run.OpenActLabel);
         Assert.DoesNotContain("Details & evidence", texts);
+        Assert.Empty(DrawnShapes(window));
         Headless.Picture(window, "finished-chat");
 
         // The journal is in the conversation, where it happened: the decisions of the user and of the
@@ -452,6 +461,15 @@ public sealed class WidgetTests : IDisposable
         var assumptions = Assert.Single(items.OfType<GroupMessage>(), group => group.Kind == JournalKind.Assumption);
         Assert.Equal("2 assumptions of the analyst", assumptions.Heading);
         Assert.DoesNotContain("The row stays as it is.", texts);
+        // Its chevron points at the line while it is folded and down into it while it is open.
+        Assert.Equal(Icons.ChevronRight, assumptions.Arrow);
+        assumptions.Toggle.Execute(null);
+        Headless.Settle();
+        Assert.Equal(Icons.ChevronDown, assumptions.Arrow);
+        Assert.Contains("The row stays as it is.", window.Texts());
+        assumptions.Toggle.Execute(null);
+        Headless.Settle();
+        Assert.Equal(Icons.ChevronRight, assumptions.Arrow);
         Assert.Contains(items.OfType<GroupMessage>(), group => group is { Kind: JournalKind.Note, Heading: "1 note of the reviewer" });
 
         // The filters narrow it: to the decisions alone, without the last card; to what is left open,
@@ -525,6 +543,8 @@ public sealed class WidgetTests : IDisposable
         Assert.False(widget.Page.ShowsWorkingHeading);
         Assert.False(widget.Page.ShowsEarlier);
         Assert.Contains("Looking for the contract", window.Texts());
+        // Its icons are glyphs of the font of the plugin: nothing on the page is drawn by hand.
+        Assert.Empty(DrawnShapes(window));
         Headless.Picture(window, "list-running");
 
         // The search narrows the list to what it finds.
@@ -572,10 +592,16 @@ public sealed class WidgetTests : IDisposable
         var working = Assert.Single(run.Conversation.Items.OfType<AgentMessage>());
         Assert.Equal(("Analyst", true, "Looking for the contract"), (working.Name, working.IsWorking, working.Step));
         Assert.Contains("Looking for the contract", window.Texts());
+        // Next to it turns the spinner, a glyph of the font of the plugin.
+        var spinner = window.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Name == "Spinner");
+        Assert.True(spinner.IsEffectivelyVisible);
+        Assert.Equal(Icons.Spinner, spinner.Text);
+        Assert.Equal(Glyphs.Font, spinner.FontFamily);
 
         // Not worked here, so there is nothing to abort or to say from here.
         Assert.False(run.ShowsAbort);
         Assert.False(run.ShowsInput);
+        Assert.Empty(DrawnShapes(window));
         Headless.Picture(window, "running");
 
         window.Close();
@@ -663,6 +689,7 @@ public sealed class WidgetTests : IDisposable
         Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "ResumeButton").IsEffectivelyVisible);
         Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "RetryButton").IsEffectivelyVisible);
         Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible && button.Content as string == "Resume"));
+        Assert.Empty(DrawnShapes(window));
         Headless.Picture(window, "failed");
 
         // How it got there is in the conversation: the plan approved as a decision, and what the
@@ -954,6 +981,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Which greeting?", texts);
         Assert.Contains("Add a farewell", texts);
         Assert.Contains("PR #2 open · 1 file", texts);
+        Assert.Empty(DrawnShapes(window));
         Headless.Picture(window, "list");
 
         // Looked at once, it goes behind the clock.
@@ -1381,6 +1409,15 @@ public sealed class WidgetTests : IDisposable
         Assert.StartsWith("dotnet test {module}", repository.MutationTest);
         Assert.StartsWith("dotnet build {module}", repository.MutationBuild);
         Assert.False(repository.IsOff);
+        // The choice shows as a ring with a dot, the others as an empty ring: glyphs of the font of the plugin.
+        var marks = window.GetVisualDescendants()
+            .OfType<RadioButton>()
+            .Where(radio => radio.IsEffectivelyVisible)
+            .ToDictionary(radio => (string)radio.Content!, radio => radio.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Name == "Mark" && text.TemplatedParent == radio));
+        Assert.Equal(
+            [("Off", Icons.Ring), ("Estimated", Icons.Ring), ("Measured", Icons.RadioOn)],
+            marks.Select(mark => (mark.Key, mark.Value.Text)));
+        Assert.All(marks.Values, mark => Assert.Equal(Glyphs.Font, mark.FontFamily));
         Headless.Picture(window, "settings-repository");
 
         // Without one it is not saved, and the form says why, before a run would say it.
@@ -1566,6 +1603,31 @@ public sealed class WidgetTests : IDisposable
         approveAll.Set(false);
         Assert.False(CidConfig.ApprovesAll(_store));
         window.Close();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task Every_icon_of_the_page_is_in_the_font_the_plugin_brings() => Headless.Run(() =>
+    {
+        // The font itself, and not one Avalonia falls back to when the resource is missing.
+        Assert.True(FontManager.Current.TryGetGlyphTypeface(new Typeface(Glyphs.Font), out var font));
+        Assert.Equal("Consider It Done Icons", font!.FamilyName);
+
+        // Every icon the views name has a glyph of its own there.
+        var icons = typeof(Icons).GetFields(BindingFlags.Public | BindingFlags.Static).Where(field => field.IsLiteral).ToList();
+        Assert.NotEmpty(icons);
+        Assert.All(icons, field =>
+        {
+            var icon = (string)field.GetRawConstantValue()!;
+            Assert.True(
+                font.CharacterToGlyphMap.TryGetGlyph(char.ConvertToUtf32(icon, 0), out var glyph) && glyph != 0,
+                $"{field.Name} has no glyph in the font");
+        });
+
+        // And so has the mark of every stage.
+        Assert.All(
+            Enum.GetValues<StageMark>().Where(mark => mark != StageMark.None),
+            mark => Assert.False(string.IsNullOrEmpty(Glyphs.OfMark.Convert(mark, typeof(string), null, CultureInfo.InvariantCulture) as string), $"{mark} has no icon"));
         return Task.CompletedTask;
     });
 
@@ -1884,6 +1946,20 @@ public sealed class WidgetTests : IDisposable
     });
 
     private CidWidget Widget() => new(_overlay, _settings, _commands, _app, _store, _ => _agent);
+
+    /// <summary>
+    /// The shapes the views of the plugin draw themselves, where an icon of its font belongs: those
+    /// placed in them and those in their own templates, not those in the templates of Meerkat's theme.
+    /// </summary>
+    private static List<Shape> DrawnShapes(Visual root) => root.GetVisualDescendants()
+        .OfType<Shape>()
+        .Where(shape => shape.TemplatedParent is null || shape.TemplatedParent is StyledElement { Theme: { } theme } themed && IsOwn(theme, themed))
+        .ToList();
+
+    /// <summary>Whether a theme is one the views of the plugin define themselves, as opposed to one of Meerkat's.</summary>
+    private static bool IsOwn(ControlTheme theme, StyledElement themed) => themed.GetLogicalAncestors()
+        .OfType<UserControl>()
+        .Any(view => view.Resources.Keys.Any(key => view.Resources.TryGetResource(key, null, out var value) && ReferenceEquals(value, theme)));
 
     /// <summary>Opens a run from its row once it is in the list, as the user does: a run is not brought into view by itself, not even one just started.</summary>
     private static async Task<RunViewModel> Open(PageViewModel page, Func<RunViewModel, bool> which, string what)

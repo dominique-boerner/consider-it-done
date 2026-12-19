@@ -65,7 +65,8 @@ public sealed class CidWidget : IOverlayWidget
 
     public string Title => "Consider it done";
 
-    public string Icon => "";
+    /// <summary>Shown by Meerkat itself, so one of the code points of its own icon font: "Completed" in its list.</summary>
+    public string Icon => "\uE930";
 
     public Control View => _view ??= new CidView { DataContext = _page, OpenSettings = _commands.OpenSettings };
 

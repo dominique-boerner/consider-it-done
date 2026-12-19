@@ -236,7 +236,7 @@ public sealed class GroupMessage : ChatItem
         }
     }
 
-    public string Arrow => IsOpen ? "▾" : "▸";
+    public string Arrow => IsOpen ? Icons.ChevronDown : Icons.ChevronRight;
 
     public void Add(string text)
     {
@@ -324,7 +324,7 @@ public sealed class FindingsMessage : ChatItem
         }
     }
 
-    public string Arrow => IsOpen ? "▾" : "▸";
+    public string Arrow => IsOpen ? Icons.ChevronDown : Icons.ChevronRight;
 
     public void Add(string id, string text)
     {

@@ -1,12 +1,17 @@
 <UserControl x:Class="ConsiderItDone.Meerkat.Views.CidRepositoriesView"
              xmlns="https://github.com/avaloniaui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:v="using:ConsiderItDone.Meerkat.Views"
+             xmlns:vm="using:ConsiderItDone.Meerkat.ViewModels">
     <!--
       What the options cannot say, shown above them in the settings: the repositories runs may work
       in. A folder is chosen with a dialog; nobody likes to type a path.
     -->
     <UserControl.Resources>
-        <!-- The looks of the Machines page of Meerkat, which are its own and not among what plugins are handed: rebuilt here. -->
+        <!--
+            The looks of the Machines page of Meerkat, which are its own and not among what plugins
+            are handed: rebuilt here. The marks of the radio buttons come from the font of the plugin.
+        -->
         <!-- Something to do with a row, said in a word: no frame, and no line below it. -->
         <ControlTheme x:Key="QuietLink" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
@@ -41,10 +46,15 @@
             <Setter Property="Template">
                 <ControlTemplate TargetType="RadioButton">
                     <StackPanel Orientation="Horizontal" Background="Transparent">
-                        <Panel Width="14" Height="14" VerticalAlignment="Center">
-                            <Ellipse Name="Ring" Stroke="{DynamicResource Overlay.TextMuted}" StrokeThickness="1" Fill="Transparent" />
-                            <Ellipse Name="Dot" Width="6" Height="6" Fill="{DynamicResource Overlay.Accent}" IsVisible="False" />
-                        </Panel>
+                        <TextBlock Name="Mark"
+                                   FontFamily="{x:Static v:Glyphs.Font}"
+                                   FontSize="14"
+                                   Width="14"
+                                   Height="14"
+                                   TextAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Overlay.TextMuted}"
+                                   Text="{x:Static vm:Icons.Ring}" />
                         <ContentPresenter Name="PART_ContentPresenter"
                                           Content="{TemplateBinding Content}"
                                           ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -53,11 +63,9 @@
                     </StackPanel>
                 </ControlTemplate>
             </Setter>
-            <Style Selector="^:checked /template/ Ellipse#Ring">
-                <Setter Property="Stroke" Value="{DynamicResource Overlay.Accent}" />
-            </Style>
-            <Style Selector="^:checked /template/ Ellipse#Dot">
-                <Setter Property="IsVisible" Value="True" />
+            <Style Selector="^:checked /template/ TextBlock#Mark">
+                <Setter Property="Text" Value="{x:Static vm:Icons.RadioOn}" />
+                <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
             </Style>
         </ControlTheme>
     </UserControl.Resources>

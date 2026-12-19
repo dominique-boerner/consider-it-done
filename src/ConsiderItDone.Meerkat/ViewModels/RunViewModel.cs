@@ -532,13 +532,14 @@ public sealed partial class RunViewModel : Observable
     /// <summary>True for everything but a run at work, which shows a spinner where the others show an icon.</summary>
     public bool IsIdle => !IsRunning;
 
+    /// <summary>How a run ended, or that it waits, for the menu of earlier runs; a run at work shows none.</summary>
     public string Icon => Kind switch
     {
-        RunKind.Waiting => "",
-        RunKind.Done => "",
-        RunKind.Aborted => "",
+        RunKind.Waiting => Icons.Warning,
+        RunKind.Done => Icons.Check,
+        RunKind.Aborted => Icons.Dash,
         RunKind.Running => "",
-        _ => "",
+        _ => Icons.Cross,
     };
 
     /// <summary>The state in a word or two, for the row in the list: "analysis", "pull request open".</summary>

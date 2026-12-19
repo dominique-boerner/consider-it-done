@@ -379,6 +379,8 @@ it up again where it stopped.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
+- `tools/IconFont`: builds the font with the icons of the page in Meerkat. When an icon is added,
+  add a line to its `ICONS` and a constant to `Icons.cs`, run it and commit what it writes.
 
 ```
 dotnet test
