@@ -361,9 +361,10 @@
         <!-- Who speaks in the conversation of a run, in a colour each, is in CidColors, in the dark and the light look. -->
 
         <!-- A stage in the line at the head of a run: its mark in the color of how it went, its name and what it found. -->
+        <!-- A stage of the line: its mark, and its caption, cut short where the line is narrow. -->
         <DataTemplate x:Key="StageCell" DataType="{x:Type vm:StageRow}">
-            <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent" ToolTip.Tip="{Binding Tip}">
-                <Panel Width="16" Height="16" VerticalAlignment="Center">
+            <DockPanel Background="Transparent" ToolTip.Tip="{Binding Tip}">
+                <Panel DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,6,0" VerticalAlignment="Center">
                     <TextBlock Classes="ahead" Text="{x:Static vm:Icons.Ring}" IsVisible="{Binding !HasLineMark}" />
                     <TextBlock Classes="mark"
                                Classes.good="{Binding IsDone}"
@@ -379,7 +380,7 @@
                            Classes.strong="{Binding IsCurrent}"
                            TextTrimming="CharacterEllipsis"
                            Text="{Binding Caption}" />
-            </StackPanel>
+            </DockPanel>
         </DataTemplate>
 
         <!--
@@ -1561,31 +1562,37 @@
                                                 </Button>
                                                 <StackPanel Spacing="4" VerticalAlignment="Center">
                                                     <TextBlock x:Name="Heading" Classes="strong" FontSize="15" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Heading}" />
-                                                    <StackPanel Orientation="Horizontal" Spacing="6" ToolTip.Tip="{Binding Where}">
-                                                        <TextBlock Classes="mark" Text="{x:Static vm:Icons.Branch}" FontSize="13" Width="13" Height="13" />
-                                                        <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" />
-                                                        <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="·" IsVisible="{Binding TotalDuration, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                        <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding TotalDuration}" />
-                                                        <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="·" IsVisible="{Binding Cost, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                        <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Cost}" />
-                                                    </StackPanel>
+                                                    <!-- The branch is cut short where the head is narrow; its time and cost stay right behind it. -->
+                                                    <DockPanel x:Name="Where" HorizontalAlignment="Left" ToolTip.Tip="{Binding Where}">
+                                                        <TextBlock DockPanel.Dock="Left" Classes="mark" Text="{x:Static vm:Icons.Branch}" FontSize="13" Width="13" Height="13" Margin="0,0,6,0" />
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" Margin="6,0,0,0">
+                                                            <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="·" IsVisible="{Binding TotalDuration, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                                            <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding TotalDuration}" />
+                                                            <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="·" IsVisible="{Binding Cost, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                                            <TextBlock Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Cost}" />
+                                                        </StackPanel>
+                                                        <TextBlock x:Name="BranchName" Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" />
+                                                    </DockPanel>
                                                 </StackPanel>
                                             </DockPanel>
 
-                                            <!-- The stages in a line: done is checked, the one at work shows its agent, a line joins each to the next. -->
-                                            <Grid x:Name="StageLine" ColumnDefinitions="Auto,*,Auto,*,Auto,*,Auto,*,Auto,*,Auto">
-                                                <ContentControl Grid.Column="0" Content="{Binding Line[0]}" ContentTemplate="{StaticResource StageCell}" />
-                                                <Border Grid.Column="1" Classes="link" Classes.gone="{Binding Line[0].IsNextTouched}" Margin="10,0" />
-                                                <ContentControl Grid.Column="2" Content="{Binding Line[1]}" ContentTemplate="{StaticResource StageCell}" />
-                                                <Border Grid.Column="3" Classes="link" Classes.gone="{Binding Line[1].IsNextTouched}" Margin="10,0" />
-                                                <ContentControl Grid.Column="4" Content="{Binding Line[2]}" ContentTemplate="{StaticResource StageCell}" />
-                                                <Border Grid.Column="5" Classes="link" Classes.gone="{Binding Line[2].IsNextTouched}" Margin="10,0" />
-                                                <ContentControl Grid.Column="6" Content="{Binding Line[3]}" ContentTemplate="{StaticResource StageCell}" />
-                                                <Border Grid.Column="7" Classes="link" Classes.gone="{Binding Line[3].IsNextTouched}" Margin="10,0" />
-                                                <ContentControl Grid.Column="8" Content="{Binding Line[4]}" ContentTemplate="{StaticResource StageCell}" />
-                                                <Border Grid.Column="9" Classes="link" Classes.gone="{Binding Line[4].IsNextTouched}" Margin="10,0" IsVisible="{Binding Line[5], Converter={x:Static ObjectConverters.IsNotNull}}" />
-                                                <ContentControl Grid.Column="10" Content="{Binding Line[5]}" ContentTemplate="{StaticResource StageCell}" />
-                                            </Grid>
+                                            <!--
+                                                The stages in a line: done is checked, the one at work shows its agent, a line joins each to the next.
+                                                Where the head is narrow, the widest captions are cut short, and every stage keeps a line to the next.
+                                            -->
+                                            <v:StageLine x:Name="StageLine" Gap="28">
+                                                <ContentControl Content="{Binding Line[0]}" ContentTemplate="{StaticResource StageCell}" />
+                                                <Border Classes="link" Classes.gone="{Binding Line[0].IsNextTouched}" Margin="10,0" />
+                                                <ContentControl Content="{Binding Line[1]}" ContentTemplate="{StaticResource StageCell}" />
+                                                <Border Classes="link" Classes.gone="{Binding Line[1].IsNextTouched}" Margin="10,0" />
+                                                <ContentControl Content="{Binding Line[2]}" ContentTemplate="{StaticResource StageCell}" />
+                                                <Border Classes="link" Classes.gone="{Binding Line[2].IsNextTouched}" Margin="10,0" />
+                                                <ContentControl Content="{Binding Line[3]}" ContentTemplate="{StaticResource StageCell}" />
+                                                <Border Classes="link" Classes.gone="{Binding Line[3].IsNextTouched}" Margin="10,0" />
+                                                <ContentControl Content="{Binding Line[4]}" ContentTemplate="{StaticResource StageCell}" />
+                                                <Border Classes="link" Classes.gone="{Binding Line[4].IsNextTouched}" Margin="10,0" IsVisible="{Binding Line[5], Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                                <ContentControl Content="{Binding Line[5]}" ContentTemplate="{StaticResource StageCell}" IsVisible="{Binding Line[5], Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                            </v:StageLine>
 
                                             <!-- The conversation is the history of the run: these narrow it to what was decided, or to what is left open. -->
                                             <DockPanel x:Name="Filters" IsVisible="{Binding HasFilters}">
