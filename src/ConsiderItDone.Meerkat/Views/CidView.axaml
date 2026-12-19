@@ -1252,7 +1252,7 @@
                                                         <TextBlock Classes="muted" FontSize="12.5" Text="{Binding Preview}" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPreview}" />
                                                         <StackPanel Orientation="Horizontal" Spacing="4">
                                                             <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Where}" />
-                                                            <Button Theme="{StaticResource Quiet}" Content="Open issue" Command="{Binding OpenIssue}" IsVisible="{Binding HasLink}" VerticalAlignment="Center" />
+                                                            <Button Theme="{StaticResource Quiet}" Content="Open link" Command="{Binding OpenLink}" IsVisible="{Binding HasLink}" VerticalAlignment="Center" />
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </DockPanel>

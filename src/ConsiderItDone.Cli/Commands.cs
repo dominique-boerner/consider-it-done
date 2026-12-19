@@ -39,9 +39,10 @@ public static class Commands
         Without [run], the newest run of the current repository is meant. A run can be named by
         any part of its id.
 
-        The queue holds tasks for a team, from JIRA or put there by hand. queue_url and
-        queue_token in your config.json say where it is. A task is only taken with 'cid take',
-        and the queue is told when its run is done, with the pull request, or aborted.
+        The queue holds tasks for a team, put there with a POST by hand or by any tool.
+        queue_url and queue_token in your config.json say where it is. A task is only taken
+        with 'cid take', and the queue is told when its run is done, with the pull request, or
+        aborted.
 
         The pipeline: an analyst takes the task apart and asks you what the code cannot answer;
         you approve its plan; an implementer builds it; a reviewer who has not seen the
@@ -252,7 +253,7 @@ public static class Commands
                 : $"No open task '{name}' in the queue. 'cid queue' lists what there is.", 1);
         }
 
-        // The text comes from whoever wrote the issue: read it before an agent does.
+        // The text comes from whoever posted it: read it before an agent does.
         AnsiConsole.Write(Views.Task(task.RunTask(), []));
         if (!AnsiConsole.Confirm("Work this task?")) return 1;
 

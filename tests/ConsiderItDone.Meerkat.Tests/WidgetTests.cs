@@ -2309,7 +2309,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(("SHOP-7: Pay by invoice", "Customers ask for it.", "repo"), (entry.Heading, entry.Preview, entry.Where));
         Assert.Contains("IN THE QUEUE", window.Texts());
         Assert.Contains("SHOP-7: Pay by invoice", window.Texts());
-        entry.OpenIssue.Execute(null);
+        entry.OpenLink.Execute(null);
         Assert.Equal("https://shop.atlassian.net/browse/SHOP-7", _commands.Opened[^1].ToString());
         Headless.Picture(window, "queue");
 

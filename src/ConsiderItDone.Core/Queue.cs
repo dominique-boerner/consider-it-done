@@ -6,8 +6,8 @@ using System.Text.Json.Serialization;
 
 namespace ConsiderItDone.Core;
 
-// The queue: a server of its own that takes tasks, from JIRA and by hand, and that the cid of each
-// developer asks for them. A task is only ever taken on purpose, and the server makes sure only one
+// The queue: a server of its own that takes tasks with a POST, from whatever sends them, and that
+// the cid of each developer asks for them. A task is only ever taken on purpose, and the server makes sure only one
 // developer gets it. What came of it is told back when the run ends. These are what the server and
 // cid share.
 
@@ -27,13 +27,13 @@ public sealed class QueueTask
 
     public string Title { get; set; } = "";
 
-    /// <summary>What is to be done, as it came: the description of a JIRA issue, or what was posted by hand.</summary>
+    /// <summary>What is to be done, as it was posted.</summary>
     public string Text { get; set; } = "";
 
-    /// <summary>The key of the issue it came from, such as "SHOP-123"; empty for a task added by hand.</summary>
+    /// <summary>A short name the sender gave it, such as the key "SHOP-123" of an issue; empty where it gave none.</summary>
     public string Key { get; set; } = "";
 
-    /// <summary>Where the issue is to be read; null for a task without one.</summary>
+    /// <summary>Where more about it is to be read, such as the issue; null where the sender gave none.</summary>
     public string? Link { get; set; }
 
     public QueueTaskStatus Status { get; set; }
@@ -56,8 +56,8 @@ public sealed class QueueTask
     public string Name => Key.Length > 0 ? Key : Id.Length > 8 ? Id[..8] : Id;
 
     /// <summary>
-    /// The task a run gets: the key and the title as a heading, the text, and the link to the
-    /// issue. The key thereby also ends up in the name of the branch.
+    /// The task a run gets: the key and the title as a heading, the text, and the link. The key
+    /// thereby also ends up in the name of the branch.
     /// </summary>
     public string RunTask()
     {

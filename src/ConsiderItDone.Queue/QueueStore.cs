@@ -76,35 +76,6 @@ public sealed class QueueStore
         }
     }
 
-    /// <summary>
-    /// The task of an issue, as an issue tracker sends it again and again: added the first time, its
-    /// title and text replaced while it is open, and left as it is once someone took it or it is done.
-    /// One issue is one task per repository.
-    /// </summary>
-    /// <returns>The task, and whether it was added just now.</returns>
-    public (QueueTask Task, bool Added) FromIssue(string repository, string key, string title, string text, string? link)
-    {
-        lock (_gate)
-        {
-            var same = Remotes.Normal(repository);
-            var known = _tasks.Values
-                .Where(task => task.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && Remotes.Normal(task.Repository) == same)
-                .OrderByDescending(task => task.CreatedAt)
-                .FirstOrDefault();
-            if (known is null) return (Add(repository, title, text, key, link), true);
-
-            if (known.Status == QueueTaskStatus.Open)
-            {
-                known.Title = title.Trim();
-                known.Text = text.Trim();
-                if (link is { Length: > 0 }) known.Link = link.Trim();
-                Save(known);
-            }
-
-            return (Copy(known), false);
-        }
-    }
-
     /// <summary>Takes a task for <paramref name="by"/>, unless it is not open: then it stays as it is. Null for a task that is not there.</summary>
     public QueueAnswer? Take(string id, string by, string? runId)
     {

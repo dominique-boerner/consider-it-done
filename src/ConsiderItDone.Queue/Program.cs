@@ -1,13 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using ConsiderItDone.Core;
 using ConsiderItDone.Queue;
 
-// The queue of consider-it-done. Tasks come in from JIRA (POST /jira) and by hand (POST /tasks).
-// The cid of each developer lists them, takes one on purpose, and says what came of it; the queue
-// keeps who has which task and the pull request it led to. Nothing is sent back to JIRA.
+// The queue of consider-it-done. A task comes in with a POST to /tasks, from whatever sends it: a
+// person with curl, a rule of an issue tracker, a script. The queue knows none of them. The cid of
+// each developer lists the tasks, takes one on purpose, and says what came of it; the queue keeps
+// who has which task and the pull request it led to. It sends nothing anywhere.
 //
 // CID_QUEUE_TOKEN  the token every request has to bring; the queue does not start without one
 // CID_QUEUE_DATA   the folder the tasks are kept in, one file each
@@ -15,7 +15,7 @@ using ConsiderItDone.Queue;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Each request would be logged with its address, and that of a webhook of JIRA holds the token.
+// Each request would be logged with its address, which may hold the token.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
 var app = builder.Build();
@@ -24,14 +24,14 @@ var token = app.Configuration["CID_QUEUE_TOKEN"]?.Trim() ?? "";
 if (token.Length == 0)
 {
     Console.Error.WriteLine(
-        "The queue does not start without a token. Set CID_QUEUE_TOKEN to the one JIRA and every cid will send along.");
+        "The queue does not start without a token. Set CID_QUEUE_TOKEN to the one whatever sends tasks and every cid will send along.");
     return 1;
 }
 
 var store = app.Services.GetRequiredService<QueueStore>();
 app.Logger.LogInformation("The tasks are kept in {Folder}", store.Folder);
 
-// Every request brings the token: as a header, or in the address, since a webhook of JIRA cannot set headers.
+// Every request brings the token: as a header, or in the address, for a tool that cannot set headers.
 app.Use(async (context, next) =>
 {
     if (!Program.Authorized(context.Request, token))
@@ -55,7 +55,7 @@ app.MapGet("/tasks", (HttpRequest request) =>
 
 app.MapGet("/tasks/{id}", (string id) => store.Get(id) is { } task ? Program.Json(task) : Program.NotFound(id));
 
-// A task by hand, or from any tool that can send a request.
+// The one way a task comes in: by hand, or from any tool that can send a request. Each POST is a task of its own.
 app.MapPost("/tasks", async (HttpRequest request) =>
 {
     var (body, problem) = await Program.BodyAsync<NewTask>(request);
@@ -100,35 +100,6 @@ app.MapPost("/tasks/{id}/done", async (string id, HttpRequest request) =>
     return store.Done(id, by, body?.RunId, body?.PrUrl) is { } answer
         ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
         : Program.NotFound(id);
-});
-
-// What JIRA sends: one rule or webhook per repository, which the address names.
-app.MapPost("/jira", async (HttpRequest request) =>
-{
-    var repository = request.Query["repository"].ToString().Trim();
-    if (repository.Length == 0)
-    {
-        return Program.Json(
-            Program.Error("Say which repository the issues are for: /jira?repository=<the address it is cloned from>."),
-            StatusCodes.Status400BadRequest);
-    }
-
-    JsonNode? body;
-    try
-    {
-        body = await JsonNode.ParseAsync(request.Body, cancellationToken: request.HttpContext.RequestAborted);
-    }
-    catch (JsonException e)
-    {
-        return Program.Json(Program.Error($"The body is no JSON: {e.Message}"), StatusCodes.Status400BadRequest);
-    }
-
-    if (Jira.Read(body) is not { } issue)
-        return Program.Json(Program.Error("The body holds no issue with a key."), StatusCodes.Status400BadRequest);
-
-    // The task as it is now, so that the audit log of JIRA shows what came of the call.
-    var (task, added) = store.FromIssue(repository, issue.Key, issue.Title, issue.Text, issue.Link);
-    return Program.Json(task, added ? StatusCodes.Status201Created : StatusCodes.Status200OK);
 });
 
 app.Run();
@@ -182,7 +153,7 @@ public partial class Program
     }
 }
 
-/// <summary>A task put into the queue by hand.</summary>
+/// <summary>A task put into the queue, by whatever sends it.</summary>
 internal sealed class NewTask
 {
     public string? Repository { get; set; }

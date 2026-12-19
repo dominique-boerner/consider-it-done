@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 
 namespace ConsiderItDone.Queue.Tests;
 
-/// <summary>The queue, started in the process of the tests on a folder of its own, spoken to as JIRA and cid speak to it.</summary>
+/// <summary>The queue, started in the process of the tests on a folder of its own, spoken to as a sender of tasks and cid speak to it.</summary>
 public sealed class QueueTests : IDisposable
 {
     private const string Token = "s3cret";
@@ -87,9 +87,9 @@ public sealed class QueueTests : IDisposable
         var refused = await bare.GetAsync("/tasks");
         Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
         Assert.Contains("\"error\"", await refused.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.Unauthorized, (await bare.PostAsync("/jira?repository=x&token=guessed", Body("{}"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await bare.PostAsync("/tasks?token=guessed", Body("{}"))).StatusCode);
 
-        // A webhook of JIRA cannot set a header: the token in the address does as well.
+        // For a tool that cannot set a header, the token in the address does as well.
         var plain = _servers[0].CreateClient();
         Assert.Equal(HttpStatusCode.OK, (await plain.GetAsync($"/tasks?token={Token}")).StatusCode);
     }
@@ -197,94 +197,47 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
-    public async Task The_token_in_the_address_of_a_webhook_is_not_written_to_the_log()
+    public async Task The_token_in_the_address_is_not_written_to_the_log()
     {
         var said = new Said();
         var http = Start(said);
+        http.DefaultRequestHeaders.Authorization = null;
 
-        await http.PostAsync(
-            $"/jira?repository={Uri.EscapeDataString(Shop)}&token={Token}",
-            Body("""{ "issue": { "key": "SHOP-126", "fields": { "summary": "Export" } } }"""));
+        var posted = await http.PostAsync($"/tasks?token={Token}", Body($$"""{ "repository": "{{Shop}}", "title": "Export" }"""));
+
+        Assert.Equal(HttpStatusCode.Created, posted.StatusCode);
 
         Assert.Contains(said.Lines, line => line.Contains("The tasks are kept in", StringComparison.Ordinal));
         Assert.DoesNotContain(said.Lines, line => line.Contains(Token, StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task An_issue_from_a_JIRA_webhook_becomes_a_task_with_its_key_title_description_and_link()
+    public async Task A_task_posted_with_a_key_and_a_link_is_worked_under_them_and_each_post_is_a_task_of_its_own()
     {
-        var webhook = """
-            { "webhookEvent": "jira:issue_created",
-              "issue": { "id": "10002", "self": "https://shop.atlassian.net/rest/api/2/issue/10002", "key": "SHOP-123",
-                         "fields": { "summary": "Pay by invoice", "description": "h2. Why\nCustomers *ask* for it." } } }
+        // As a rule of an issue tracker posts it, with what it knows of the issue; the queue knows no tracker.
+        var posted = $$"""
+            { "repository": "{{Shop}}", "title": "Pay by invoice", "text": "Customers ask for it.",
+              "key": "SHOP-123", "link": "https://issues.example.com/SHOP-123" }
             """;
 
-        var answer = await _http.PostAsync($"/jira?repository={Uri.EscapeDataString(Shop)}", Body(webhook));
+        var answer = await _http.PostAsync("/tasks", Body(posted));
 
         Assert.Equal(HttpStatusCode.Created, answer.StatusCode);
         var task = await Read<QueueTask>(answer);
         Assert.Equal(
-            ("SHOP-123", "Pay by invoice", "h2. Why\nCustomers *ask* for it.", "https://shop.atlassian.net/browse/SHOP-123", Shop, QueueTaskStatus.Open),
+            ("SHOP-123", "Pay by invoice", "Customers ask for it.", "https://issues.example.com/SHOP-123", Shop, QueueTaskStatus.Open),
             (task.Key, task.Title, task.Text, task.Link, task.Repository, task.Status));
 
-        // What a run gets: the key and the title as its heading, then the text and the way to the issue.
-        Assert.Equal(
-            "# SHOP-123: Pay by invoice\n\nh2. Why\nCustomers *ask* for it.\n\nhttps://shop.atlassian.net/browse/SHOP-123",
-            task.RunTask());
+        // What a run gets: the key and the title as its heading, then the text and where to read more.
+        Assert.Equal("# SHOP-123: Pay by invoice\n\nCustomers ask for it.\n\nhttps://issues.example.com/SHOP-123", task.RunTask());
         Assert.StartsWith("shop-123-pay-by-invoice", Pipeline.Slug(task.RunTask()));
 
-        // Without the repository, or without an issue, it is refused.
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PostAsync("/jira", Body(webhook))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PostAsync($"/jira?repository={Shop}", Body("""{ "webhookEvent": "jira:issue_created" }"""))).StatusCode);
-    }
+        // Posted again, it is a task of its own: one POST takes one task.
+        Assert.Equal(HttpStatusCode.Created, (await _http.PostAsync("/tasks", Body(posted))).StatusCode);
+        Assert.Equal(2, (await Read<List<QueueTask>>(await _http.GetAsync("/tasks?status=open"))).Count);
 
-    [Fact]
-    public async Task An_issue_a_rule_sends_with_a_description_in_the_document_format_is_read_as_its_text()
-    {
-        // A rule of JIRA's automation sends the issue itself, and the API of version 3 the description as a document.
-        var rule = """
-            { "key": "SHOP-124", "self": "https://shop.atlassian.net/rest/api/3/issue/10003",
-              "fields": { "summary": "Faster search", "description": {
-                "type": "doc", "version": 1, "content": [
-                  { "type": "paragraph", "content": [ { "type": "text", "text": "Make it " }, { "type": "text", "text": "fast", "marks": [ { "type": "strong" } ] }, { "type": "text", "text": "." } ] },
-                  { "type": "bulletList", "content": [
-                    { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "under a second" } ] } ] },
-                    { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "ask " }, { "type": "mention", "attrs": { "text": "@Kim" } } ] } ] } ] },
-                  { "type": "paragraph", "content": [ { "type": "text", "text": "Line one" }, { "type": "hardBreak" }, { "type": "text", "text": "line two" } ] } ] } } }
-            """;
-
-        var task = await Read<QueueTask>(await _http.PostAsync($"/jira?repository={Uri.EscapeDataString(Shop)}", Body(rule)));
-
-        Assert.Equal(("SHOP-124", "Faster search"), (task.Key, task.Title));
-        Assert.Equal("Make it fast.\n\n- under a second\n\n- ask @Kim\n\nLine one\nline two", task.Text);
-        Assert.Equal("https://shop.atlassian.net/browse/SHOP-124", task.Link);
-    }
-
-    [Fact]
-    public async Task The_same_issue_sent_again_is_one_task_and_changes_it_only_while_it_is_open()
-    {
-        var path = $"/jira?repository={Uri.EscapeDataString(Shop)}";
-        string Issue(string summary) => $$"""{ "issue": { "key": "SHOP-125", "fields": { "summary": "{{summary}}", "description": null } } }""";
-
-        var added = await _http.PostAsync(path, Body(Issue("Export")));
-        var updated = await _http.PostAsync(path, Body(Issue("Export as CSV")));
-
-        Assert.Equal(HttpStatusCode.Created, added.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
-        var task = Assert.Single(await Read<List<QueueTask>>(await _http.GetAsync("/tasks")));
-        Assert.Equal(("Export as CSV", "", (string?)null), (task.Title, task.Text, task.Link));
-
-        // Once someone took it, or it is done, what JIRA sends again changes nothing.
-        await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Alex" }"""));
-        var ignored = await Read<QueueTask>(await _http.PostAsync(path, Body(Issue("Export as XLSX"))));
-        Assert.Equal(("Export as CSV", "Alex"), (ignored.Title, ignored.TakenBy));
-        await _http.PostAsync($"/tasks/{task.Id}/done", Body("{}"));
-        await _http.PostAsync(path, Body(Issue("Export again")));
-        Assert.Equal("Export as CSV", Assert.Single(await Read<List<QueueTask>>(await _http.GetAsync("/tasks"))).Title);
-
-        // The same issue for another repository is a task of its own.
-        await _http.PostAsync($"/jira?repository={Uri.EscapeDataString("https://github.com/team/backend.git")}", Body(Issue("Export")));
-        Assert.Equal(2, (await Read<List<QueueTask>>(await _http.GetAsync("/tasks"))).Count);
+        // There is no other way in.
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.PostAsync($"/jira?repository={Uri.EscapeDataString(Shop)}", Body(posted))).StatusCode);
     }
 
     [Fact]

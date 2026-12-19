@@ -68,13 +68,13 @@ reached is noted in the journal, and the run goes on as it was.
 
 ## The queue
 
-Tasks can also come from outside: from JIRA, or from anything that can send a request. They wait
-in a queue, a small server of their own that the whole team points its cid at. Each developer sees
-the open tasks for the repositories they have checked out and takes one on purpose, with
-`cid take` at a terminal or Take in Meerkat. Nothing is taken without them, and of two who take the
-same task at the same moment only one gets it. The task then runs on that developer's machine like
-any other run: the questions, the plan, the steps an agent asks leave for and the decision to
-publish stay with them.
+Tasks can also come from outside. A POST to the queue puts one there, from whatever sends it: a
+person with curl, a rule in an issue tracker, a script. The queue knows none of them. It is a small
+server of its own that the whole team points its cid at. Each developer sees the open tasks for the
+repositories they have checked out and takes one on purpose, with `cid take` at a terminal or Take
+in Meerkat. Nothing is taken without them, and of two who take the same task at the same moment
+only one gets it. The task then runs on that developer's machine like any other run: the
+questions, the plan, the steps an agent asks leave for and the decision to publish stay with them.
 
 When the run ends, cid tells the queue how it went: done, with the link to the pull request where
 it opened one, or given back, open for anyone, where it was aborted. A run that failed or was
@@ -84,13 +84,14 @@ again first, and starts nothing where someone else took it since. A run kept loc
 later tells the queue its pull request then, and one taken up again after its end says it is done
 once more. A task given back by hand meanwhile is no longer the run's: the queue stays as it is,
 and the run says so. Where the queue cannot be reached at that moment, the run says so in its
-journal and stays as it ended. The queue keeps who took which task and what came of it. Nothing is
-written back to JIRA.
+journal and stays as it ended. The queue keeps who took which task and what came of it, and sends
+nothing anywhere: whoever put a task there asks it with `GET /tasks/<id>`.
 
 ### Starting it
 
-The queue is a project of its own, `src/ConsiderItDone.Queue`, and runs where JIRA and the team
-can reach it. It needs the ASP.NET Core runtime 10 there; the cid of each developer does not.
+The queue is a project of its own, `src/ConsiderItDone.Queue`, and runs where the team and
+whatever sends it tasks can reach it. It needs the ASP.NET Core runtime 10 there; the cid of each
+developer does not.
 
 ```
 CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Queue -- --urls http://0.0.0.0:5080
@@ -110,39 +111,29 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 |---|---|
 | `GET /tasks[?status=open]` | the tasks, the oldest first; `open`, `taken` or `done` narrows it |
 | `GET /tasks/<id>` | one task |
-| `POST /tasks` | a task by hand: `repository`, `title`, and `text`, `key`, `link` where there are some |
+| `POST /tasks` | a new task: `repository`, `title`, and `text`, `key`, `link` where there are some |
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
-| `POST /jira?repository=<clone address>` | an issue from JIRA, see below |
 
-### Tasks from JIRA
+### Putting a task there
 
-`POST /jira?repository=<clone address>` takes what JIRA sends and makes a task of the issue: its
-key, its summary as the title, its description as the text (wiki markup as it comes, or the text of
-a description in the Atlassian document format), and the link to the issue. The address names the
-repository, so it takes one rule per repository. Which issues go to the queue is decided in JIRA:
-
-- **An automation rule**: a trigger such as an issue moved to a status or given a label, a
-  condition or JQL for which issues, and the action "Send web request" to
-  `https://queue.example.com/jira?repository=https://github.com/team/shop.git`, method POST, with
-  the header `Authorization: Bearer <token>` and the issue data as body.
-- **A webhook**, which cannot set a header: the token in its address,
-  `https://queue.example.com/jira?repository=https://github.com/team/shop.git&token=<token>`, with
-  the events "issue created" and "updated" and the JQL that says which issues. Keep the address out
-  of the access log of the proxy, or take the rule, which sends the token as a header.
-
-One issue is one task per repository. Sent again while the task is open, its title and text are
-replaced; once someone took it, or it is done, what JIRA sends changes nothing. The answer is the
-task, so the audit log of the rule shows what came of the call.
-
-### Tasks by hand
+`POST /tasks` is the one way in. Its body names the repository by its clone address, a title, and
+what is to be done:
 
 ```
 curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"repository": "https://github.com/team/shop.git", "title": "Add a dark theme", "text": "To the settings page."}' \
   https://queue.example.com/tasks
 ```
+
+`key` and `link` are for a task that comes from somewhere: a key such as `SHOP-123` stands before
+the title in the task a run gets, and so in the name of its branch, and the link follows the text.
+Each POST is a task of its own, and the answer, 201, is the task with its `id`. Which tasks go to
+the queue, and when, is up to whatever sends them; an issue tracker's rule that sends a web request
+on an issue moved to a status does, with the issue's fields put into that body. A tool that cannot
+set a header can bring the token as `?token=<token>` in the address instead; keep that address out
+of the access log of the proxy.
 
 ### Taking a task
 
@@ -161,8 +152,8 @@ SSH address of one repository count as one.
   queue". Take takes one and starts its run, which joins the list.
 
 The queue names you by `git config user.name` of the repository, or else by your user name on the
-system. A run gets `# KEY: title`, the description and the link to the issue as its task, so the key
-is in the name of its branch as well.
+system. A run gets `# KEY: title`, the text and the link as its task, so the key is in the name of
+its branch as well.
 
 A task whose developer is gone, or one that should be worked once more, goes back to open with
 `POST /tasks/<id>/release` and no body. The queue does not notice by itself that someone stopped
@@ -417,10 +408,10 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
   `cid resume`. What was agreed and committed stays, and the step that was cut off or failed is
   done again; the analyst and the implementer go on in their sessions, and a question that waited
   for you is asked again. A run that was aborted stays ended; Retry starts its task anew.
-- A task of the queue is text from anyone who can write the issue, and the agents read it as their
-  task. The questions and the plan stay with you, and `cid take` shows the task before anything
-  starts; but with `approve_all` on, the commands an agent takes from it are allowed without asking.
-  Read what you take.
+- A task of the queue is text from anyone who can post to it, or write what a tool posts there,
+  such as an issue, and the agents read it as their task. The questions and the plan stay with you,
+  and `cid take` shows the task before anything starts; but with `approve_all` on, the commands an
+  agent takes from it are allowed without asking. Read what you take.
 
 ## In Meerkat
 
@@ -491,11 +482,11 @@ release is the same for every system and is started with `dotnet`.
   allow whatever the agents ask leave for, for every run (see the configuration). "Queue address"
   and "Queue token" name the queue of your team, in your own configuration as well.
 - **The queue**, where one is set, is below the list: "In the queue" holds the open tasks for the
-  repositories of the settings, each with the first line of its text and the way to its issue. It
-  is asked when Meerkat starts and every half minute while you look at the page. Take takes a task
-  and starts its run, which joins the list like any other and is not brought into view; nothing is
-  taken without it. Where someone else was a moment faster, it says who has the task. A line says
-  so where the queue cannot be reached.
+  repositories of the settings, each with the first line of its text and its link, where it has
+  one. It is asked when Meerkat starts and every half minute while you look at the page. Take takes
+  a task and starts its run, which joins the list like any other and is not brought into view;
+  nothing is taken without it. Where someone else was a moment faster, it says who has the task. A
+  line says so where the queue cannot be reached.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it.
 - **The menu of a note** gets an entry per repository: the note becomes the task, and the widget
@@ -518,7 +509,7 @@ it up again where it stopped.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
 - `tests/ConsiderItDone.Queue.Tests`: the queue, started in the process of the tests and spoken to
-  as JIRA and cid speak to it.
+  as a sender of tasks and cid speak to it.
 - `tools/IconFont`: builds the font with the icons of the page in Meerkat. When an icon is added,
   add a line to its `ICONS` and a constant to `Icons.cs`, run it and commit what it writes.
 

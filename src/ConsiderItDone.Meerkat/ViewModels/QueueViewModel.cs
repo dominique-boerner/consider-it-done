@@ -17,7 +17,7 @@ public sealed class QueueEntry : Observable
         Take = new Command(() => take(this), canTake);
         var link = Uri.TryCreate(task.Link, UriKind.Absolute, out var address) && address.Scheme is "http" or "https" ? address : null;
         HasLink = link is not null;
-        OpenIssue = new Command(() => openUrl(link!), () => HasLink);
+        OpenLink = new Command(() => openUrl(link!), () => HasLink);
     }
 
     public QueueTask Task { get; }
@@ -39,7 +39,8 @@ public sealed class QueueEntry : Observable
     /// <summary>Takes the task and starts a run with it: the only way a task of the queue is taken here.</summary>
     public Command Take { get; }
 
-    public Command OpenIssue { get; }
+    /// <summary>Opens the link the sender gave the task, such as its issue.</summary>
+    public Command OpenLink { get; }
 
     /// <summary>While this one is being taken and its run set up.</summary>
     public bool IsTaking
