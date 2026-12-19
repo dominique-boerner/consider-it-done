@@ -43,6 +43,12 @@ public sealed class QueueTask
 
     public DateTimeOffset? TakenAt { get; set; }
 
+    /// <summary>
+    /// Whose it is, by the id their identity provider gave them, where it was taken with a token
+    /// of their own (<c>cid login</c>); null where it was taken with the token of the team.
+    /// </summary>
+    public string? Person { get; set; }
+
     /// <summary>The run that worked it, once it is done; null before.</summary>
     public string? RunId { get; set; }
 

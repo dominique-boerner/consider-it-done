@@ -1,0 +1,21 @@
+@* One machine: what it is called, whose it is, when it was last seen, and a way to withdraw it. *@
+<div class="line machine">
+    <div>
+        <strong>@Machine.MachineName</strong>
+        @if (ShowPerson)
+        {
+            <span class="muted"> · @Machine.FullName</span>
+        }
+        <div class="muted small">
+            joined @Machine.CreatedAt.ToString("yyyy-MM-dd HH:mm") UTC ·
+            @(Machine.SeenAt is { } seen ? $"last seen {seen:yyyy-MM-dd HH:mm} UTC" : "not seen yet")
+        </div>
+    </div>
+    <button class="withdraw" aria-label="@($"Withdraw {Machine.MachineName}")" @onclick="() => OnWithdraw.InvokeAsync(Machine)">Withdraw</button>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Machine Machine { get; set; } = null!;
+    [Parameter] public bool ShowPerson { get; set; }
+    [Parameter] public EventCallback<Machine> OnWithdraw { get; set; }
+}

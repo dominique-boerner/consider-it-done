@@ -24,6 +24,8 @@ var builder = WebApplication.CreateBuilder(args);
 // Each request would be logged with its address, which may hold the token.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<Machines>();
 
 // The pages of the server, for whoever signed in with OpenID Connect. The API below stays with its token.
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
@@ -62,15 +64,25 @@ if (store.TakenOver > 0)
 
 foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", problem);
 
-// Every request to the API brings the token: as a header, or in the address, for a tool that cannot
-// set headers. The pages ask for a person who signed in instead.
+var machines = app.Services.GetRequiredService<Machines>();
+
+// Every request to the API brings a token: as a header, or in the address, for a tool that cannot
+// set headers. It is the token of the team, or the one a developer's machine got with cid login:
+// with that one, what is asked is asked as that developer. The pages ask for a person who signed
+// in instead.
 app.UseWhen(context => Program.IsApi(context.Request.Path), api => api.Use(async (context, next) =>
 {
-    if (!Program.Authorized(context.Request, token))
+    var given = Program.Given(context.Request);
+    if (!Program.Same(given, token))
     {
-        await Program.Json(Program.Error("No token, or not the one this queue was started with."), StatusCodes.Status401Unauthorized)
-            .ExecuteAsync(context);
-        return;
+        if (machines.Of(given) is not { } person)
+        {
+            await Program.Json(Program.Error("No token, or not one this queue knows: the one it was started with, or the one of a machine joined with cid login."), StatusCodes.Status401Unauthorized)
+                .ExecuteAsync(context);
+            return;
+        }
+
+        context.Items[Program.PersonItem] = person;
     }
 
     await next(context);
@@ -125,10 +137,12 @@ app.MapPost("/tasks/{id}/take", async (string id, HttpRequest request) =>
 {
     var (body, problem) = await Program.BodyAsync<TakeBody>(request);
     if (problem is not null) return problem;
-    if (body?.By?.Trim() is not { Length: > 0 } by)
+    // With the token of a machine, its developer takes it, whoever the body names.
+    var person = Program.Person(request);
+    if ((person?.FullName ?? body?.By?.Trim()) is not { Length: > 0 } by)
         return Program.Json(Program.Error("Say who takes it: \"by\"."), StatusCodes.Status400BadRequest);
 
-    return store.Take(id, by, body.RunId) is { } answer
+    return store.Take(id, by, body?.RunId, person?.Id) is { } answer
         ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
         : Program.NotFound(id);
 });
@@ -139,7 +153,7 @@ app.MapPost("/tasks/{id}/release", async (string id, HttpRequest request) =>
     var (body, problem) = await Program.BodyAsync<ReleaseBody>(request);
     if (problem is not null) return problem;
     var by = body?.By?.Trim() is { Length: > 0 } who ? who : null;
-    return store.Release(id, by) is { } answer
+    return store.Release(id, by, Program.Person(request)?.Id) is { } answer
         ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
         : Program.NotFound(id);
 });
@@ -150,9 +164,43 @@ app.MapPost("/tasks/{id}/done", async (string id, HttpRequest request) =>
     var (body, problem) = await Program.BodyAsync<DoneBody>(request);
     if (problem is not null) return problem;
     var by = body?.By?.Trim() is { Length: > 0 } who ? who : null;
-    return store.Done(id, by, body?.RunId, body?.PrUrl) is { } answer
+    return store.Done(id, by, body?.RunId, body?.PrUrl, Program.Person(request)?.Id) is { } answer
         ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
         : Program.NotFound(id);
+});
+
+// A machine logs in without a token, as it has none yet: it asks for a code, its developer confirms
+// the code on the page /login/device where they are signed in, and the machine asks until then.
+app.MapPost("/login/start", async (HttpRequest request) =>
+{
+    var (body, problem) = await Program.BodyAsync<LoginStartBody>(request);
+    if (problem is not null) return problem;
+    if (machines.Start(body?.Machine ?? "") is not { } codes)
+        return Program.Json(Program.Error("Too many logins wait to be confirmed. Try again in a few minutes."), StatusCodes.Status429TooManyRequests);
+
+    var page = $"{request.Scheme}://{request.Host}/login/device";
+    return Program.Json(new
+    {
+        codes.DeviceCode,
+        codes.UserCode,
+        VerificationUri = page,
+        VerificationUriComplete = $"{page}?code={codes.UserCode}",
+        Interval = 2,
+        ExpiresIn = (int)Machines.Patience.TotalSeconds,
+    });
+});
+
+app.MapPost("/login/token", async (HttpRequest request) =>
+{
+    var (body, problem) = await Program.BodyAsync<LoginTokenBody>(request);
+    if (problem is not null) return problem;
+    var answer = machines.Redeem(body?.DeviceCode ?? "");
+    return answer.State switch
+    {
+        LoginState.Joined => Program.Json(new { answer.Token, Name = answer.Person!.FullName }),
+        LoginState.Waiting => Program.Json(new { Status = "waiting" }, StatusCodes.Status202Accepted),
+        _ => Program.Json(Program.Error("This login is not there any more: it was not confirmed in time. Start again with cid login."), StatusCodes.Status410Gone),
+    };
 });
 
 app.Run();
@@ -174,17 +222,27 @@ public partial class Program
     /// Whether the request brings the token: as <c>Authorization: Bearer</c>, or as <c>?token=</c>.
     /// Compared by their hashes, so that the time it takes says nothing about the token.
     /// </summary>
-    internal static bool Authorized(HttpRequest request, string token)
+    internal static bool Authorized(HttpRequest request, string token) => Same(Given(request), token);
+
+    /// <summary>The token a request brings; empty where it brings none.</summary>
+    internal static string Given(HttpRequest request)
     {
         var header = request.Headers.Authorization.ToString().Trim();
-        var given = header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+        return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             ? header["Bearer ".Length..].Trim()
             : request.Query["token"].ToString().Trim();
-        return given.Length > 0
-               && CryptographicOperations.FixedTimeEquals(
-                   SHA256.HashData(Encoding.UTF8.GetBytes(given)),
-                   SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     }
+
+    internal static bool Same(string given, string token) =>
+        given.Length > 0
+        && CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(given)),
+            SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    internal const string PersonItem = "cid.person";
+
+    /// <summary>The developer a request to the API is of, where it came with the token of their machine; null with the token of the team.</summary>
+    internal static Person? Person(HttpRequest request) => request.HttpContext.Items[PersonItem] as Person;
 
     internal static IResult Json(object value, int status = StatusCodes.Status200OK) => Results.Json(value, ConsiderItDone.Core.Json.Line, statusCode: status);
 
@@ -217,6 +275,16 @@ internal sealed class NewTask
     public string? Text { get; set; }
     public string? Key { get; set; }
     public string? Link { get; set; }
+}
+
+internal sealed class LoginStartBody
+{
+    public string? Machine { get; set; }
+}
+
+internal sealed class LoginTokenBody
+{
+    public string? DeviceCode { get; set; }
 }
 
 internal sealed class TakeBody

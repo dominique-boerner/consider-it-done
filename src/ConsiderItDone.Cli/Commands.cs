@@ -27,6 +27,8 @@ public static class Commands
           cid take [key|id]       take a task of the queue and work it here: the one named, or
                                   else the oldest open one for this repository
           cid queue remove <key|id>  take a task out of the queue; asks first where someone has it
+          cid login <server>      join this machine to a CID server: confirm a code in the browser
+                                  and get a token of your own, in the place of queue_token
 
         Ctrl+C interrupts a run: 'cid resume' takes it up there. x aborts it, and an aborted run
         stays ended.
@@ -47,7 +49,8 @@ public static class Commands
         any part of its id.
 
         The queue holds tasks for a team, put there with a POST by hand or by any tool.
-        queue_url and queue_token in your config.json say where it is. A task is only taken
+        queue_url and queue_token in your config.json say where it is; 'cid login' sets both,
+        with a token of your own, where the server has people sign in. A task is only taken
         with 'cid take', and the queue is told when its run is done, with the pull request, or
         aborted. One task per key: a key that is open or taken in the queue does not come in
         twice. 'cid queue remove' takes a task out for good.
@@ -109,6 +112,8 @@ public static class Commands
                 ["queue", "remove", var name] when name.Trim().Length > 0 => await RemoveAsync(name.Trim()),
                 // No name, an empty one or more than one: nothing is removed, and no run is started with these words.
                 ["queue", "remove", ..] => Print("Name one task: cid queue remove <key|id>.", 2),
+                ["login", var server] when server.Trim().Length > 0 => await LoginAsync(server),
+                ["login", ..] => Print("Name the server: cid login https://cid.example.com.", 2),
                 ["take", .. var rest] => rest.Count <= 1 ? await TakeAsync(rest.FirstOrDefault(), begin) : Print(Help, 2),
                 ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
@@ -193,6 +198,52 @@ public static class Commands
 
     private const string NoQueue =
         "No queue is set. Name it in your config.json with \"queue_url\" (such as https://queue.example.com) and \"queue_token\".";
+
+    /// <summary>
+    /// Joins this machine to a CID server: shows the code the server gave, opens the page it is
+    /// confirmed on, and waits for the token, which it keeps with the address of the server in the
+    /// user's configuration. A login on another machine takes the place of this one.
+    /// </summary>
+    private static async Task<int> LoginAsync(string server)
+    {
+        if (QueueLogin.Address(server) is not { } address)
+            return Print("That is no address of a server: it begins with https://, or with http:// for one on this machine.", 2);
+
+        var store = new RunStore();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        try
+        {
+            var started = await QueueLogin.StartAsync(http, address, Environment.MachineName, default);
+            AnsiConsole.MarkupLine($"Confirm this code in the browser, signed in at {Markup.Escape(address)}: [bold]{Markup.Escape(started.UserCode)}[/]");
+            AnsiConsole.MarkupLine($"[grey]{Markup.Escape(started.VerificationUriComplete)}[/]");
+            // Only to a page of the server that was named: what it answers is not trusted to say where to go.
+            if (IsTerminal && started.VerificationUriComplete.StartsWith(address + "/", StringComparison.Ordinal)) OpenInBrowser(started.VerificationUriComplete);
+
+            if (await QueueLogin.WaitAsync(http, address, started, TimeProvider.System, default) is not { } joined)
+                return Print("The code was not confirmed in time. Start again with cid login.", 1);
+
+            CidConfig.SetForUser(store, CidConfig.QueueUrlKey, address);
+            CidConfig.SetForUser(store, CidConfig.QueueTokenKey, joined.Token);
+            AnsiConsole.MarkupLine($"[green]This machine is joined as {Markup.Escape(joined.Name)}.[/] cid queue and cid take ask as you from now on.");
+            return 0;
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            return Print($"{address} cannot be reached: {e.Message}", 1);
+        }
+    }
+
+    private static void OpenInBrowser(string page)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(page) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+        {
+            // The address is shown; it can be opened by hand.
+        }
+    }
 
     /// <summary>The queue of the user's configuration, or null where it names none.</summary>
     private static QueueClient? Queue(RunStore store, string? root, out CidConfig config)

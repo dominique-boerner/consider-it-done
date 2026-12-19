@@ -324,6 +324,34 @@ two users. `dotnet run` takes its settings from `Properties/launchSettings.json`
 among them. None of it is for a real server. The automated tests need no Keycloak: they sign in by
 a header of the request (`TestSignIn`).
 
+### Joining a machine
+
+The server has to know which machine is whose: what a developer takes or writes in the browser is
+started by their own machine, and only there. `cid login https://cid.example.com` joins a machine,
+as `gh auth login` does it:
+
+1. cid asks the server for a code, shows it, and opens the page `/login/device` in the browser.
+2. The developer, signed in there, confirms the code. The page names the machine that asks.
+3. cid gets a token of its own and keeps it, with the address of the server, as `queue_url` and
+   `queue_token` in `~/.consider-it-done/config.json`.
+
+cid never speaks to the identity provider, so this works with any of them. The server keeps only a
+hash of the token. A code waits ten minutes to be confirmed. A token is asked for over HTTPS only,
+or from a server on the machine itself.
+
+- **One machine per developer.** A login on another machine takes the place of the one before, as
+  for a new laptop, and the old token stops working.
+- With such a token, the API takes, gives back and marks done **as that developer**, whoever the
+  body names, and a task taken so can be given back or marked done by them alone. The token of
+  the team works as before.
+- `/machine` shows a developer their machine, when it was last seen, and withdraws it; an admin
+  sees and withdraws everyone's. A withdrawn token gets 401.
+
+| | |
+|---|---|
+| `POST /login/start` | `{"machine": "<its name>"}`, without a token; answers with `device_code`, `user_code`, `verification_uri` and for how long they are good |
+| `POST /login/token` | `{"device_code": "…"}`; 202 while nobody confirmed the code, 200 with the `token` once, 410 where the login is gone |
+
 ### Backing it up
 
 `cid-queue.db` is all there is to back up. While the queue runs, let SQLite copy it, which copies
@@ -490,6 +518,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
 | `cid queue remove <key\|id>` | take a task out of the queue for good; asks first where someone has it |
+| `cid login <server>` | join this machine to a CID server: confirm a code in the browser, and get a token of your own |
 
 Without `[run]`, the newest run of the current repository is meant.
 
