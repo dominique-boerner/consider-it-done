@@ -63,7 +63,7 @@ public sealed class PipelineRequestTests : PipelineTestBase
         // It reads the letter while it works, and nothing else follows from it.
         Assert.Equal(["Use a capital H."], agent.Read);
         Assert.DoesNotContain(agent.Calls, call => call.Prompt.Contains("## What the user asks"));
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Names());
 
         // Only the analyst and the implementer take letters: the others cannot act on one.
         Assert.All(agent.Calls, call => Assert.Equal(call.Name is "analysis" or "implementation" or "fix", call.Inbox is not null));
@@ -88,7 +88,7 @@ public sealed class PipelineRequestTests : PipelineTestBase
 
         // The reviewer cannot act on it: the implementer does it, in its own session, and the review follows again.
         Assert.Equal(RunStatus.Done, state.Status);
-        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Select(c => c.Name));
+        Assert.Equal(["analysis", "analysis", "implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Names());
         var implementation = agent.Calls.Single(c => c.Name == "implementation");
         var request = agent.Calls.First(c => c.Name == "fix");
         Assert.Contains("- U1: Trim the empty lines.", request.Prompt);
@@ -122,8 +122,8 @@ public sealed class PipelineRequestTests : PipelineTestBase
         Assert.Equal(2, ui.Publishes);
         Assert.Equal(
             ["analysis", "analysis", "implementation", "review", "fix", "review", "report", "fix", "review", "fix", "review", "report"],
-            agent.Calls.Select(c => c.Name));
-        Assert.Contains("- U1: Add a line at the end.", agent.Calls[7].Prompt);
+            agent.Calls.Names());
+        Assert.Contains("- U1: Add a line at the end.", agent.Calls.Where(call => call.Name != "review-failures").ElementAt(7).Prompt);
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.Equal(StageStatus.Skipped, state.Stage(StageId.Publish).Status);
     }
@@ -151,7 +151,7 @@ public sealed class PipelineRequestTests : PipelineTestBase
         // The report written again counts the steps of the pull request as it stands now.
         Assert.Equal(2, _store.Load(state.Id)!.RetestSteps);
         Assert.Equal(RunStatus.Done, loaded.Status);
-        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Names());
         var request = agent.Calls[before];
         Assert.Equal((session, true), (request.SessionId, request.Resume));
         Assert.Contains("- U1: Trim the empty lines.", request.Prompt);
@@ -194,7 +194,7 @@ public sealed class PipelineRequestTests : PipelineTestBase
         // The implementer answers in its worktree, which is there again for that and gone after it. Nothing is proposed as a rule.
         Assert.Null(state.Error);
         Assert.Equal(RunStatus.Done, state.Status);
-        Assert.Equal(["fix"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix"], agent.Calls.Skip(before).Names());
         Assert.Empty(ui.Proposed);
         Assert.Equal(reviewRounds, state.Stage(StageId.Review).Round);
         Assert.False(Directory.Exists(state.WorktreePath));

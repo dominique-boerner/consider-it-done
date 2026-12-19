@@ -277,6 +277,9 @@ internal sealed class FakeAgent : IAgentRunner
                 File.WriteAllText(Path.Combine(request.WorkingDirectory, "greeting.txt"), "hello\n");
                 result = new ImplementationResult { Summary = "Wrote it.", CommitMessage = "Add greeting", Assumptions = ["A trailing newline is wanted"], Verification = "Read it." };
                 break;
+            case "review-failures":
+                result = new ReviewResult { Summary = "Nothing of this kind here." };
+                break;
             case "review":
                 result = new ReviewResult { Summary = "Fine.", Findings = [new Finding { Severity = "minor", File = "greeting.txt", Title = "No test", Detail = "Nothing checks the file." }] };
                 break;

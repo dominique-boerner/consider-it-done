@@ -75,7 +75,7 @@ public sealed class PipelineRuleTests : PipelineTestBase
         Assert.Contains(chat, entry => entry is { Kind: ChatKind.Decided } && entry.Text.StartsWith("Keep it as a rule for this repository: Decide on the state on disk,", StringComparison.Ordinal));
 
         // The fix and the rule are reviewed and written up: the reviewer gets the rule, and why it came.
-        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Names());
         var review = agent.Calls[before + 1].Prompt;
         Assert.Contains("## Rules of this repository", review);
         Assert.Contains("- Decide on the state on disk,\n  not on what a list still shows.", review);
@@ -103,7 +103,7 @@ public sealed class PipelineRuleTests : PipelineTestBase
         // Asked, declined: the fix is reviewed and written up as before, and nothing more.
         Assert.Equal(RunStatus.Done, loaded.Status);
         Assert.Equal([Lesson], ui.Proposed);
-        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["fix", "review", "fix", "review", "report"], agent.Calls.Skip(before).Names());
         Assert.Equal(
             ["Do what was asked", "Fix typo in greeting"],
             (await git.RunAsync(_ct, "log", "--reverse", "--format=%s", $"{end}..{state.Branch}")).Split('\n', StringSplitOptions.RemoveEmptyEntries));

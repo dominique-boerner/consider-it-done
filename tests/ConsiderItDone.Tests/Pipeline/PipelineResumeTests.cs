@@ -44,7 +44,7 @@ public sealed class PipelineResumeTests : PipelineTestBase
         Assert.Equal(("analysis", true, first.SessionId), (next.Name, next.Resume, next.SessionId));
         Assert.Contains("Q: Which greeting?", next.Prompt);
         Assert.Contains("A: hello", next.Prompt);
-        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(2).Select(c => c.Name));
+        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(2).Names());
 
         // It is the same run, said once in its history, and its analysis did not count twice.
         Assert.Equal(1, saved.Stage(StageId.Analysis).Round);
@@ -120,7 +120,7 @@ public sealed class PipelineResumeTests : PipelineTestBase
         Assert.Contains("the program that ran you ended", resumed.Prompt);
         Assert.Contains("Return what is described above as `implementation`", resumed.Prompt);
         Assert.True(found);
-        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Select(c => c.Name));
+        Assert.Equal(["implementation", "review", "fix", "review", "fix", "report"], agent.Calls.Skip(before).Names());
         Assert.Equal("begun\n", await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:half.txt"));
         Assert.Equal(StageStatus.Skipped, saved.Stage(StageId.Publish).Status);
     }

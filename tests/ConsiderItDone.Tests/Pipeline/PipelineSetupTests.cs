@@ -62,7 +62,7 @@ public sealed class PipelineSetupTests : PipelineTestBase
         // The answer is the result: nothing is built, checked or published.
         Assert.Equal(RunStatus.Done, state.Status);
         Assert.True(_store.Load(state.Id)!.IsAnswer);
-        Assert.Equal(["analysis"], agent.Calls.Select(call => call.Name));
+        Assert.Equal(["analysis"], agent.Calls.Names());
         Assert.All(state.Stages.Where(stage => stage.Id != StageId.Analysis), stage => Assert.Equal(StageStatus.Skipped, stage.Status));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Result, Agent: "analysis" } && entry.Text == agent.Answer);
         Assert.Contains("### Answer, as the analyst gave it", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
@@ -82,8 +82,8 @@ public sealed class PipelineSetupTests : PipelineTestBase
         Assert.False(request.Resume);
         Assert.Contains("nothing was built yet", request.Prompt);
         Assert.Contains(agent.Answer!, request.Prompt);
-        Assert.Contains("review", agent.Calls.Select(call => call.Name));
-        Assert.Contains("report", agent.Calls.Select(call => call.Name));
+        Assert.Contains("review", agent.Calls.Names());
+        Assert.Contains("report", agent.Calls.Names());
         Assert.Equal(1, _store.Load(state.Id)!.RetestSteps);
     }
 
