@@ -1,0 +1,18 @@
+# Caddy in front of the queue, as docker-compose.yml starts it. It gets the certificate for the
+# domain in CID_QUEUE_DOMAIN by itself and renews it; for localhost it makes one of its own.
+{
+	# It writes no access log unless told to. A request it cannot forward, as while the queue starts
+	# again, goes to its log with its address, though, and a token in the address (?token=) with it:
+	# that is replaced there. The Authorization header it leaves out by itself.
+	log {
+		format filter {
+			request>uri query {
+				replace token REDACTED
+			}
+		}
+	}
+}
+
+{$CID_QUEUE_DOMAIN} {
+	reverse_proxy cid:8080
+}

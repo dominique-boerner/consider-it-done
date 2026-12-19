@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using ConsiderItDone.Core;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
@@ -312,6 +313,68 @@ public sealed class QueueTests : IDisposable
 
         Assert.True(store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1")!.Accepted);
         Assert.Equal(QueueTaskStatus.Done, new QueueStore(store.Folder).Get(task.Id)!.Status);
+    }
+
+    [Fact]
+    public async Task Behind_a_proxy_the_queue_knows_it_is_reached_over_https_and_by_whom()
+    {
+        // As Caddy forwards it from a container of its own: from an address that is not the queue's
+        // own, with what the client asked over and from where.
+        var proxy = IPAddress.Parse("172.18.0.3");
+        Task<HttpContext> Get(bool forwarded) => _servers[0].Server.SendAsync(context =>
+        {
+            context.Request.Method = "GET";
+            context.Request.Path = "/tasks";
+            context.Request.Headers.Authorization = $"Bearer {Token}";
+            context.Connection.RemoteIpAddress = proxy;
+            if (!forwarded) return;
+            context.Request.Headers["X-Forwarded-Proto"] = "https";
+            context.Request.Headers["X-Forwarded-For"] = "203.0.113.7";
+        });
+
+        var behind = await Get(forwarded: true);
+
+        Assert.Equal(StatusCodes.Status200OK, behind.Response.StatusCode);
+        Assert.Equal(("https", true, IPAddress.Parse("203.0.113.7")), (behind.Request.Scheme, behind.Request.IsHttps, behind.Connection.RemoteIpAddress));
+
+        // Without the headers it is what it is: plain HTTP, from the one who sent it.
+        var plain = await Get(forwarded: false);
+        Assert.Equal(StatusCodes.Status200OK, plain.Response.StatusCode);
+        Assert.Equal(("http", false, proxy), (plain.Request.Scheme, plain.Request.IsHttps, plain.Connection.RemoteIpAddress));
+    }
+
+    [Fact]
+    public void The_image_keeps_the_tasks_in_its_volume_in_a_folder_the_queue_may_write_to()
+    {
+        // The image itself is built and tried by the job "Image of the queue" in CI; the tests run where
+        // there is no Docker. So here the Dockerfile is held to what that try needs: the queue keeps the
+        // tasks in the folder that is the volume, so that they outlive an update, and that folder belongs
+        // to the user the queue runs as, since a new volume takes its owner from it.
+        var dockerfile = File.ReadAllLines(Path.Combine(Root(), "src", "ConsiderItDone.Queue", "Dockerfile"))
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0 && !line.StartsWith('#'))
+            .ToList();
+        var image = dockerfile[dockerfile.FindLastIndex(line => line.StartsWith("FROM ", StringComparison.Ordinal))..];
+        string Of(string instruction) => Assert.Single(image, line => line.StartsWith(instruction + " ", StringComparison.Ordinal))[(instruction.Length + 1)..].Trim();
+        var environment = image
+            .Where(line => line.StartsWith("ENV ", StringComparison.Ordinal))
+            .Select(line => line["ENV ".Length..].Split('=', 2))
+            .ToDictionary(pair => pair[0].Trim(), pair => pair.Length > 1 ? pair[1].Trim() : "");
+
+        var volume = Of("VOLUME");
+        Assert.Equal("/data", volume);
+        Assert.Equal(volume, environment.GetValueOrDefault("CID_QUEUE_DATA"));
+
+        var copied = Assert.Single(image, line => line.StartsWith("COPY ", StringComparison.Ordinal) && line.EndsWith(" " + volume, StringComparison.Ordinal));
+        Assert.Contains($"--chown={Of("USER")}:", copied);
+    }
+
+    /// <summary>The root of the repository the tests were built in.</summary>
+    private static string Root()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+            if (File.Exists(Path.Combine(folder.FullName, "ConsiderItDone.slnx"))) return folder.FullName;
+        throw new InvalidOperationException("The tests do not run inside the repository.");
     }
 
     [Fact]

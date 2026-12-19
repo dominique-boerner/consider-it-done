@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using ConsiderItDone.Core;
 using ConsiderItDone.Queue;
+using Microsoft.AspNetCore.HttpOverrides;
 
 // The queue of consider-it-done. A task comes in with a POST to /tasks, from whatever sends it: a
 // person with curl, a rule of an issue tracker, a script. The queue knows none of them. The cid of
@@ -11,14 +12,31 @@ using ConsiderItDone.Queue;
 //
 // CID_QUEUE_TOKEN  the token every request has to bring; the queue does not start without one
 // CID_QUEUE_DATA   the folder of the one file the queue keeps its tasks in, cid-queue.db
-// --urls, ASPNETCORE_URLS  where it listens; HTTPS is for a proxy in front of it
+// --urls, ASPNETCORE_URLS  where it listens; HTTPS is for a proxy in front of it, whose
+//                          X-Forwarded-For and X-Forwarded-Proto it trusts
+//
+// The Docker image (the Dockerfile beside this file) listens on 8080 and keeps the tasks in /data,
+// a volume: CID_QUEUE_DATA=/data.
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Each request would be logged with its address, which may hold the token.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
+
+// Behind a proxy, the request is the proxy's: it says in X-Forwarded-Proto and -For that it came
+// over HTTPS, and from whom. Its address is not known in advance, as it is another container or
+// another machine, so the headers are trusted from anyone. The queue decides nothing on the scheme
+// or on the address of the client, so a forged header changes nothing; only the token lets one in.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 var app = builder.Build();
+
+app.UseForwardedHeaders();
 
 var token = app.Configuration["CID_QUEUE_TOKEN"]?.Trim() ?? "";
 if (token.Length == 0)
