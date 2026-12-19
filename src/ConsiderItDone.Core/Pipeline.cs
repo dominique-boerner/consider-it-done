@@ -1277,6 +1277,12 @@ public sealed class Pipeline
     {
         var maxRounds = Math.Max(1, _config.MaxReviewRounds);
 
+        // Once the review has passed and what it left went to the implementer: the commit it passed
+        // at, and where the history of what went after it begins. While it is set, a round reviews
+        // only what changed since, against what was handed on.
+        string? passedAt = null;
+        var handedFrom = 0;
+
         for (var rounds = 1; ; rounds++)
         {
             int round;
@@ -1292,14 +1298,55 @@ public sealed class Pipeline
             else
             {
                 // What the user asked for meanwhile is done before the review, so that the review sees it.
-                // A round the user asked for does not count against the rounds the findings get.
-                if (Inbox.HasMail && await RequestsAsync(ct)) maxRounds = Math.Max(maxRounds, rounds + 1);
+                // A round the user asked for does not count against the rounds the findings get, and
+                // is a whole one: it covers the fixes after the review as well.
+                if (Inbox.HasMail && await RequestsAsync(ct))
+                {
+                    maxRounds = Math.Max(maxRounds, rounds + 1);
+                    passedAt = null;
+                }
 
                 round = _state.Stage(StageId.Review).Round + 1;
-                review = await ReviewRoundAsync(requirements, round, unnoticed, ct);
+                review = passedAt is null
+                    ? await ReviewRoundAsync(requirements, round, unnoticed, ct)
+                    : await ReviewFixesAsync(requirements, round, passedAt, _history.ToString()[Math.Min(handedFrom, _history.Length)..], ct);
             }
 
             var blocking = review.Findings.Where(f => f.IsBlocking).ToList();
+            if (blocking.Count == 0 && passedAt is not null)
+            {
+                // The fixes after the review hold. What this review leaves is not handed on again,
+                // so that it ends: it goes to the pull request.
+                var left = review.Findings.Count;
+                Journal(
+                    StageId.Review,
+                    JournalKind.Note,
+                    $"The fixes after the review were reviewed in round {round}: "
+                    + (left == 0 ? "nothing found." : $"nothing blocks; {Count(left, "minor finding")} left for the pull request.")
+                    + $" {review.Summary.Trim()}".TrimEnd());
+                // Each says what it keeps open: it is read without the finding it refers to, as a
+                // point left open that can be handed on from Meerkat.
+                foreach (var finding in review.Findings)
+                {
+                    Journal(
+                        StageId.Review,
+                        JournalKind.Open,
+                        $"Left for the pull request by the review of the fixes after the review, not handed to the implementer: {Texts.Finding(finding)}",
+                        finding.Id);
+                }
+
+                // The count comes first, where Meerkat reads how many findings the review left open.
+                var found = (left == 0 ? "no findings" : Count(left, "minor finding")) + " in the fixes after the review";
+                if (Inbox.HasMail)
+                {
+                    End(StageId.Review, StageStatus.Pending, $"{found}; you asked for more");
+                    continue;
+                }
+
+                End(StageId.Review, StageStatus.Done, left == 0 ? found : $"{found}, for the pull request");
+                return;
+            }
+
             if (blocking.Count == 0)
             {
                 Journal(
@@ -1323,20 +1370,39 @@ public sealed class Pipeline
                 }
 
                 // Nothing blocks, but what was found has a remedy: better fixed now than handed on.
-                // Once, and without another review, which a few small fixes are not worth.
-                End(StageId.Review, StageStatus.Done, $"{said}, to the implementer");
+                // What the implementer changes for it is reviewed once more, on its own: whether each
+                // change does what its finding asked, and whether it breaks anything around it.
+                End(StageId.Review, StageStatus.Pending, $"{said}, to the implementer");
                 var faults = unnoticed;
                 var withFaults = faults.Count > 0;
+                var what = (handed.Count > faults.Count, withFaults) switch
+                {
+                    (true, true) => "The minor findings and the faults the tests did not notice",
+                    (false, true) => "The faults the tests did not notice",
+                    _ => "The minor findings",
+                };
                 unnoticed = [];
-                var answers = await FixAsync(round, handed, afterLastReview: true, ct);
+                var before = await _git.LineAsync(ct, "rev-parse", "HEAD");
+                var start = _history.Length;
+                var answers = await FixAsync(round, handed, Fixing.AfterPassing, ct);
                 if (withFaults) await CheckAnswersAsync(answers, faults, ct);
+                if (await _git.LineAsync(ct, "rev-parse", "HEAD") == before)
+                {
+                    Journal(
+                        StageId.Review,
+                        JournalKind.Note,
+                        $"{what} went to the implementer after the review had passed. It changed nothing for them, so there was nothing to review again.");
+                    End(StageId.Review, StageStatus.Done, $"{said}, to the implementer");
+                    return;
+                }
+
                 Journal(
                     StageId.Review,
                     JournalKind.Note,
-                    withFaults
-                        ? "The minor findings and the faults the tests did not notice went to the implementer after the review had passed. What it changed for them was not reviewed again."
-                        : "The minor findings went to the implementer after the review had passed. What it changed for them was not reviewed again.");
-                return;
+                    $"{what} went to the implementer after the review had passed. What it changed for them is reviewed once more, on its own.");
+                passedAt = before;
+                handedFrom = start;
+                continue;
             }
 
             if (rounds >= maxRounds)
@@ -1385,11 +1451,13 @@ public sealed class Pipeline
                 maxRounds = rounds + 1;
             }
 
+            // A round of the review of the fixes after the review hands on what it found like any
+            // round, and the next one reviews the fixes since the review passed again.
             End(StageId.Review, StageStatus.Pending, $"{Count(blocking.Count, "blocking finding")}, back to the implementer");
             List<Finding> all = [.. review.Findings, .. unnoticed];
             var handedFaults = unnoticed;
             unnoticed = [];
-            var fixes = await FixAsync(round, all, afterLastReview: false, ct);
+            var fixes = await FixAsync(round, all, passedAt is null ? Fixing.Round : Fixing.AfterLastReview, ct);
 
             // Once, right after the answer and before the next review. What comes out is for the report:
             // the faults do not go to the implementer a second time.
@@ -1397,7 +1465,7 @@ public sealed class Pipeline
         }
     }
 
-    /// <summary>One round of review, by a reviewer in a session of its own, kept in the files of the run, the journal and the conversation.</summary>
+    /// <summary>One round of review of the change as a whole, against the requirements and what the earlier rounds found.</summary>
     private async Task<ReviewResult> ReviewRoundAsync(string requirements, int round, List<Finding> unnoticed, CancellationToken ct)
     {
         Begin(StageId.Review);
@@ -1422,7 +1490,32 @@ public sealed class Pipeline
             ("requirements", requirements),
             ("diff_path", _store.FilePath(_state.Id, diffName)),
             ("previous", previous));
+        return await ReviewerAsync(round, prompt, ct);
+    }
 
+    /// <summary>
+    /// The review of what the implementer changed after the review had passed, for what was handed
+    /// to it then: only that diff, against the findings and faults it answers. The change as a whole
+    /// passed already, so it is not reviewed again.
+    /// </summary>
+    /// <param name="since">The commit at which the review passed.</param>
+    /// <param name="handed">What went to the implementer since, with its answers, as the history holds it.</param>
+    private async Task<ReviewResult> ReviewFixesAsync(string requirements, int round, string since, string handed, CancellationToken ct)
+    {
+        Begin(StageId.Review, "reviewing the fixes after the review");
+        var diffName = $"review-{round}.diff";
+        _store.Write(_state.Id, diffName, await _git.RunAsync(ct, "diff", since, "HEAD"));
+        var prompt = _prompts.Fill(
+            "review-fixes",
+            ("requirements", requirements),
+            ("diff_path", _store.FilePath(_state.Id, diffName)),
+            ("handed", handed.Trim()));
+        return await ReviewerAsync(round, prompt, ct);
+    }
+
+    /// <summary>A reviewer in a session of its own, kept in the files of the run, the journal and the conversation.</summary>
+    private async Task<ReviewResult> ReviewerAsync(int round, string prompt, CancellationToken ct)
+    {
         // A new session every round: the reviewer must not inherit a view of the change.
         var request = ReadOnly("review", "review", prompt, Schemas.Review, Guid.NewGuid().ToString()) with
         {
@@ -1450,18 +1543,47 @@ public sealed class Pipeline
         return $"{review.Summary.Trim()}\n\n{char.ToUpperInvariant(found[0])}{found[1..]}.".Trim();
     }
 
+    /// <summary>What a round of fixes answers, which decides what the implementer is told of what comes after it.</summary>
+    private enum Fixing
+    {
+        /// <summary>The findings of a round that sends the change back.</summary>
+        Round,
+
+        /// <summary>What the review left once it had passed: its minor findings and the faults the tests did not notice.</summary>
+        AfterPassing,
+
+        /// <summary>The findings of the review of the fixes after the review that send them back.</summary>
+        AfterLastReview,
+    }
+
     /// <summary>Hands the findings of a round to the implementer, in its own session, and commits what it did about them.</summary>
     /// <returns>What the implementer answered.</returns>
-    private async Task<FixResult> FixAsync(int round, IReadOnlyList<Finding> findings, bool afterLastReview, CancellationToken ct)
+    private async Task<FixResult> FixAsync(int round, IReadOnlyList<Finding> findings, Fixing fixing, CancellationToken ct)
     {
-        Begin(StageId.Implementation, afterLastReview ? "fixing minor findings" : $"fixing findings of review round {round}");
-        var after = afterLastReview
-            ? "Nobody reviews your change again after this: the pull request tells the user what you fixed and what you refused. Keep each fix as small as the finding, and leave alone what no finding names."
+        Begin(
+            StageId.Implementation,
+            fixing switch
+            {
+                Fixing.AfterPassing => "fixing minor findings",
+                Fixing.AfterLastReview => "fixing findings of the review of the fixes",
+                _ => $"fixing findings of review round {round}",
+            });
+        var after = fixing == Fixing.AfterPassing
+            ? "The review has passed. A last reviewer checks only what you change for these findings: whether each change does "
+              + "what its finding asks, and whether it breaks anything around it. What you refuse goes to the pull request with "
+              + "your reason. Keep each fix as small as the finding, and leave alone what no finding names."
             : "The reviewer reads your reason in the next round and decides whether it holds.";
         var again = _measured && findings.Any(finding => _mutants.Any(mutant => mutant.Id == finding.Id))
             ? "\n\n" + Texts.TriedAgain(_config.MutationTest.Trim())
             : "";
-        var prompt = _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again), ("after", after));
+
+        // Once the review has passed, nothing reviews the change as a whole again: the whole suite
+        // stands in for that. Said below the findings, as it holds for the round and not for a refusal.
+        var suite = fixing == Fixing.Round
+            ? ""
+            : "\n\nWhen you are done, build and run the whole test suite, not only the tests near your change, "
+              + "and say in `verification` what ran and with what result.";
+        var prompt = _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again + suite), ("after", after));
         var fix = await ImplementerCallAsync(prompt, ct);
 
         _history.AppendLine($"Round {round}:");

@@ -17,7 +17,7 @@ public sealed class Prompts(RunStore store, string repoRoot)
     }
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
-    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "requests", "catch-up", "report"];
+    public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-previous", "fix", "review-fixes", "requests", "catch-up", "report"];
 
     /// <summary>Where the user's own text for an instruction lies, if there is one; it holds for every repository.</summary>
     public static string HomePath(RunStore store, string name) => Path.Combine(store.Home, "prompts", name + ".md");
