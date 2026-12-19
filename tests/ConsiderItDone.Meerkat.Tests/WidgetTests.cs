@@ -150,6 +150,10 @@ public sealed class WidgetTests : IDisposable
         // The plan is shown and nothing is implemented before it is approved.
         await Headless.Until(() => page.Selected?.Prompt is PlanPrompt, "the plan");
         Assert.Contains("Write greeting.txt with the word hello", window.Texts());
+
+        // With the patterns it follows and the code that has outgrown its place, each under its header.
+        Assert.Contains("PATTERNS IT FOLLOWS\nOne file per greeting, as README.md has it: it still fits.", window.Texts());
+        Assert.Contains("CODE THAT HAS OUTGROWN ITS PLACE\nREADME.md lists every file: a task of its own afterwards.", window.Texts());
         Assert.DoesNotContain("implementation", _agent.Calls);
         Headless.Picture(window, "plan");
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
@@ -2088,6 +2092,8 @@ public sealed class WidgetTests : IDisposable
     {
         // Nothing is set for this: the agent meets what the settings of Claude Code leave to the user.
         _agent.Asks = true;
+        _agent.Patterns = [];
+        _agent.Structure = [];
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
         var widget = Widget();
         await widget.StartAsync(default);
@@ -2099,6 +2105,11 @@ public sealed class WidgetTests : IDisposable
         await Open(page, run => run.Prompt is QuestionsPrompt, "the question of the analyst");
         ((QuestionsPrompt)page.Selected!.Prompt!).Submit.Execute(null);
         await Headless.Until(() => page.Selected?.Prompt is PlanPrompt, "the plan");
+
+        // An analyst that names no pattern and no code that has outgrown its place gets no header for them on the card.
+        Assert.Contains("Write greeting.txt with the word hello", window.Texts());
+        Assert.DoesNotContain("PATTERNS IT FOLLOWS", window.Texts());
+        Assert.DoesNotContain("CODE THAT HAS OUTGROWN ITS PLACE", window.Texts());
         ((PlanPrompt)page.Selected!.Prompt!).Approve.Execute(null);
 
         // The implementer wants to write a file. The run waits, and says for what.
@@ -3167,11 +3178,17 @@ public sealed class WidgetTests : IDisposable
         // Started again at once, it is taken again only once it was given back, and is the user's then:
         // taken while it is still being given back, it would be open once that went through.
         run.Retry.Execute(null);
-        for (var waited = 0; waited < 3000 && !queue.Told.Contains("POST /tasks/t1/take by Test"); waited += 20)
+
+        // Three seconds by the clock, not by turns: a run gives up on the queue after QueueReport.Patience,
+        // and a slow machine must not spend that in turns of this loop and see the take that then follows.
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (waiting.ElapsedMilliseconds < 3000 && !queue.Told.Contains("POST /tasks/t1/take by Test"))
         {
             Headless.Settle();
             await Task.Delay(20);
         }
+
+        Assert.True(waiting.Elapsed < QueueReport.Patience, $"The wait took {waiting.Elapsed}, longer than the run waits for the queue.");
 
         Assert.DoesNotContain("POST /tasks/t1/take by Test", queue.Told);
         queue.HoldsRelease.SetResult();
