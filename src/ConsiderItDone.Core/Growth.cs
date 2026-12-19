@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace ConsiderItDone.Core;
 
@@ -56,7 +58,7 @@ public static class Growth
     public static async Task<IReadOnlyDictionary<string, int>> LinesAsync(Git git, string commit, IReadOnlyCollection<string> paths, CancellationToken ct)
     {
         var lines = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (paths.Count == 0 || await git.TryLineAsync(ct, "hash-object", "-t", "tree", "--stdin") is not { Length: > 0 } empty) return lines;
+        if (paths.Count == 0 || await git.EmptyTreeAsync(ct) is not { } empty) return lines;
 
         // Against the empty tree, every line of a file counts as added. In parts, as a command line has a limit.
         foreach (var part in paths.Distinct().Chunk(100))
@@ -118,10 +120,30 @@ public static class Growth
         }
     }
 
+    /// <summary>
+    /// What was read of the history before a commit, for as long as something holds the <see cref="Git"/> it was
+    /// read with: that history never changes, and a run asks for it in every round of the review.
+    /// </summary>
+    private static readonly ConditionalWeakTable<Git, ConcurrentDictionary<string, History>> Read = new();
+
     private static async Task<History?> HistoryAsync(Git git, string commit, CancellationToken ct)
     {
+        // Only the full name of a commit stands for one history; a branch or HEAD moves on.
+        if (!IsCommitName(commit)) return await ReadHistoryAsync(git, commit, ct);
+        var known = Read.GetOrCreateValue(git);
+        if (known.TryGetValue(commit, out var read)) return read;
+        var history = await ReadHistoryAsync(git, commit, ct);
+        if (history is not null) known[commit] = history;
+        return history;
+    }
+
+    private static bool IsCommitName(string commit) =>
+        commit.Length is 40 or 64 && commit.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static async Task<History?> ReadHistoryAsync(Git git, string commit, CancellationToken ct)
+    {
         if (!long.TryParse(await git.TryLineAsync(ct, "log", "-1", "--format=%ct", commit), out var end)
-            || await git.TryLineAsync(ct, "hash-object", "-t", "tree", "--stdin") is not { Length: > 0 } empty)
+            || await git.EmptyTreeAsync(ct) is not { } empty)
             return null;
 
         // The window starts where the main line stood then. Where it does not reach back so far, every file

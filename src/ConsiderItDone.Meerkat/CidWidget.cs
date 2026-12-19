@@ -92,6 +92,13 @@ public sealed class CidWidget : IOverlayWidget
     // A queue set or changed there is asked at once, and not only with the next round.
     public IWidgetSettings Settings => new CidSettingsPage(() => _settings, Save, _store, () => Dispatcher.UIThread.Post(() => _ = _page.Queue.RefreshAsync()));
 
+    /// <summary>
+    /// How often the page is brought up to date: the clocks of the stages each time, what is on disk every
+    /// third time, GitHub every <see cref="PullRequestTicks"/>th. Tests make it shorter, so that they do
+    /// not wait seconds for what a run wrote.
+    /// </summary>
+    internal TimeSpan Tick { get; init; } = TimeSpan.FromSeconds(1);
+
     /// <summary>How often the queue is asked while somebody looks at the page.</summary>
     private static readonly TimeSpan QueueRound = TimeSpan.FromSeconds(30);
 
@@ -108,7 +115,7 @@ public sealed class CidWidget : IOverlayWidget
         _page.ForgetPasted();
 
         // Made here and not with the widget: the timer belongs to the UI thread, which starts the widget.
-        _timer ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, OnTick);
+        _timer ??= new DispatcherTimer(Tick, DispatcherPriority.Background, OnTick);
         _timer.Start();
         _ = ReadAsync();
         return Task.CompletedTask;
@@ -142,7 +149,7 @@ public sealed class CidWidget : IOverlayWidget
         if (_ticks % PullRequestTicks == 2) _ = CheckPullRequestsAsync();
     }
 
-    /// <summary>Every how many seconds GitHub is asked how the pull requests of the runs stand.</summary>
+    /// <summary>Every how many ticks GitHub is asked how the pull requests of the runs stand: once a minute.</summary>
     private const int PullRequestTicks = 60;
 
     /// <summary>

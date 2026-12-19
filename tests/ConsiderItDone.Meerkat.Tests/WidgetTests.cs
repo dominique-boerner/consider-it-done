@@ -39,28 +39,10 @@ public sealed class WidgetTests : IDisposable
     {
         _repo = Path.Combine(_root, "repo");
         _store = new RunStore(Path.Combine(_root, "home"));
-        Directory.CreateDirectory(_repo);
-        var git = new Git(_repo);
-        git.RunAsync(default, "init", "-q", "-b", "main").Wait();
-        git.RunAsync(default, "config", "user.name", "Test").Wait();
-        git.RunAsync(default, "config", "user.email", "test@example.invalid").Wait();
-        git.RunAsync(default, "config", "commit.gpgsign", "false").Wait();
-        File.WriteAllText(Path.Combine(_repo, "README.md"), "# Test\n");
-        git.CommitAllAsync("Initial commit", default).Wait();
+        TestRepository.CopyTo(_repo);
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
-                File.SetAttributes(file, FileAttributes.Normal);
-            Directory.Delete(_root, recursive: true);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    public void Dispose() => TestRepository.Delete(_root);
 
     [Fact]
     public Task A_run_started_on_the_page_is_answered_there_until_the_pull_request_is_written() => Headless.Run(async () =>
@@ -1919,14 +1901,7 @@ public sealed class WidgetTests : IDisposable
     {
         // A second project beside the first, which the settings do not name: its runs are started at a terminal.
         var meerkat = Path.Combine(_root, "meerkat");
-        Directory.CreateDirectory(meerkat);
-        var git = new Git(meerkat);
-        await git.RunAsync(default, "init", "-q", "-b", "main");
-        await git.RunAsync(default, "config", "user.name", "Test");
-        await git.RunAsync(default, "config", "user.email", "test@example.invalid");
-        await git.RunAsync(default, "config", "commit.gpgsign", "false");
-        File.WriteAllText(Path.Combine(meerkat, "README.md"), "# Meerkat\n");
-        await git.CommitAllAsync("Initial commit", default);
+        TestRepository.CopyTo(meerkat);
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
 
         // Two runs at work in the one and one in the other, as a cid in a terminal would have written
@@ -2878,7 +2853,11 @@ public sealed class WidgetTests : IDisposable
     /// <param name="claudeCode">Whether the agents are those the widget makes itself, Claude Code at <c>claude_path</c>, and not the played one.</param>
     private CidWidget Widget(FakeQueue? queue = null, bool claudeCode = false)
     {
-        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, claudeCode ? null : _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue));
+        // It reads the disk every third tick: a test need not wait seconds for what it wrote there.
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, claudeCode ? null : _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue))
+        {
+            Tick = TimeSpan.FromMilliseconds(100),
+        };
 
         // Not the folder of a Meerkat that may be at work on this machine, whose pasted pictures a start would delete.
         widget.Page.PastedDir = Path.Combine(_root, "pasted");

@@ -33,8 +33,11 @@ checkout is elsewhere and must not be touched.
 - Follow the conventions of the codebase where they still fit, including what a CLAUDE.md or
   contributing guide asks for. The rules below win over a convention that contradicts them.
   Add or adjust tests the way the codebase tests similar code.
-- Build and run the tests that cover your change. Say plainly what you ran and what came
-  out, and what you could not run.
+- While you work, build and run only the tests near your change, with the filter of the test
+  runner (such as `dotnet test --filter`) or what the repository uses. Make every edit first,
+  to texts and the README too; then run the whole test suite once, as the last thing before
+  you answer. Do not run it again for a change that can break no test. Say plainly what ran
+  when and what came out, and what you could not run.
 - Do not commit, push, or open a pull request. The pipeline commits your work with the
   message you return.
 
@@ -82,7 +85,8 @@ service, or an app on a display.
   what the requirements already list.
 - `decisions`: choices between real alternatives, with the reason.
 - `deviations`: where you left the plan, and why. Empty if you did not.
-- `verification`: what you built and ran, and the result.
+- `verification`: what you built and which tests ran when, near the change or the whole suite,
+  and with what result.
 - `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that

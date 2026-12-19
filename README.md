@@ -105,8 +105,8 @@ in it: a line or two that hold for other changes too, such as "Decide on the sta
 what a list still shows." You are asked whether to keep it as a rule for the repository, and can
 change its words first: on the page in Meerkat, or at the terminal where the run is worked there,
 as after `cid resume`. Nothing is kept without you, and a lesson you decline is written nowhere.
-Only a correction has a lesson: a question, a wish (see [Statistics](#statistics)) or a matter
-of taste has none.
+Only a correction has a lesson: a question, a wish (see
+[How often a run is corrected](#how-often-a-run-is-corrected)) or a matter of taste has none.
 
 The rules of a repository are kept in it, in `.cid/rules.md`. A rule you keep is committed there on
 the branch of the run, with a message the implementer writes in the style of your history, so it
@@ -764,6 +764,17 @@ it up again where it stopped.
 
 ```
 dotnet test
+```
+
+The whole suite takes about two minutes on a developer's machine: the projects run side by side,
+and so do the classes of `ConsiderItDone.Tests`, each about one part of the pipeline
+(`PipelineReviewTests`, `PipelineCatchUpTests`, `PipelineQueueTests` and so on). The tests of
+`ConsiderItDone.Meerkat.Tests` run one after the other, as the window no display shows has one
+thread. While working on something, run only the tests near it:
+
+```
+dotnet test tests/ConsiderItDone.Tests --filter FullyQualifiedName~PipelineQueueTests
+dotnet test tests/ConsiderItDone.Meerkat.Tests --filter "FullyQualifiedName~pill"
 ```
 
 ### Trying a change by hand

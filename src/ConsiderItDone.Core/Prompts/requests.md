@@ -13,7 +13,9 @@ after it ended; the change is not final until you are done with it.
   decided before.
 - If a request asks a question rather than for a change, answer it and change nothing for it.
 - If a request cannot be done, or should not be, change nothing for it and say why.
-- After a change, build and run the tests that cover it.
+- While you work, build and run only the tests near a change. Once every request is done and
+  nothing is left to edit, texts and the README too, run the whole test suite once, as the last
+  thing before you answer. Run none if you changed nothing.
 
 Do not commit or push; the pipeline commits.
 
@@ -40,4 +42,5 @@ The result of a round of fixes:
   Decide by what the run owed, not by how the user put it: a request worded as a wish can be
   a correction, and a sharp one a wish. Where in doubt, it is a correction.
 - `assumptions`: new ones you made, if any.
-- `verification`: what you built and ran, and the result; empty if you changed nothing.
+- `verification`: what you built and which tests ran when, near a change or the whole suite,
+  and with what result; empty if you changed nothing.
