@@ -1206,6 +1206,8 @@ public sealed class WidgetTests : IDisposable
         lines = list.Texts().Split('\n');
         Assert.Contains("AT WORK", lines);
         Assert.Contains("repo", lines);
+        // The folder before the repository, in the heading and in the row, is an icon of the font of the plugin.
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "list-grouped-attention");
 
         // The search narrows the list as before. The part of the run it finds stays the part it was,
@@ -1994,17 +1996,22 @@ public sealed class WidgetTests : IDisposable
         .ToList();
 
     /// <summary>
-    /// Nothing is drawn by hand where the views show an icon, and every icon they show is set in the
-    /// font of the plugin: no other font has its code points.
+    /// Nothing is drawn by hand where the views show an icon, and every icon they show is one of the
+    /// font of the plugin, set in that font: no other font has its code points, nor it those of Meerkat's.
     /// </summary>
     private static void AssertIconsFromTheFont(Visual root)
     {
         Assert.Empty(DrawnShapes(root));
+        var known = typeof(Icons).GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(field => field.IsLiteral)
+            .Select(field => (string)field.GetRawConstantValue()!)
+            .ToHashSet();
         var icons = root.GetVisualDescendants()
             .OfType<TextBlock>()
             .Where(text => text.IsEffectivelyVisible && PlacedByTheViews(text) && text.Text is { Length: > 0 } icon && icon.All(c => c is >= '\uE000' and <= '\uF8FF'))
             .ToList();
         Assert.NotEmpty(icons);
+        Assert.All(icons, icon => Assert.Contains(icon.Text!, known));
         Assert.All(icons, icon => Assert.Equal(Glyphs.Font, icon.FontFamily));
     }
 

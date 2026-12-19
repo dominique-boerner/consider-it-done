@@ -391,7 +391,7 @@
                     <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,8,0" IsVisible="{Binding NamesRepository}">
-                                <TextBlock Classes="icon" Text="&#xE8B7;" />
+                                <TextBlock Classes="icon" Text="{x:Static vm:Icons.Folder}" />
                                 <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding Repository}" />
                             </StackPanel>
                             <TextBlock Classes="strong" FontSize="13.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" />
@@ -1130,7 +1130,7 @@
                                                         IsVisible="{Binding ShowsHeading}">
                                                     <DockPanel>
                                                         <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Count}" />
-                                                        <TextBlock DockPanel.Dock="Left" Classes="icon" Text="&#xE8B7;" />
+                                                        <TextBlock DockPanel.Dock="Left" Classes="icon" Text="{x:Static vm:Icons.Folder}" />
                                                         <TextBlock Classes="strong" FontSize="12.5" VerticalAlignment="Center" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
                                                     </DockPanel>
                                                 </Border>
