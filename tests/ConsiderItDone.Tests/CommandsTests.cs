@@ -64,6 +64,30 @@ public sealed class CommandsTests : IDisposable
         Assert.Equal("begun\n", File.ReadAllText(Path.Combine(interrupted.WorktreePath, "half.txt")));
         Assert.False(Directory.Exists(failed.WorktreePath));
     }
+
+    [Fact]
+    public async Task Without_a_queue_nothing_is_taken_and_it_is_said_where_to_name_one()
+    {
+        var said = new StringWriter();
+        var console = Console.Out;
+        Console.SetOut(said);
+        int take, list;
+        try
+        {
+            take = await Commands.RunAsync(["take"]);
+            list = await Commands.RunAsync(["queue"]);
+        }
+        finally
+        {
+            Console.SetOut(console);
+        }
+
+        Assert.Equal((2, 2), (take, list));
+        Assert.Contains("\"queue_url\"", said.ToString());
+        Assert.Contains("\"queue_token\"", said.ToString());
+        Assert.Contains("config.json", said.ToString());
+        Assert.Empty(_store.List());
+    }
 }
 
 /// <summary>The commands run apart from the other tests: they set CID_HOME for the whole process.</summary>

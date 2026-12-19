@@ -28,12 +28,19 @@ public sealed class Pipeline
     private readonly Prompts _prompts;
     private readonly Git _git;
     private readonly ShellRunner _shell;
+    private readonly QueueClient? _queue;
     private DateTimeOffset _lastSave;
 
     /// <param name="shell">Runs the commands of the configuration; the shell of the system where none is given.</param>
-    public Pipeline(RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null)
+    /// <param name="queue">
+    /// The queue a run of one of its tasks tells how it ended; where none is given, the one the
+    /// task came from, with the token of the configuration.
+    /// </param>
+    public Pipeline(
+        RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null, QueueClient? queue = null)
     {
         _shell = shell ?? Shell.RunAsync;
+        _queue = queue;
         _store = store;
         _config = config;
         _agent = agent;
@@ -118,7 +125,8 @@ public sealed class Pipeline
 
     /// <summary>
     /// Works a run and says how it ended: done, failed with its reason, aborted by the user, or
-    /// interrupted with the process that worked it.
+    /// interrupted with the process that worked it. A run of a task of the queue tells the queue
+    /// as well, where it is done or was aborted.
     /// </summary>
     private async Task WorkAsync(Func<Task> work, CancellationToken ct)
     {
@@ -142,6 +150,9 @@ public sealed class Pipeline
         {
             Publish();
         }
+
+        // After the end is saved: the queue can only learn of it, never change it.
+        if (await QueueReport.TellAsync(_store, _config, _state, _queue)) Publish();
     }
 
     /// <summary>The run from its analysis to its end. Taken up again, the analysis goes on where it stopped.</summary>
@@ -2173,9 +2184,13 @@ public sealed class Pipeline
 /// <summary>Pushes the branch of a run and opens its pull request. Only ever called on the user's word.</summary>
 public static class Publisher
 {
-    /// <summary>Publishes a run that was kept local when it ended, and writes down that it happened.</summary>
+    /// <summary>
+    /// Publishes a run that was kept local when it ended, and writes down that it happened. A run
+    /// of a task of the queue tells the queue the pull request it has now.
+    /// </summary>
+    /// <param name="queue">The queue to tell; the one the task came from where none is given.</param>
     public static async Task<string> PublishLaterAsync(
-        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct)
+        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct, QueueClient? queue = null)
     {
         state.PrUrl = await PublishAsync(store, config, state, onActivity, ct);
         var stage = state.Stage(StageId.Publish);
@@ -2189,6 +2204,7 @@ public static class Publisher
             Kind = JournalKind.Human,
             Text = $"Pushed and opened {state.PrUrl}.",
         });
+        await QueueReport.TellAsync(store, config, state, queue);
         return state.PrUrl;
     }
 

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    The queue: a server of its own that takes tasks, from JIRA and by hand, and hands them to the
+    cid of whoever takes one. It is deployed apart from cid, which needs no ASP.NET on the machines
+    of the developers for it.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>cid-queue</AssemblyName>
+    <RootNamespace>ConsiderItDone.Queue</RootNamespace>
+    <Version>0.2.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- What a task is and how it is written, as cid reads it. -->
+    <ProjectReference Include="..\ConsiderItDone.Core\ConsiderItDone.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -30,7 +30,8 @@ public sealed class RepositoryChoice(string path) : Observable
 /// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
 /// that is started joins the list as well: no start opens it, so that the next task can be written
 /// meanwhile. It knows the runs of this Meerkat from the host and all others, such as those started
-/// at a terminal, from disk.
+/// at a terminal, from disk. Below the runs, where a queue is set, are the tasks waiting in it for
+/// the repositories here (<see cref="Queue"/>).
 /// </summary>
 public sealed class PageViewModel : Observable
 {
@@ -39,6 +40,7 @@ public sealed class PageViewModel : Observable
     private readonly RunStore _store;
     private readonly RunHost _host;
     private readonly Action<Uri> _openUrl;
+    private readonly HttpClient? _http;
     private IReadOnlyList<RunState> _onDisk = [];
     private RunViewModel? _selected;
     private RepositoryChoice? _repository;
@@ -48,14 +50,20 @@ public sealed class PageViewModel : Observable
     private string _query = "";
     private bool _earlierOpen;
 
-    public PageViewModel(RunStore store, RunHost host, Action<Uri> openUrl)
+    /// <param name="http">For tests: what speaks to the queue. The client of the process otherwise.</param>
+    public PageViewModel(RunStore store, RunHost host, Action<Uri> openUrl, HttpClient? http = null)
     {
         _store = store;
         _host = host;
         _openUrl = openUrl;
+        _http = http;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
+        Queue = new QueueViewModel(store, (repository, task, link) => StartAsync(repository, task, link), openUrl, http);
         _host.Changed += Merge;
     }
+
+    /// <summary>The section below the runs with the open tasks of the queue for the repositories here.</summary>
+    public QueueViewModel Queue { get; }
 
     /// <summary>Raised when the runs changed in a way the status bar may show.</summary>
     public event Action? RunsChanged;
@@ -284,6 +292,7 @@ public sealed class PageViewModel : Observable
         foreach (var path in paths) Repositories.Add(new RepositoryChoice(path));
         Repository = Repositories.FirstOrDefault(r => Same(r.Path, chosen)) ?? Repositories.FirstOrDefault();
         Raise(nameof(HasRepositories));
+        Queue.SetRepositories(Repositories);
     }
 
     private static bool Same(string path, string? other) =>
@@ -295,9 +304,10 @@ public sealed class PageViewModel : Observable
     /// Starts a run in this Meerkat. It joins the list like every other run and is not brought into
     /// view: the user opens it from its row. Throws with a reason for the user when it cannot.
     /// </summary>
-    public async Task<RunViewModel> StartAsync(string repository, string task)
+    /// <param name="queue">The task of the queue the run works, which is told how it ended; null for any other run.</param>
+    public async Task<RunViewModel> StartAsync(string repository, string task, QueueLink? queue = null)
     {
-        var state = await _host.StartAsync(repository, task);
+        var state = await _host.StartAsync(repository, task, queue);
         Merge();
         return Runs.First(r => r.Id == state.Id);
     }
@@ -504,7 +514,8 @@ public sealed class PageViewModel : Observable
             await System.Threading.Tasks.Task.Run(async () =>
             {
                 var config = CidConfig.Load(_store, state.RepoPath);
-                await Publisher.PublishLaterAsync(_store, config, state, _ => { }, CancellationToken.None);
+                var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, _http) : null;
+                await Publisher.PublishLaterAsync(_store, config, state, _ => { }, CancellationToken.None, queue);
             });
         }
         catch (PipelineException e)

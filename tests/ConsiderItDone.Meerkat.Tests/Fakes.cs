@@ -1,4 +1,6 @@
+using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ConsiderItDone.Core;
 using Meerkat.Abstractions;
 using Meerkat.Abstractions.Notes;
@@ -64,6 +66,62 @@ internal sealed class FakeApp : IMeerkatApp, IMeerkatNotes, IContributions<NoteC
     {
         public void Dispose() => remove();
     }
+}
+
+/// <summary>
+/// Plays the queue of a team: holds tasks, lists those asked for, and takes, gives back and marks
+/// done as the queue does. Notes everything it was told.
+/// </summary>
+internal sealed class FakeQueue : HttpMessageHandler
+{
+    public List<QueueTask> Tasks { get; } = [];
+
+    /// <summary>What was asked of it, as "POST /tasks/t1/take by Test".</summary>
+    public List<string> Told { get; } = [];
+
+    /// <summary>Someone took every task meanwhile, as another developer who was a moment faster.</summary>
+    public string? TakenMeanwhileBy { get; set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Assert.Equal("Bearer s3cret", request.Headers.Authorization?.ToString());
+        var path = request.RequestUri!.AbsolutePath;
+        var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken)) as JsonObject;
+        var by = body?["by"]?.GetValue<string>();
+        lock (Tasks)
+        {
+            Told.Add($"{request.Method} {path}{(by is null ? "" : $" by {by}")}");
+            if (request.Method == HttpMethod.Get)
+            {
+                var status = request.RequestUri.Query.Contains("status=open", StringComparison.Ordinal) ? QueueTaskStatus.Open : (QueueTaskStatus?)null;
+                return Answer(HttpStatusCode.OK, Tasks.Where(task => status is null || task.Status == status).ToList());
+            }
+
+            var task = Tasks.Single(task => path.StartsWith($"/tasks/{task.Id}/", StringComparison.Ordinal));
+            switch (path[(path.LastIndexOf('/') + 1)..])
+            {
+                case "take" when TakenMeanwhileBy is { } other:
+                    task.Status = QueueTaskStatus.Taken;
+                    task.TakenBy = other;
+                    return Answer(HttpStatusCode.Conflict, task);
+                case "take":
+                    task.Status = QueueTaskStatus.Taken;
+                    task.TakenBy = by;
+                    return Answer(HttpStatusCode.OK, task);
+                case "release":
+                    task.Status = QueueTaskStatus.Open;
+                    task.TakenBy = null;
+                    return Answer(HttpStatusCode.OK, task);
+                default:
+                    task.Status = QueueTaskStatus.Done;
+                    task.PrUrl = body?["pr_url"]?.GetValue<string>();
+                    return Answer(HttpStatusCode.OK, task);
+            }
+        }
+    }
+
+    private static HttpResponseMessage Answer(HttpStatusCode status, object value) =>
+        new(status) { Content = new StringContent(JsonSerializer.Serialize(value, Json.Line)) };
 }
 
 /// <summary>Plays all four agents: asks one question, writes a file, finds nothing, writes a pull request.</summary>

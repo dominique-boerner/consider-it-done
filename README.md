@@ -66,6 +66,102 @@ your word changed the change, it is reviewed and written up again and then pushe
 asking again. The pull request that arrives can be merged as it stands. A remote that cannot be
 reached is noted in the journal, and the run goes on as it was.
 
+## The queue
+
+Tasks can also come from outside: from JIRA, or from anything that can send a request. They wait
+in a queue, a small server of their own that the whole team points its cid at. Each developer sees
+the open tasks for the repositories they have checked out and takes one on purpose, with
+`cid take` at a terminal or Take in Meerkat. Nothing is taken without them, and of two who take the
+same task at the same moment only one gets it. The task then runs on that developer's machine like
+any other run: the questions, the plan, the steps an agent asks leave for and the decision to
+publish stay with them.
+
+When the run ends, cid tells the queue how it went: done, with the link to the pull request where
+it opened one, or given back, open for anyone, where it was aborted. A run that failed or was
+interrupted keeps its task, since it can be taken up again. A run kept local and published later
+tells the queue its pull request then, and one taken up again after its end says it is done once
+more. Where the queue cannot be reached at that moment, the run says so in its journal and stays
+as it ended. The queue keeps who took which task and what came of it. Nothing is written back to
+JIRA.
+
+### Starting it
+
+The queue is a project of its own, `src/ConsiderItDone.Queue`, and runs where JIRA and the team
+can reach it. It needs the ASP.NET Core runtime 10 there; the cid of each developer does not.
+
+```
+CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Queue -- --urls http://0.0.0.0:5080
+```
+
+- `CID_QUEUE_TOKEN` is the token every request has to bring, as `Authorization: Bearer <token>`
+  or as `?token=<token>` in the address. The queue does not start without one.
+- `CID_QUEUE_DATA` is the folder the tasks are kept in, one JSON file each. Without it they are in
+  `cid-queue` in the local application data of the user it runs as (`~/.local/share/cid-queue` on
+  Linux).
+- `--urls` or `ASPNETCORE_URLS` say where it listens. It speaks plain HTTP: put a reverse proxy
+  with HTTPS in front of it, as the token goes along with every request.
+
+| | |
+|---|---|
+| `GET /tasks[?status=open]` | the tasks, the oldest first; `open`, `taken` or `done` narrows it |
+| `GET /tasks/<id>` | one task |
+| `POST /tasks` | a task by hand: `repository`, `title`, and `text`, `key`, `link` where there are some |
+| `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
+| `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
+| `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}` |
+| `POST /jira?repository=<clone address>` | an issue from JIRA, see below |
+
+### Tasks from JIRA
+
+`POST /jira?repository=<clone address>` takes what JIRA sends and makes a task of the issue: its
+key, its summary as the title, its description as the text (wiki markup as it comes, or the text of
+a description in the Atlassian document format), and the link to the issue. The address names the
+repository, so it takes one rule per repository. Which issues go to the queue is decided in JIRA:
+
+- **An automation rule**: a trigger such as an issue moved to a status or given a label, a
+  condition or JQL for which issues, and the action "Send web request" to
+  `https://queue.example.com/jira?repository=https://github.com/team/shop.git`, method POST, with
+  the header `Authorization: Bearer <token>` and the issue data as body.
+- **A webhook**, which cannot set a header: the token in its address,
+  `https://queue.example.com/jira?repository=https://github.com/team/shop.git&token=<token>`, with
+  the events "issue created" and "updated" and the JQL that says which issues.
+
+One issue is one task per repository. Sent again while the task is open, its title and text are
+replaced; once someone took it, or it is done, what JIRA sends changes nothing. The answer is the
+task, so the audit log of the rule shows what came of the call.
+
+### Tasks by hand
+
+```
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"repository": "https://github.com/team/shop.git", "title": "Add a dark theme", "text": "To the settings page."}' \
+  https://queue.example.com/tasks
+```
+
+### Taking a task
+
+Set `queue_url` and `queue_token` in your `~/.consider-it-done/config.json`, or "Queue address" and
+"Queue token" in the settings of the widget in Meerkat, which writes the same. A task is for the
+clones whose remote (`remote`, `origin` unless you set another) has its address; the HTTPS and the
+SSH address of one repository count as one.
+
+- `cid queue` lists the tasks for the repository of the current folder, with who has them and
+  their pull requests; outside a repository, all of them.
+- `cid take` shows the oldest open task for this repository and asks whether to work it;
+  `cid take SHOP-123` means that one, by its key or by any part of its id. Then it asks where the
+  run begins as `cid "<task>"` does (`--here` and `--from` work as there), takes the task, and
+  starts the run. Taken by someone else meanwhile, it says by whom and starts nothing.
+- In Meerkat the open tasks for the repositories of the settings are below the runs, under "In the
+  queue". Take takes one and starts its run, which joins the list.
+
+The queue names you by `git config user.name` of the repository, or else by your user name on the
+system. A run gets `# KEY: title`, the description and the link to the issue as its task, so the key
+is in the name of its branch as well.
+
+A task whose developer is gone, or one that should be worked once more, goes back to open with
+`POST /tasks/<id>/release` and no body. The queue does not notice by itself that someone stopped
+working on a task.
+
 ## The journal
 
 Everything a human should know about how the result came to be is kept in a journal:
@@ -103,6 +199,8 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid resume [run]` | take a run that was interrupted or failed up again where it stopped |
 | `cid publish [run]` | push the branch of a run and open its pull request later |
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
+| `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
+| `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
 
 Without `[run]`, the newest run of the current repository is meant.
 
@@ -166,7 +264,9 @@ them can show a run. Its status is `running`, `waiting`, `done`, `failed`, `abor
   "implementer_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
   "implementer_allowed_tools": [],
   "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"],
-  "approve_all": false
+  "approve_all": false,
+  "queue_url": "",
+  "queue_token": ""
 }
 ```
 
@@ -184,6 +284,11 @@ set to decides. Commit messages follow the commit history either way.
 with. They are left out unless you say so: no stage needs one, and a connector that joins after
 the first request changes the tools an agent is told about, so that the session is written to the
 cache anew with every call instead of read from it.
+
+`queue_url` and `queue_token` name the [queue](#the-queue) you take tasks from. Like
+`approve_all`, only your own `config.json` can set them: in the `.cid.json` of a repository they
+are ignored, as a repository is not to have your token sent where it likes. The token is kept there
+in plain text, as the rest of the file is.
 
 ### What an agent may do without asking
 
@@ -297,6 +402,10 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
   `cid resume`. What was agreed and committed stays, and the step that was cut off or failed is
   done again; the analyst and the implementer go on in their sessions, and a question that waited
   for you is asked again. A run that was aborted stays ended; Retry starts its task anew.
+- A task of the queue is text from anyone who can write the issue, and the agents read it as their
+  task. The questions and the plan stay with you, and `cid take` shows the task before anything
+  starts; but with `approve_all` on, the commands an agent takes from it are allowed without asking.
+  Read what you take.
 
 ## In Meerkat
 
@@ -356,7 +465,14 @@ release is the same for every system and is started with `dotnet`.
 - **The settings** name the repositories runs may work in. "Edit" opens what holds for the runs
   in one: the language, and mutation testing with the commands for it. "Save" writes it to the
   `.cid.json` of the repository, which `cid` at a terminal reads as well. "Approve all" lets cid
-  allow whatever the agents ask leave for, for every run (see the configuration).
+  allow whatever the agents ask leave for, for every run (see the configuration). "Queue address"
+  and "Queue token" name the queue of your team, in your own configuration as well.
+- **The queue**, where one is set, is below the list: "In the queue" holds the open tasks for the
+  repositories of the settings, each with the first line of its text and the way to its issue. It
+  is asked when Meerkat starts and every half minute while you look at the page. Take takes a task
+  and starts its run, which joins the list like any other and is not brought into view; nothing is
+  taken without it. Where someone else was a moment faster, it says who has the task. A line says
+  so where the queue cannot be reached.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it.
 - **The menu of a note** gets an entry per repository: the note becomes the task, and the widget
@@ -373,9 +489,13 @@ it up again where it stopped.
   `IRunInteraction` to answer the points where a run needs its user.
 - `src/ConsiderItDone.Cli`: the terminal surface.
 - `src/ConsiderItDone.Meerkat`: the surface in Meerkat.
+- `src/ConsiderItDone.Queue`: the [queue](#the-queue), a server of its own on ASP.NET Core. It is
+  deployed apart, and is not part of the cid a developer installs.
 - `tests/ConsiderItDone.Tests`: the pipeline against a real git repository and played agents.
 - `tests/ConsiderItDone.Meerkat.Tests`: the widget and its page in a window no display shows.
   With `CID_PICTURES` set to a folder, the tests save pictures of the page there.
+- `tests/ConsiderItDone.Queue.Tests`: the queue, started in the process of the tests and spoken to
+  as JIRA and cid speak to it.
 
 ```
 dotnet test

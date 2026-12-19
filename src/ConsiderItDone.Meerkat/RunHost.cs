@@ -8,7 +8,8 @@ namespace ConsiderItDone.Meerkat;
 /// and the points where a run needs its user as prompts the page shows. Everything public is
 /// called on the UI thread, and everything it raises is raised there.
 /// </summary>
-public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post)
+/// <param name="http">For tests: what speaks to the queue a run of one of its tasks tells how it ended. The client of the process otherwise.</param>
+public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, HttpClient? http = null)
 {
     private readonly Dictionary<string, Hosted> _runs = [];
 
@@ -24,7 +25,8 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     public bool AnyActive => _runs.Values.Any(run => !run.Work.IsCompleted);
 
-    public async Task<RunState> StartAsync(string repository, string task)
+    /// <param name="queue">The task of the queue the run works, which is told how it ended; null for any other run.</param>
+    public async Task<RunState> StartAsync(string repository, string task, QueueLink? queue = null)
     {
         // Setting a run up reads the repository and adds a worktree; neither belongs on the UI thread.
         var (config, state) = await Task.Run(async () =>
@@ -35,7 +37,15 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
             // tied to whatever the checkout happens to stand on.
             var points = await StartPoints.FindAsync(repository, loaded, CancellationToken.None);
             var from = points.Remote ?? points.Here;
-            return (loaded, await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from));
+            var created = await Pipeline.CreateRunAsync(store, loaded, repository, task, CancellationToken.None, from);
+            if (queue is not null)
+            {
+                // Saved before the pipeline begins, so that whoever takes the run up tells the queue how it ended.
+                created.Queue = queue;
+                store.Save(created);
+            }
+
+            return (loaded, created);
         });
 
         var (pipeline, hosted) = Host(config, state);
@@ -98,7 +108,8 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
     {
-        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state);
+        var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, http) : null;
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, queue: queue);
         pipeline.Changed += _ => post(() => Changed?.Invoke());
         var hosted = new Hosted(state, new CancellationTokenSource()) { Pipeline = pipeline };
         _runs[state.Id] = hosted;
@@ -122,11 +133,28 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     private async Task AbandonAsync(string id, RunState? known)
     {
-        var state = await Task.Run(() =>
+        var state = await Task.Run(async () =>
         {
             var loaded = store.Load(id) ?? known;
             if (loaded is null || !loaded.IsInterrupted()) return null;
             Pipeline.Abandon(store, loaded);
+
+            // Ending it takes no network; giving its task back to the queue does, here.
+            if (loaded.Queue is { } link)
+            {
+                CidConfig config;
+                try
+                {
+                    config = CidConfig.Load(store, loaded.RepoPath);
+                }
+                catch (PipelineException)
+                {
+                    config = new CidConfig();
+                }
+
+                await QueueReport.TellAsync(store, config, loaded, QueueClient.To(link.Server, config, http));
+            }
+
             return loaded;
         });
         if (state is null) return;

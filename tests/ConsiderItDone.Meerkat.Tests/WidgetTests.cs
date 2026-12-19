@@ -1372,9 +1372,10 @@ public sealed class WidgetTests : IDisposable
         Assert.StartsWith("cid starts the copy of this plugin", withCli.TerminalState);
         Assert.Equal(TerminalLink.Here, Terminal.State(_store, cli));
 
-        // The switches are left to Meerkat to draw. Approve all is the first, and it is a setting of
-        // cid in the user's configuration, not of the widget.
-        Assert.All(page.Options, option => Assert.IsType<WidgetToggleOption>(option));
+        // The switches are left to Meerkat to draw, and so are the fields for the queue after them.
+        // Approve all is the first, and it is a setting of cid in the user's configuration, not of the widget.
+        Assert.All(page.Options.Take(3), option => Assert.IsType<WidgetToggleOption>(option));
+        Assert.Equal(["Queue address", "Queue token"], page.Options.Skip(3).Select(option => Assert.IsType<WidgetTextOption>(option).Title));
         Assert.Equal("Runs", page.OptionsTitle);
         var approveAll = (WidgetToggleOption)page.Options[0];
         Assert.Equal("Approve all", approveAll.Title);
@@ -1703,6 +1704,159 @@ public sealed class WidgetTests : IDisposable
     });
 
     private CidWidget Widget() => new(_overlay, _settings, _commands, _app, _store, _ => _agent);
+
+    // ---- The queue ---------------------------------------------------------------------------
+
+    private const string QueueAddress = "https://queue.example.invalid";
+
+    /// <summary>The widget with a played queue in place of the one of the team.</summary>
+    private CidWidget Widget(FakeQueue queue) => new(_overlay, _settings, _commands, _app, _store, _ => _agent, new HttpClient(queue));
+
+    /// <summary>Gives the repository a remote, as the clone of a team has; its address is what the tasks of the queue name.</summary>
+    private async Task<string> WithRemoteAsync()
+    {
+        var remote = Path.Combine(_root, "remote.git");
+        var git = new Git(_repo);
+        await git.RunAsync(default, "clone", "-q", "--bare", _repo, remote);
+        await git.RunAsync(default, "remote", "add", "origin", remote);
+        await git.RunAsync(default, "fetch", "-q", "origin");
+        return remote;
+    }
+
+    private void SetQueue()
+    {
+        CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, QueueAddress);
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+    }
+
+    [Fact]
+    public Task The_queue_lists_its_open_tasks_for_the_repositories_here_and_one_is_taken_only_with_Take() => Headless.Run(async () =>
+    {
+        var remote = await WithRemoteAsync();
+        var queue = new FakeQueue();
+        queue.Tasks.Add(new QueueTask
+        {
+            Id = "t1", Repository = remote, Key = "SHOP-7", Title = "Pay by invoice", Text = "Customers ask for it.\nAll of them.",
+            Link = "https://shop.atlassian.net/browse/SHOP-7", Status = QueueTaskStatus.Open,
+        });
+        queue.Tasks.Add(new QueueTask { Id = "t2", Repository = "https://github.com/team/elsewhere.git", Title = "Not for here", Status = QueueTaskStatus.Open });
+        queue.Tasks.Add(new QueueTask { Id = "t3", Repository = remote, Title = "Taken by Kim", Status = QueueTaskStatus.Taken, TakenBy = "Kim" });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        var section = window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "QueueSection");
+
+        // Without a queue in the configuration there is no section, and nothing is asked.
+        await Headless.Until(() => page.Queue.AskedAt > DateTimeOffset.MinValue, "the queue to be looked for");
+        Assert.False(section.IsEffectivelyVisible);
+        Assert.Empty(queue.Told);
+
+        // The two fields of the settings name it, in the configuration of the user; the section follows at once.
+        var options = widget.Settings.Options.OfType<WidgetTextOption>().ToList();
+        var address = options.Single(option => option.Title == "Queue address");
+        Assert.Equal("An address such as https://queue.example.com.", address.Set("queue.example.invalid"));
+        Assert.Null(options.Single(option => option.Title == "Queue token").Set(" s3cret "));
+        Assert.Null(address.Set(QueueAddress + "/"));
+        Assert.Equal((QueueAddress, "s3cret"), (address.Get(), CidConfig.Load(_store, null).QueueToken));
+
+        // Only the open task for this repository is listed, the one of another repository and the one Kim has are not.
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task of the queue for this repository");
+        Assert.True(section.IsEffectivelyVisible);
+        var entry = page.Queue.Tasks[0];
+        Assert.Equal(("SHOP-7: Pay by invoice", "Customers ask for it.", "repo"), (entry.Heading, entry.Preview, entry.Where));
+        Assert.Contains("IN THE QUEUE", window.Texts());
+        Assert.Contains("SHOP-7: Pay by invoice", window.Texts());
+        entry.OpenIssue.Execute(null);
+        Assert.Equal("https://shop.atlassian.net/browse/SHOP-7", _commands.Opened[^1].ToString());
+        Headless.Picture(window, "queue");
+
+        // Listed is not taken: the queue was only asked what is open, and no run began.
+        Assert.All(queue.Told, told => Assert.StartsWith("GET /tasks", told));
+        Assert.Empty(page.Runs);
+        Assert.Empty(_store.List());
+
+        // Take takes it, and starts a run with it, which joins the list and is not brought into view.
+        entry.Take.Execute(null);
+        await Headless.Until(() => page.Runs.Count == 1, "the run of the task");
+        var run = page.Runs[0];
+        Assert.Contains("POST /tasks/t1/take by Test", queue.Told);
+        Assert.Equal(
+            "# SHOP-7: Pay by invoice\n\nCustomers ask for it.\nAll of them.\n\nhttps://shop.atlassian.net/browse/SHOP-7",
+            run.State.Task);
+        var link = _store.Load(run.Id)!.Queue!;
+        Assert.Equal((QueueAddress, "t1", "SHOP-7", "Test"), (link.Server, link.TaskId, link.Key, link.TakenBy));
+        Assert.Null(page.Selected);
+        Assert.True(page.IsComposing);
+        await Headless.Until(() => page.Queue.IsEmpty, "the task to leave the section");
+        Assert.Contains("Nothing open in the queue for your repositories.", window.Texts());
+
+        // Aborted, its run gives it back to the queue.
+        await Headless.Until(() => run.Prompt is QuestionsPrompt, "the question of the analyst");
+        run.Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task to be given back");
+        Assert.Equal(QueueTaskStatus.Open, queue.Tasks[0].Status);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_task_someone_else_took_meanwhile_starts_no_run_and_says_who_has_it() => Headless.Run(async () =>
+    {
+        var remote = await WithRemoteAsync();
+        SetQueue();
+        var queue = new FakeQueue { TakenMeanwhileBy = "Alex" };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Repository = remote, Key = "SHOP-8", Title = "Export", Status = QueueTaskStatus.Open });
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task of the queue");
+
+        page.Queue.Tasks[0].Take.Execute(null);
+
+        await Headless.Until(() => page.Queue.HasMessage, "what came of taking it");
+        Assert.Equal("Alex took SHOP-8 meanwhile.", page.Queue.Message);
+        await Headless.Until(() => page.Queue.IsEmpty, "the section to be asked anew");
+        Assert.Contains("Alex took SHOP-8 meanwhile.", window.Texts());
+        Assert.Empty(page.Runs);
+        Assert.Empty(_store.List());
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_run_of_a_task_of_the_queue_that_was_interrupted_and_is_aborted_gives_it_back() => Headless.Run(async () =>
+    {
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+        var queue = new FakeQueue();
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-9", Title = "Export", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-9: Export", default);
+        state.Queue = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-9", TakenBy = "Test" };
+        state.Status = RunStatus.Interrupted;
+        state.Stage(StageId.Analysis).Status = StageStatus.Running;
+        state.Stage(StageId.Analysis).Round = 1;
+        _store.Save(state);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        await Headless.Until(() => page.Attention.Any(row => row.Id == state.Id), "the interrupted run");
+        page.Attention.Single(row => row.Id == state.Id).Abort.Execute(null);
+
+        // Ending it takes no network; giving the task back does, on the way.
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task to be given back");
+        Assert.Equal(RunStatus.Aborted, _store.Load(state.Id)!.Status);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Text == "Gave SHOP-9 back to the queue, for anyone to take.");
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
 
     /// <summary>Opens a run from its row once it is in the list, as the user does: a run is not brought into view by itself, not even one just started.</summary>
     private static async Task<RunViewModel> Open(PageViewModel page, Func<RunViewModel, bool> which, string what)

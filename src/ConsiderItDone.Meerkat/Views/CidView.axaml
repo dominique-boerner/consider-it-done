@@ -1183,6 +1183,54 @@
                                 </Border>
                             </StackPanel>
                         </Border>
+
+                        <!--
+                            What waits in the queue of the team for the repositories here, the oldest first.
+                            Nothing is taken until Take is pressed; the run then joins the list above.
+                            Not there while no queue is set.
+                        -->
+                        <Border x:Name="QueueSection" Classes="list" DataContext="{Binding Queue}" IsVisible="{Binding IsSet}">
+                            <StackPanel>
+                                <DockPanel Margin="16,12,16,10">
+                                    <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Count}" IsVisible="{Binding HasTasks}" />
+                                    <TextBlock Classes="muted label" Text="IN THE QUEUE" />
+                                </DockPanel>
+                                <ItemsControl x:Name="QueueList" ItemsSource="{Binding Tasks}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="vm:QueueEntry">
+                                            <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,10">
+                                                <DockPanel>
+                                                    <Button DockPanel.Dock="Right"
+                                                            Theme="{StaticResource Primary}"
+                                                            Content="Take"
+                                                            Command="{Binding Take}"
+                                                            Margin="12,0,0,0"
+                                                            VerticalAlignment="Center"
+                                                            ToolTip.Tip="Take it from the queue and start a run with it" />
+                                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                                        <TextBlock Classes="strong" FontSize="13.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Classes="muted" FontSize="12.5" Text="{Binding Preview}" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPreview}" />
+                                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                                            <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Where}" />
+                                                            <Button Theme="{StaticResource Quiet}" Content="Open issue" Command="{Binding OpenIssue}" IsVisible="{Binding HasLink}" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </DockPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,12" IsVisible="{Binding IsEmpty}">
+                                    <TextBlock Classes="muted" FontSize="12.5" TextWrapping="Wrap" Text="Nothing open in the queue for your repositories." />
+                                </Border>
+                                <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,12" IsVisible="{Binding HasProblem}">
+                                    <TextBlock x:Name="QueueProblem" Classes="muted" FontSize="12.5" TextWrapping="Wrap" Text="{Binding Problem}" />
+                                </Border>
+                                <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,12" IsVisible="{Binding HasMessage}">
+                                    <TextBlock x:Name="QueueMessage" Classes="bad" FontSize="12.5" TextWrapping="Wrap" Text="{Binding Message}" />
+                                </Border>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 
