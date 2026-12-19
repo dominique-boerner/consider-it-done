@@ -112,6 +112,7 @@ public sealed class PlanPrompt : Observable
         Understanding = analysis.Understanding.Trim();
         Decisions = analysis.Decisions;
         Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
+        Acceptance = Texts.Criteria(analysis);
         Notes = analysis.Notes.Select((note, i) => Texts.Step(i, note)).ToList();
         Files = analysis.Files;
         ToggleDetails = new Command(() => ShowsDetails = !ShowsDetails);
@@ -164,6 +165,10 @@ public sealed class PlanPrompt : Observable
 
     public string DetailsArrow => ShowsDetails ? Icons.ChevronDown : Icons.ChevronRight;
     public Command ToggleDetails { get; }
+
+    /// <summary>The requirements as criteria a test proves each: "A1. When …, then …".</summary>
+    public IReadOnlyList<string> Acceptance { get; }
+    public bool HasAcceptance => Acceptance.Count > 0;
 
     /// <summary>The steps as one numbered list, as the page shows it.</summary>
     public string PlanText => string.Join('\n', Plan);

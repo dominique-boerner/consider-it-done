@@ -63,6 +63,12 @@ you leave out of the user's part is not lost: it goes into the notes.
   is edited: "A task can be deleted from the queue, and one that is taken only on purpose."
   A split you propose under `structure` is one of them. If you have questions, give the plan you
   would follow under your recommended answers.
+- `acceptance`: the requirements as criteria that can be checked from outside, one line each:
+  "When …, then …", such as "When a developer takes a task that is taken, then the queue
+  refuses and the task stays theirs." They are named A1, A2 and so on for you, in this order.
+  Each is proven by a test through the outermost layer the tests of this repository reach, so
+  write what a user or a caller sees, not how the code does it. One per requirement, as few as
+  cover the task; none where the task asks for an answer.
 - `notes`: for the implementer, how to go about each step: the files, types, methods and fields,
   the order, the tests to write, and what you take for granted that the user would not decide
   otherwise. This is where the detail goes, as much as the task needs.

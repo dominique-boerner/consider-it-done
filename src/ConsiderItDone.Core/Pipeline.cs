@@ -825,6 +825,7 @@ public sealed class Pipeline
         var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
         Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I went on from where I stopped.", "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
         if (fix.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after going on where it stopped: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, "Go on after an interruption"), ct);
@@ -1153,6 +1154,8 @@ public sealed class Pipeline
         JournalAll(StageId.Implementation, JournalKind.Open, result.OpenIssues);
         if (result.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification: {result.Verification.Trim()}");
+
+        JournalAll(StageId.Implementation, JournalKind.Note, result.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
 
         // What it tried as a user would is what the reporter leaves out of the steps for a person.
         JournalAll(
@@ -1680,7 +1683,8 @@ public sealed class Pipeline
             ("requirements", requirements),
             ("diff_path", _store.FilePath(_state.Id, diffName)),
             ("growth", Texts.Grown(await Growth.OfAsync(_git, _state.BaseCommit, files, ct), await Growth.LinesAsync(_git, "HEAD", files, ct))),
-            ("previous", previous));
+            ("previous", previous),
+            ("acceptance_tests", Texts.AcceptanceTests(ReadJson<AnalysisResult>("analysis.json"), _store.ReadJournal(_state.Id))));
         if (!_config.FailureReview) return await ReviewerAsync(round, prompt, ct);
 
         // Both are asked before anything of the round is kept, so that a run taken up between the
@@ -1842,6 +1846,7 @@ public sealed class Pipeline
                 : $"I fixed {Count(fixedCount, "finding")}" + (rejectedCount > 0 ? $" and rejected {rejectedCount}, with my reasons." : "."),
             "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
         if (fix.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after round {round}: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, $"Address findings of review round {round}"), ct);
@@ -1910,6 +1915,7 @@ public sealed class Pipeline
         var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
         Chat(StageId.Implementation, ChatKind.Result, reply.Length > 0 ? reply : "I gave no answer to what you asked.", "fix");
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
         if (fix.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification after what the user asked for: {fix.Verification.Trim()}");
         await _git.CommitAllAsync(Message(fix.CommitMessage, "Do what the user asked for"), ct);
@@ -2232,6 +2238,7 @@ public sealed class Pipeline
         }
 
         JournalAll(StageId.Implementation, JournalKind.Assumption, fix.Assumptions);
+        JournalAll(StageId.Implementation, JournalKind.Note, fix.AcceptanceTests.Where(test => test.Criterion.Trim().Length > 0).Select(Texts.AcceptanceNote));
 
         // A later reviewer reads why the change grew; the first one sees it in the change itself.
         if (_state.Stage(StageId.Review).Round > 0)

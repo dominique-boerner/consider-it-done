@@ -332,6 +332,13 @@ public static class Views
         rows.Add(Text.Empty);
         rows.Add(new Markup("[bold]Plan[/]"));
         for (var i = 0; i < analysis.Plan.Count; i++) rows.Add(new Markup($"[aqua]{i + 1}.[/] {Markup.Escape(analysis.Plan[i])}"));
+        if (analysis.Acceptance.Count > 0)
+        {
+            rows.Add(Text.Empty);
+            rows.Add(new Markup("[bold]Acceptance criteria[/]"));
+            foreach (var criterion in Texts.Criteria(analysis)) rows.Add(new Text(criterion));
+        }
+
         Bullets(rows, "Patterns it follows", analysis.Patterns);
         Bullets(rows, "Code that has outgrown its place", analysis.Structure);
         Bullets(rows, "Meets other runs at work", analysis.Overlaps);

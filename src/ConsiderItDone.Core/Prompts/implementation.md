@@ -33,6 +33,16 @@ checkout is elsewhere and must not be touched.
 - Follow the conventions of the codebase where they still fit, including what a CLAUDE.md or
   contributing guide asks for. The rules below win over a convention that contradicts them.
   Add or adjust tests the way the codebase tests similar code.
+- Prove each acceptance criterion of the requirements (A1, A2, …) with a test through the
+  outermost layer the tests of this repository reach: an HTTP API through its test server, a
+  command line tool through its entry, a user interface headless. The test fails without your
+  change. Tests of details stay as they are. Where a criterion cannot be tested that way, say
+  why, such as that it needs a real Claude Code or a real remote service.
+- Where the change has a state machine (states and the steps between them) or a conversion
+  (what is written and read again, parsed and printed), add a property-based test: state the
+  property that must always hold, and let the library make the cases, such as "whatever
+  sequence of take and release, a task never has two owners". In .NET use CsCheck, or FsCheck
+  where the repository has it, and add the package to the test project where it is missing.
 - While you work, build and run only the tests near your change, with the filter of the test
   runner (such as `dotnet test --filter`) or what the repository uses. Make every edit first,
   to texts and the README too; then run the whole test suite once, as the last thing before
@@ -87,6 +97,10 @@ service, or an app on a display.
 - `deviations`: where you left the plan, and why. Empty if you did not.
 - `verification`: what you built and which tests ran when, near the change or the whole suite,
   and with what result.
+- `acceptance_tests`: one per acceptance criterion, with its `criterion` (A1, A2, …) and the
+  `test` that proves it: its file from the root of the repository and its name. Where no test
+  can, leave `test` empty and say in `untested` why it needs a person. Empty where the
+  requirements have no criteria.
 - `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that
