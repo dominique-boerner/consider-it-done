@@ -1940,6 +1940,26 @@
                                                                     <v:Prose FontSize="13" Text="{Binding Understanding}" />
                                                                     <TextBlock Text="PLAN" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,0" />
                                                                     <v:Prose x:Name="PlanSteps" FontSize="13" Text="{Binding PlanText}" />
+                                                                    <StackPanel x:Name="PlanPatterns" Spacing="2" IsVisible="{Binding HasPatterns}">
+                                                                        <TextBlock Text="PATTERNS IT FOLLOWS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Patterns}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <v:Prose FontSize="13" Margin="0,2" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
+                                                                    <StackPanel x:Name="PlanStructure" Spacing="2" IsVisible="{Binding HasStructure}">
+                                                                        <TextBlock Text="CODE THAT HAS OUTGROWN ITS PLACE" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Structure}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <v:Prose FontSize="13" Margin="0,2" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
                                                                     <StackPanel x:Name="PlanOverlaps" Spacing="2" IsVisible="{Binding HasOverlaps}">
                                                                         <TextBlock Text="MEETS OTHER RUNS AT WORK" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
                                                                         <ItemsControl ItemsSource="{Binding Overlaps}">
