@@ -274,10 +274,14 @@ public sealed class ChatEntry
 
     /// <summary>
     /// The full paths of the images that came with what was said: with the task that opens the
-    /// conversation, its images. The pipeline writes none; a line without them stays as it was.
+    /// conversation, its images; with what the user wrote about a picture, that picture; with what
+    /// the implementer handed back, the pictures it looked at since it last did.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Images { get; set; }
+
+    /// <summary>For each of the <see cref="Images"/> of an agent, what it shows and what was checked on it.</summary>
+    public List<string>? Captions { get; set; }
 }
 
 public static class Json

@@ -225,6 +225,12 @@ internal sealed class FakeAgent : IAgentRunner
     public DateTimeOffset? LimitUntil { get; set; }
     private bool _limited;
 
+    /// <summary>The implementer looks at a picture of its work and lists it.</summary>
+    public bool LooksAtPictures { get; set; }
+
+    /// <summary>The prompts of the rounds of what the user asked after the end.</summary>
+    public List<string> Asked { get; } = [];
+
     public async Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
     {
         if (request.Name == "implementation" && LimitUntil is { } until && !_limited)
@@ -248,6 +254,16 @@ internal sealed class FakeAgent : IAgentRunner
     private Task<AgentResult> Play(AgentRequest request, Action<string> onActivity)
     {
         Calls.Add(request.Name);
+        if (request.Prompt.Contains("## What the user asks")) Asked.Add(request.Prompt);
+        if (LooksAtPictures && request.Name == "implementation")
+        {
+            var folder = request.ExtraDirectories.Last();
+            File.WriteAllBytes(Path.Combine(folder, "pill.png"), Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="));
+            File.WriteAllText(
+                Path.Combine(folder, "pictures.json"),
+                """[{"file": "pill.png", "shows": "The pill in the light look", "checked": "the percentage is readable"}]""");
+        }
+
         onActivity($"working on {request.Name}");
         object result;
         switch (request.Name)

@@ -54,11 +54,13 @@ public sealed class PipelineImageTests : PipelineTestBase
         var images = requirements.IndexOf("### Images attached to the task", StringComparison.Ordinal);
         Assert.InRange(images, task + 1, requirements.IndexOf("### Understanding", StringComparison.Ordinal));
 
-        // Each may read the folder without asking: the analyst and the implementer it alone, the
-        // review the whole folder of the run, which holds it.
+        // Each may read the folder without asking: the analyst and the reporter it alone, the
+        // implementer it and the folder for the pictures it looks at, the review the whole folder
+        // of the run, which holds both.
+        Assert.All(agent.Calls.Where(c => c.Name is "analysis" or "report"), call => Assert.Equal([folder], call.ExtraDirectories));
         Assert.All(
-            agent.Calls.Where(c => c.Name is "analysis" or "implementation" or "fix" or "report"),
-            call => Assert.Equal([folder], call.ExtraDirectories));
+            agent.Calls.Where(c => c.Name is "implementation" or "fix"),
+            call => Assert.Equal([folder, Pictures.Dir(_store, state.Id)], call.ExtraDirectories));
         Assert.Equal([_store.RunDir(state.Id)], reviewer.ExtraDirectories);
 
         // The journal says it once, for the details of the pull request.
@@ -129,7 +131,8 @@ public sealed class PipelineImageTests : PipelineTestBase
         Assert.Empty(state.Attachments);
         Assert.False(Directory.Exists(_store.AttachmentsDir(state.Id)));
         Assert.All(agent.Calls, call => Assert.DoesNotContain("Images attached to the task", call.Prompt));
-        Assert.All(agent.Calls.Where(c => c.Name is "analysis" or "implementation" or "fix"), call => Assert.Empty(call.ExtraDirectories));
+        Assert.All(agent.Calls.Where(c => c.Name is "analysis"), call => Assert.Empty(call.ExtraDirectories));
+        Assert.All(agent.Calls.Where(c => c.Name is "implementation" or "fix"), call => Assert.Equal([Pictures.Dir(_store, state.Id)], call.ExtraDirectories));
         Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith("The task came with", StringComparison.Ordinal));
 
         // A run.json written before there were images loads as a run without them.
@@ -166,7 +169,8 @@ public sealed class PipelineImageTests : PipelineTestBase
         var calls = agent.Calls.Skip(before).ToList();
         Assert.Equal(("implementation", true), (calls[0].Name, calls[0].Resume));
         var folder = _store.AttachmentsDir(state.Id);
-        Assert.All(calls.Where(c => c.Name is "implementation" or "fix" or "report"), call => Assert.Equal([folder], call.ExtraDirectories));
+        Assert.All(calls.Where(c => c.Name is "report"), call => Assert.Equal([folder], call.ExtraDirectories));
+        Assert.All(calls.Where(c => c.Name is "implementation" or "fix"), call => Assert.Equal([folder, Pictures.Dir(_store, state.Id)], call.ExtraDirectories));
         Assert.Contains(Path.Combine(folder, "mockup.png"), calls.First(c => c.Name == "review").Prompt);
 
         // Said once, at the first start, and not again where the run was taken up.

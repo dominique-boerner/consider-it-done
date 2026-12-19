@@ -2275,6 +2275,68 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task The_pictures_the_implementer_looked_at_show_in_its_message_and_one_goes_along_with_what_the_user_writes_about_it() => Headless.Run(async () =>
+    {
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        _agent.LooksAtPictures = true;
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View, width: 900);
+        var page = widget.Page;
+        page.TaskText = "Show the usage as a pill";
+        page.Start.Execute(null);
+
+        var run = await Open(page, started => started.Prompt is QuestionsPrompt, "the question of the analyst");
+        ((QuestionsPrompt)run.Prompt!).Submit.Execute(null);
+        await Headless.Until(() => run.Prompt is PlanPrompt, "the plan");
+        ((PlanPrompt)run.Prompt!).Approve.Execute(null);
+        await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
+        ((PublishPrompt)run.Prompt!).KeepLocal.Execute(null);
+        await Headless.Until(() => run.Kind == RunKind.Done, "the end of the run");
+
+        // The implementer's message shows what it looked at, with what it shows and what was checked on it.
+        const string caption = "The pill in the light look. Checked: the percentage is readable.";
+        var message = run.Conversation.Items.OfType<AgentMessage>().Single(said => said.HasPictures);
+        Assert.True(message.IsImplementer);
+        var picture = Assert.Single(message.Pictures);
+        Assert.Equal(("pill.png", caption), (picture.Name, picture.Caption));
+        Headless.Settle();
+        Assert.Contains(caption, window.Texts());
+        var shown = window.GetVisualDescendants().OfType<Image>().Single(image => image.Name == "Picture" && image.IsEffectivelyVisible);
+        Assert.NotNull(shown.Source);
+        var reply = window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "ReplyToPicture");
+        Assert.True(reply.IsEffectivelyVisible);
+        Assert.Equal("Reply to pill.png", AutomationProperties.GetName(reply));
+        shown.BringIntoView();
+        Headless.Picture(window, "pictures");
+
+        // Reply takes it along: the field shows it, and it can be taken away again.
+        reply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Headless.Settle();
+        Assert.True(run.IsReplying);
+        Assert.Contains("About pill.png ×", window.Texts());
+        var about = window.GetVisualDescendants().OfType<ItemsControl>().Single(items => items.Name == "Replying");
+        about.GetVisualDescendants().OfType<Button>().First().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False(run.IsReplying);
+        reply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        // What is written then goes to the implementer with the picture, and stands in the conversation with it.
+        run.Draft = "The text is too faint.";
+        run.Send.Execute(null);
+        Assert.False(run.IsReplying);
+        await Headless.Until(() => _agent.Asked.Count > 0, "the round of what was asked");
+        Assert.Contains("The text is too faint.", _agent.Asked[0]);
+        Assert.Contains(picture.Path, _agent.Asked[0]);
+        await Headless.Until(() => !run.IsRunning, "the end of the round");
+        var mine = run.Conversation.Items.OfType<YourMessage>().Last();
+        Assert.Equal("The text is too faint.", mine.Text);
+        Assert.Equal(picture.Path, Assert.Single(mine.Images).Path);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
     public Task The_lesson_in_what_is_found_after_the_end_is_kept_as_a_rule_on_the_page_in_the_users_words_or_not_at_all() => Headless.Run(async () =>
     {
         const string lesson = "Decide on the state on disk, not on what a list still shows.";

@@ -96,6 +96,19 @@ public partial class CidView : UserControl
         if (sender is Button { DataContext: ImageFile image } && DataContext is PageViewModel page) page.OpenImage(image.Path);
     }
 
+    /// <summary>Takes a picture an agent looked at along with what the user writes next.</summary>
+    private void OnReplyToPicture(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ImageFile picture } || DataContext is not PageViewModel { Selected: { } run }) return;
+        run.ReplyTo(picture);
+        this.FindControl<TextBox>("ChatInput")?.Focus();
+    }
+
+    private void OnForgetPicture(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ImageFile picture } && DataContext is PageViewModel { Selected: { } run }) run.Forget(picture);
+    }
+
     /// <summary>Opens the settings of Meerkat, where the repositories are named.</summary>
     public Action? OpenSettings { get; init; }
 

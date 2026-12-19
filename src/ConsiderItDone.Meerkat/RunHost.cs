@@ -63,10 +63,10 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
     /// step, or a question it waits on gives way to it. False for a run that ended, though it may
     /// still be telling the queue: nobody there reads it any more.
     /// </summary>
-    public bool Say(string id, string text)
+    public bool Say(string id, string text, IReadOnlyList<string>? pictures = null)
     {
         if (!_runs.TryGetValue(id, out var run) || run.Work.IsCompleted || run.Pipeline is not { HasEnded: false } pipeline) return false;
-        pipeline.Say(text);
+        pipeline.Say(text, pictures);
         return true;
     }
 
@@ -74,7 +74,7 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
     /// Takes a run that is done up again with what the user wrote: the implementer does it, and the
     /// review, the report and the pull request follow where it changed something.
     /// </summary>
-    public async Task<RunState> ContinueAsync(RunState done, string text)
+    public async Task<RunState> ContinueAsync(RunState done, string text, IReadOnlyList<string>? pictures = null)
     {
         // The round that ended may still be telling the queue: the next begins once that is through.
         var before = _runs.TryGetValue(done.Id, out var ended) ? ended.Work : Task.CompletedTask;
@@ -87,7 +87,7 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
         // Hosted at once, so that what is written meanwhile goes to the round to come.
         var (pipeline, hosted) = Host(config, state);
-        pipeline.Say(text);
+        pipeline.Say(text, pictures);
         hosted.Work = Task.Run(async () =>
         {
             await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);

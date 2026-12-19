@@ -65,7 +65,10 @@ the next is a document, never a memory.
    that tries many sequences and shrinks a failing one to the shortest. Once it builds and its tests pass, it tries the change as its user would, wherever that can
    be done in the worktree: a server on a free port called over HTTP, the commands of a program
    against a temporary folder, a page rendered headless and looked at. The commands for that
-   ask leave like any other.
+   ask leave like any other. Every picture it looks at to check its work goes into the folder
+   of the run, never into the repository, listed with what it shows and what it checked: at
+   most 20, of at most 2 MB each. They come with its answer, and in Meerkat a picture can be
+   answered to; what you write then goes to the implementer with the picture.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
    one is a blocking finding that names the rule. So is an acceptance criterion without a test
@@ -97,10 +100,17 @@ the next is a document, never a memory.
    verified, what is open. It lists the acceptance criteria with the test of each. Retest
    required keeps only the steps that need a person, the criteria without a test, each
    saying why (a real Claude Code, a real tracker or remote service, an app on a display), and
-   names what the agents tried themselves and what they saw.
+   names what the agents tried themselves and what they saw. Below it, "What the agents
+   looked at" names each picture with what it shows and what was checked on it.
 
 Then you are shown the pull request and asked. Only on your word is the branch pushed and the
-pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`.
+pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`. Where
+the remote is on GitHub, cid pushes the pictures to the branch `cid/pictures` as well, in a
+folder of the run, and the pull request shows them through that commit. That branch is never
+merged; only cid pushes there. In a private repository the pictures show to whoever can read it.
+Elsewhere, and where pushing them fails, the pull request names them. Pictures can show what
+should not be there, such as data on a screen: `"pr_pictures": false` in `.cid.json` keeps them
+out of the pull request, and Meerkat still shows them.
 
 ### Catching up
 
@@ -476,6 +486,8 @@ into `.cid/rules.md`.
     chat.jsonl                what the agents and you said, for the conversation in Meerkat
     task.md, requirements.md  what was asked, what was agreed
     attachments/              the images that came with the task, which the agents look at
+    pictures/                 the pictures the implementer looked at to check its work, and
+                              pictures.json, which names each with what it shows
     review-1.diff, review-1.json, …
                               what each round of review read and found; the diff of the
                               review of the fixes after the review holds only those fixes
@@ -502,6 +514,7 @@ runs older than that field. `CID_HOME` moves the folder.
   "fix_minor_findings": true,
   "failure_review": true,
   "security_commands": [],
+  "pr_pictures": true,
   "language": "German",
   "mutation": "off",
   "mutation_limit": 10,

@@ -625,6 +625,15 @@ public static class Commands
         AnsiConsole.WriteLine();
         Views.Journal(store.ReadJournal(run.Id));
 
+        // The pictures the agents looked at, where they lie, to open them.
+        if (Pictures.Read(store, run.Id).Kept is { Count: > 0 } pictures)
+        {
+            AnsiConsole.MarkupLine("[bold]Pictures the agents looked at[/]");
+            foreach (var picture in pictures)
+                AnsiConsole.MarkupLine($"  {Markup.Escape(picture.Path)}\n  [grey]{Markup.Escape(picture.Caption)}[/]");
+            AnsiConsole.WriteLine();
+        }
+
         var body = store.FilePath(run.Id, "pr.md");
         if (run.PrTitle is not null && File.Exists(body))
         {
