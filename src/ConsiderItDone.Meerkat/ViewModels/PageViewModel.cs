@@ -411,18 +411,22 @@ public sealed class PageViewModel : Observable
     }
 
     /// <summary>
-    /// Starts a new run in the repository of the one given: its own task again, or what it left open.
+    /// Starts a new run in the repository of the one given: its own task again where no task is
+    /// given, or what it left open. A task of the queue started again goes on with the new run,
+    /// which tells the queue how it ended; the old one, aborted or resumed later, no longer does.
     /// Once it is set up, the page goes back to the list, where the new run is at work; it is not
     /// brought into view. A start that fails leaves the run in view, which says why.
     /// </summary>
-    private async Task StartFromAsync(RunViewModel run, string task)
+    private async Task StartFromAsync(RunViewModel run, string? task)
     {
         // Setting a run up takes a moment, in which the button is still there: a second click is no second run.
         if (IsStarting) return;
         IsStarting = true;
         try
         {
-            await StartAsync(run.State.RepoPath, task);
+            var queue = task is null ? run.State.Queue : null;
+            await StartAsync(run.State.RepoPath, task ?? run.State.Task, queue);
+            if (queue is not null) Unlink(run);
 
             // Whoever turned to another run meanwhile stays with it.
             if (Selected == run) NewRun();
@@ -434,6 +438,17 @@ public sealed class PageViewModel : Observable
         finally
         {
             IsStarting = false;
+        }
+    }
+
+    /// <summary>Takes the task of the queue from a run whose task another run works now.</summary>
+    private void Unlink(RunViewModel run)
+    {
+        run.State.Queue = null;
+        if (_store.Load(run.Id) is { Queue: not null } saved)
+        {
+            saved.Queue = null;
+            _store.Save(saved);
         }
     }
 

@@ -260,7 +260,7 @@ public sealed partial class RunViewModel : Observable
     private (DateTime Journal, DateTime Pr) _loaded;
     private readonly Action<RunViewModel, string>? _say;
     private string _draft = "";
-    private readonly Action<RunViewModel, string>? _startFrom;
+    private readonly Action<RunViewModel, string?>? _startFrom;
     private (long Chat, long Journal, bool FromJournal)? _chatLoaded;
     private DateTimeOffset? _lastSaid;
     private string _outcomeMeta = "";
@@ -272,18 +272,18 @@ public sealed partial class RunViewModel : Observable
     private readonly Action<RunViewModel>? _resume;
     private bool _resuming;
 
-    /// <param name="startFrom">Starts a new run in the repository of this one, with the task given: to retry it, or for what it left open.</param>
+    /// <param name="startFrom">Starts a new run in the repository of this one: with its own task again where none is given, to retry it, or with what it left open.</param>
     /// <param name="say">Takes what the user writes to the run; null where nobody can.</param>
     /// <param name="resume">Takes the run up again where it stopped, where it was interrupted or failed; null where nobody can.</param>
     public RunViewModel(
         RunState state, RunStore store, Action<RunViewModel> select, Action<RunViewModel> abort, Action<RunViewModel> publish, Action<Uri> openUrl,
-        Action<RunViewModel, string>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null, Action<RunViewModel>? resume = null)
+        Action<RunViewModel, string?>? startFrom = null, Action? newRun = null, Action<RunViewModel, string>? say = null, Action<RunViewModel>? resume = null)
     {
         _say = say;
         _startFrom = startFrom;
         _resume = resume;
         Send = new Command(SendDraft, () => CanSend);
-        Retry = new Command(() => startFrom?.Invoke(this, state.Task), () => CanRetry);
+        Retry = new Command(() => startFrom?.Invoke(this, null), () => CanRetry);
         Resume = new Command(
             () =>
             {

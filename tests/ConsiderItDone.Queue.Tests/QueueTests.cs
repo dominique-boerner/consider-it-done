@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -5,6 +6,7 @@ using System.Text.Json;
 using ConsiderItDone.Core;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Logging;
 
 namespace ConsiderItDone.Queue.Tests;
 
@@ -26,17 +28,41 @@ public sealed class QueueTests : IDisposable
     private string Data => Path.Combine(_root, "queue");
 
     /// <summary>A queue on the folder of this test, and a client that brings the token.</summary>
-    private HttpClient Start()
+    /// <param name="log">Where what the queue logs goes as well.</param>
+    private HttpClient Start(ILoggerProvider? log = null)
     {
         var server = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("CID_QUEUE_TOKEN", Token);
             builder.UseSetting("CID_QUEUE_DATA", Data);
+            if (log is not null) builder.ConfigureLogging(logging => logging.AddProvider(log));
         });
         _servers.Add(server);
         var http = server.CreateClient();
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         return http;
+    }
+
+    /// <summary>Keeps every line the queue logs.</summary>
+    private sealed class Said : ILoggerProvider
+    {
+        public ConcurrentQueue<string> Lines { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => new Logger(this, categoryName);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Logger(Said said, string category) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+                said.Lines.Enqueue($"{category}: {formatter(state, exception)}");
+        }
     }
 
     public void Dispose()
@@ -136,6 +162,52 @@ public sealed class QueueTests : IDisposable
         // A done task is not taken again, and not given back by the run that did it.
         Assert.Equal(HttpStatusCode.Conflict, (await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Kim" }"""))).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await _http.PostAsync($"/tasks/{task.Id}/release", Body("""{ "by": "Alex" }"""))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Done_is_said_by_whoever_has_the_task_and_not_by_a_run_whose_task_went_to_someone_else()
+    {
+        var task = await AddAsync("Add a dark theme");
+        await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Alex" }"""));
+
+        // Kim does not have it.
+        var notKims = await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "by": "Kim", "run_id": "kims-run" }"""));
+        Assert.Equal(HttpStatusCode.Conflict, notKims.StatusCode);
+        Assert.Equal((QueueTaskStatus.Taken, "Alex"), ((await Read<QueueTask>(notKims)).Status, (await Read<QueueTask>(notKims)).TakenBy));
+
+        // Alex does, and says it again with the pull request of a later round.
+        Assert.Equal(HttpStatusCode.OK, (await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "by": "Alex", "run_id": "alexs-run" }"""))).StatusCode);
+        var again = await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "by": "Alex", "run_id": "alexs-run", "pr_url": "https://github.com/team/shop/pull/8" }"""));
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal("https://github.com/team/shop/pull/8", (await Read<QueueTask>(again)).PrUrl);
+
+        // Given back by hand and taken by Kim: what Alex's run says later changes nothing; open, neither.
+        await _http.PostAsync($"/tasks/{task.Id}/release", null);
+        var open = await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "by": "Alex", "run_id": "alexs-run" }"""));
+        Assert.Equal((HttpStatusCode.Conflict, QueueTaskStatus.Open), (open.StatusCode, (await Read<QueueTask>(open)).Status));
+        await _http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Kim" }"""));
+        var kims = await _http.PostAsync($"/tasks/{task.Id}/done", Body("""{ "by": "Alex", "run_id": "alexs-run", "pr_url": "https://github.com/team/shop/pull/8" }"""));
+        Assert.Equal(HttpStatusCode.Conflict, kims.StatusCode);
+        var kept = await Read<QueueTask>(await _http.GetAsync($"/tasks/{task.Id}"));
+        Assert.Equal((QueueTaskStatus.Taken, "Kim", (string?)null), (kept.Status, kept.TakenBy, kept.PrUrl));
+
+        // By hand, without saying who, it is marked done whoever has it.
+        Assert.Equal(HttpStatusCode.OK, (await _http.PostAsync($"/tasks/{task.Id}/done", Body("{}"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.PostAsync("/tasks/nothing/done", Body("""{ "by": "Alex" }"""))).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_token_in_the_address_of_a_webhook_is_not_written_to_the_log()
+    {
+        var said = new Said();
+        var http = Start(said);
+
+        await http.PostAsync(
+            $"/jira?repository={Uri.EscapeDataString(Shop)}&token={Token}",
+            Body("""{ "issue": { "key": "SHOP-126", "fields": { "summary": "Export" } } }"""));
+
+        Assert.Contains(said.Lines, line => line.Contains("The tasks are kept in", StringComparison.Ordinal));
+        Assert.DoesNotContain(said.Lines, line => line.Contains(Token, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -248,8 +320,10 @@ public sealed class QueueTests : IDisposable
         Assert.False((await queue.ReleaseAsync(task.Id, "Kim", default)).Accepted);
         Assert.True((await queue.ReleaseAsync(task.Id, "Alex", default)).Accepted);
         await queue.TakeAsync(task.Id, "Kim", default);
-        var done = await queue.DoneAsync(task.Id, "20261219-0900-add", null, default);
-        Assert.Equal((QueueTaskStatus.Done, "Kim", (string?)null), (done.Status, done.TakenBy, done.PrUrl));
+        Assert.False((await queue.DoneAsync(task.Id, "Alex", "20261219-0900-add", null, default)).Accepted);
+        var done = await queue.DoneAsync(task.Id, "Kim", "20261219-0900-add", null, default);
+        Assert.True(done.Accepted);
+        Assert.Equal((QueueTaskStatus.Done, "Kim", (string?)null), (done.Task.Status, done.Task.TakenBy, done.Task.PrUrl));
 
         // What goes wrong is said in a sentence for the user.
         var refused = await Assert.ThrowsAsync<PipelineException>(() => new QueueClient(_servers[0].CreateClient(), "http://localhost", "guessed").ListAsync(default));

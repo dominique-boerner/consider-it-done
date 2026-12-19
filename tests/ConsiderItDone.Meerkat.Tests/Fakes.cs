@@ -82,15 +82,20 @@ internal sealed class FakeQueue : HttpMessageHandler
     /// <summary>Someone took every task meanwhile, as another developer who was a moment faster.</summary>
     public string? TakenMeanwhileBy { get; set; }
 
+    /// <summary>Where set, being told that a task is done is answered only once this is through, as by a queue that is slow.</summary>
+    public TaskCompletionSource? HoldsDone { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Assert.Equal("Bearer s3cret", request.Headers.Authorization?.ToString());
         var path = request.RequestUri!.AbsolutePath;
         var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken)) as JsonObject;
         var by = body?["by"]?.GetValue<string>();
+        lock (Tasks) Told.Add($"{request.Method} {path}{(by is null ? "" : $" by {by}")}");
+        if (path.EndsWith("/done", StringComparison.Ordinal) && HoldsDone is { } hold) await hold.Task.WaitAsync(cancellationToken);
+
         lock (Tasks)
         {
-            Told.Add($"{request.Method} {path}{(by is null ? "" : $" by {by}")}");
             if (request.Method == HttpMethod.Get)
             {
                 var status = request.RequestUri.Query.Contains("status=open", StringComparison.Ordinal) ? QueueTaskStatus.Open : (QueueTaskStatus?)null;

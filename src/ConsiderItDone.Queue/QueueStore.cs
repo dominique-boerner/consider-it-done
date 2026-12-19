@@ -144,17 +144,25 @@ public sealed class QueueStore
         }
     }
 
-    /// <summary>Marks a task done, by which run and with which pull request. Null for a task that is not there.</summary>
-    public QueueTask? Done(string id, string? runId, string? prUrl)
+    /// <summary>
+    /// Marks a task done, by which run and with which pull request. Without <paramref name="by"/>,
+    /// as by hand, whatever it was; with it, as at the end of a run, only while it is theirs: taken
+    /// by them, or done by them already, as a run that was taken up again after its end says once
+    /// more with its new pull request. Null for a task that is not there.
+    /// </summary>
+    public QueueAnswer? Done(string id, string? by, string? runId, string? prUrl)
     {
         lock (_gate)
         {
             if (!_tasks.TryGetValue(id, out var task)) return null;
+            if (by is not null && !(task.Status is QueueTaskStatus.Taken or QueueTaskStatus.Done && task.TakenBy == by.Trim()))
+                return new QueueAnswer(false, Copy(task));
+
             task.Status = QueueTaskStatus.Done;
             if (runId is { Length: > 0 }) task.RunId = runId;
             task.PrUrl = prUrl is { Length: > 0 } ? prUrl : null;
             Save(task);
-            return Copy(task);
+            return new QueueAnswer(true, Copy(task));
         }
     }
 

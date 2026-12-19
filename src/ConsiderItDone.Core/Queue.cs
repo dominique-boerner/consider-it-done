@@ -195,12 +195,18 @@ public sealed class QueueClient(HttpClient http, string server, string token)
         return new QueueAnswer(status == HttpStatusCode.OK, task);
     }
 
-    /// <summary>Says that the task is done, by which run, and with which pull request; null for none.</summary>
-    public async Task<QueueTask> DoneAsync(string id, string runId, string? prUrl, CancellationToken ct)
+    /// <summary>
+    /// Says that the task is done, by which run, and with which pull request; null for none. With
+    /// <paramref name="by"/>, only while it is theirs, taken or done by them: a task that was given
+    /// back by hand meanwhile, and maybe taken by someone else, stays as it is, and the answer is
+    /// not accepted.
+    /// </summary>
+    public async Task<QueueAnswer> DoneAsync(string id, string? by, string runId, string? prUrl, CancellationToken ct)
     {
-        var (_, task) = await ExchangeAsync<QueueTask>(
-            HttpMethod.Post, $"/tasks/{Uri.EscapeDataString(id)}/done", new { RunId = runId, PrUrl = prUrl }, ct, HttpStatusCode.OK);
-        return task;
+        var (status, task) = await ExchangeAsync<QueueTask>(
+            HttpMethod.Post, $"/tasks/{Uri.EscapeDataString(id)}/done", new { By = by, RunId = runId, PrUrl = prUrl }, ct,
+            HttpStatusCode.OK, HttpStatusCode.Conflict);
+        return new QueueAnswer(status == HttpStatusCode.OK, task);
     }
 
     /// <summary>One request and what came back, read as <typeparamref name="T"/>. Whatever goes wrong on the way is said in a sentence.</summary>
@@ -275,7 +281,8 @@ public static class QueueReport
     /// <summary>
     /// A run that is done says so, with its pull request where it has one; one that was aborted
     /// gives its task back. One that failed or was interrupted says nothing: it can be taken up
-    /// again, and its task stays taken meanwhile. What the queue answered goes into the
+    /// again, and its task stays taken meanwhile. A task that is no longer the run's, given back
+    /// by hand and maybe taken by someone else, stays as it is. What the queue answered goes into the
     /// conversation; that it could not be told goes into the journal as well. Nothing here
     /// changes how the run stands.
     /// </summary>
@@ -290,21 +297,24 @@ public static class QueueReport
         {
             queue ??= QueueClient.To(link.Server, config);
             using var patience = new CancellationTokenSource(Patience);
+            var by = link.TakenBy.Length > 0 ? link.TakenBy : null;
             if (state.Status == RunStatus.Done)
             {
-                await queue.DoneAsync(link.TaskId, state.Id, state.PrUrl, patience.Token);
-                Chat(store, state, stage, state.PrUrl is { } url
-                    ? $"Told the queue that {link.Name} is done, with {url}."
-                    : $"Told the queue that {link.Name} is done.");
+                var done = await queue.DoneAsync(link.TaskId, by, state.Id, state.PrUrl, patience.Token);
+                Chat(store, state, stage, done.Accepted
+                    ? state.PrUrl is { } url
+                        ? $"Told the queue that {link.Name} is done, with {url}."
+                        : $"Told the queue that {link.Name} is done."
+                    : Elsewhere(link, done.Task));
                 return true;
             }
 
-            var answer = await queue.ReleaseAsync(link.TaskId, link.TakenBy.Length > 0 ? link.TakenBy : null, patience.Token);
+            var answer = await queue.ReleaseAsync(link.TaskId, by, patience.Token);
             Chat(store, state, stage, answer.Accepted
                 ? $"Gave {link.Name} back to the queue, for anyone to take."
                 : answer.Task.Status == QueueTaskStatus.Done
                     ? $"{link.Name} stays done in the queue."
-                    : $"{answer.Task.TakenBy} has {link.Name} now; the queue was left as it is.");
+                    : Elsewhere(link, answer.Task));
             return true;
         }
         catch (Exception e) when (e is PipelineException or OperationCanceledException or HttpRequestException or IOException)
@@ -316,6 +326,12 @@ public static class QueueReport
             return true;
         }
     }
+
+    /// <summary>Why the queue was left as it is: the task is no longer this run's to report on.</summary>
+    private static string Elsewhere(QueueLink link, QueueTask task) =>
+        task.Status == QueueTaskStatus.Open
+            ? $"{link.Name} was given back to the queue meanwhile; the queue was left as it is."
+            : $"{task.TakenBy} has {link.Name} now; the queue was left as it is.";
 
     private static void Chat(RunStore store, RunState state, StageId stage, string text) =>
         store.AppendChat(state.Id, new ChatEntry { Time = DateTimeOffset.Now, Stage = stage, Kind = ChatKind.Note, Text = text });

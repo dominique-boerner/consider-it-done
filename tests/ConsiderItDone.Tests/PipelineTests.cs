@@ -2157,7 +2157,9 @@ public sealed class PipelineTests : IDisposable
 
         Assert.Equal(RunStatus.Done, state.Status);
         var told = Assert.Single(queue.Told);
-        Assert.Equal(("POST", "/tasks/t1/done", state.Id, (string?)null), (told.Method, told.Path, Text(told.Body, "run_id"), Text(told.Body, "pr_url")));
+        Assert.Equal(
+            ("POST", "/tasks/t1/done", "Alex", state.Id, (string?)null),
+            (told.Method, told.Path, Text(told.Body, "by"), Text(told.Body, "run_id"), Text(told.Body, "pr_url")));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "Told the queue that SHOP-1 is done." });
         Assert.Equal(state.Queue!.TaskId, _store.Load(state.Id)!.Queue!.TaskId);
 
@@ -2210,6 +2212,47 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal(RunStatus.Interrupted, interrupted.Status);
 
         Assert.Single(queue.Told);
+    }
+
+    [Fact]
+    public async Task A_run_of_a_task_of_the_queue_published_after_its_end_tells_the_queue_its_pull_request()
+    {
+        var queue = new FakeQueue();
+        var state = await QueuedAsync();
+        state.Status = RunStatus.Done;
+        _store.Save(state);
+
+        // Kept local at its end, and pushed later from the list of runs or with cid publish.
+        await Publisher.PublishedAsync(_store, new CidConfig(), state, "https://example.invalid/pull/2", Client(queue));
+
+        var told = Assert.Single(queue.Told);
+        Assert.Equal(("/tasks/t1/done", "Alex", "https://example.invalid/pull/2"), (told.Path, Text(told.Body, "by"), Text(told.Body, "pr_url")));
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Text == "Told the queue that SHOP-1 is done, with https://example.invalid/pull/2.");
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(("https://example.invalid/pull/2", StageStatus.Done), (saved.PrUrl, saved.Stage(StageId.Publish).Status));
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text == "Pushed and opened https://example.invalid/pull/2.");
+    }
+
+    [Fact]
+    public async Task A_run_whose_task_was_given_back_by_hand_meanwhile_leaves_the_queue_as_it_is()
+    {
+        // Given back by hand while the run was interrupted, and taken by Kim since; the run of Alex is then done.
+        var kim = new FakeQueue { Meanwhile = new QueueTask { Id = "t1", Key = "SHOP-1", Status = QueueTaskStatus.Taken, TakenBy = "Kim" } };
+        var taken = await QueuedAsync();
+        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), taken, queue: Client(kim)).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, taken.Status);
+        Assert.Equal(("/tasks/t1/done", "Alex"), (Assert.Single(kim.Told).Path, Text(kim.Told[0].Body, "by")));
+        Assert.Contains(_store.ReadChat(taken.Id), entry => entry is { Kind: ChatKind.Note, Text: "Kim has SHOP-1 now; the queue was left as it is." });
+
+        // Given back and not taken since: it stays open for anyone.
+        var open = new FakeQueue { Meanwhile = new QueueTask { Id = "t1", Key = "SHOP-1", Status = QueueTaskStatus.Open } };
+        var given = await QueuedAsync();
+        await new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), given, queue: Client(open)).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, given.Status);
+        Assert.Contains(_store.ReadChat(given.Id), entry => entry.Text == "SHOP-1 was given back to the queue meanwhile; the queue was left as it is.");
+        Assert.DoesNotContain(_store.ReadJournal(given.Id), entry => entry.Text.StartsWith("The queue could not be told", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -2282,6 +2325,9 @@ public sealed class PipelineTests : IDisposable
         /// <summary>No queue answers at the address, as when it is down or the network is.</summary>
         public bool Unreachable { get; init; }
 
+        /// <summary>The task as it is now, no longer the run's: given back by hand, and maybe taken by someone else.</summary>
+        public QueueTask? Meanwhile { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (Unreachable) throw new HttpRequestException("No such host is known.");
@@ -2289,6 +2335,8 @@ public sealed class PipelineTests : IDisposable
             var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(ct)) as JsonObject;
             var path = request.RequestUri!.AbsolutePath;
             Told.Add((request.Method.Method, path, body));
+            if (Meanwhile is not null)
+                return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(JsonSerializer.Serialize(Meanwhile, Json.Line)) };
 
             var task = new QueueTask
             {

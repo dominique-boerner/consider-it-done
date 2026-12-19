@@ -131,7 +131,7 @@ public static class Commands
         return await WorkRunAsync(store, config, state);
     }
 
-    private static bool IsTerminal => AnsiConsole.Profile.Capabilities.Interactive && !Console.IsInputRedirected;
+    private static bool IsTerminal => Answering ?? (AnsiConsole.Profile.Capabilities.Interactive && !Console.IsInputRedirected);
 
     private const string NeedsTerminal = "cid needs a terminal: it asks you questions on the way.";
 
@@ -281,6 +281,12 @@ public static class Commands
     private static QueueTask? Named(IReadOnlyList<QueueTask> tasks, string name) =>
         tasks.FirstOrDefault(task => task.Key.Length > 0 && task.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
         ?? tasks.FirstOrDefault(task => task.Id.Contains(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// For tests: whether someone at the console answers what cid asks, where the process cannot
+    /// tell, as with a console of the tests in place of the terminal. Null: the terminal says.
+    /// </summary>
+    internal static bool? Answering { get; set; }
 
     /// <summary>
     /// Takes a run that was interrupted or failed up again where it stopped, in this terminal,

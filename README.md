@@ -78,11 +78,12 @@ publish stay with them.
 
 When the run ends, cid tells the queue how it went: done, with the link to the pull request where
 it opened one, or given back, open for anyone, where it was aborted. A run that failed or was
-interrupted keeps its task, since it can be taken up again. A run kept local and published later
-tells the queue its pull request then, and one taken up again after its end says it is done once
-more. Where the queue cannot be reached at that moment, the run says so in its journal and stays
-as it ended. The queue keeps who took which task and what came of it. Nothing is written back to
-JIRA.
+interrupted keeps its task, since it can be taken up again; started anew with Retry in Meerkat,
+the task goes on with the new run. A run kept local and published later tells the queue its pull
+request then, and one taken up again after its end says it is done once more. A task given back
+by hand meanwhile is no longer the run's: the queue stays as it is, and the run says so. Where the
+queue cannot be reached at that moment, the run says so in its journal and stays as it ended. The
+queue keeps who took which task and what came of it. Nothing is written back to JIRA.
 
 ### Starting it
 
@@ -94,7 +95,9 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 ```
 
 - `CID_QUEUE_TOKEN` is the token every request has to bring, as `Authorization: Bearer <token>`
-  or as `?token=<token>` in the address. The queue does not start without one.
+  or as `?token=<token>` in the address. The queue does not start without one. It does not log the
+  addresses it is called at, but a proxy in front of it does unless told otherwise: there a token
+  in the address ends up in its access log.
 - `CID_QUEUE_DATA` is the folder the tasks are kept in, one JSON file each. Without it they are in
   `cid-queue` in the local application data of the user it runs as (`~/.local/share/cid-queue` on
   Linux).
@@ -108,7 +111,7 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 | `POST /tasks` | a task by hand: `repository`, `title`, and `text`, `key`, `link` where there are some |
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
-| `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}` |
+| `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
 | `POST /jira?repository=<clone address>` | an issue from JIRA, see below |
 
 ### Tasks from JIRA
@@ -124,7 +127,8 @@ repository, so it takes one rule per repository. Which issues go to the queue is
   the header `Authorization: Bearer <token>` and the issue data as body.
 - **A webhook**, which cannot set a header: the token in its address,
   `https://queue.example.com/jira?repository=https://github.com/team/shop.git&token=<token>`, with
-  the events "issue created" and "updated" and the JQL that says which issues.
+  the events "issue created" and "updated" and the JQL that says which issues. Keep the address out
+  of the access log of the proxy, or take the rule, which sends the token as a header.
 
 One issue is one task per repository. Sent again while the task is open, its title and text are
 replaced; once someone took it, or it is done, what JIRA sends changes nothing. The answer is the

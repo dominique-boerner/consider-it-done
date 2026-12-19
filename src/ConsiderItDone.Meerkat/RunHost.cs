@@ -56,12 +56,13 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
 
     /// <summary>
     /// Tells a run this Meerkat works what the user wrote: the agent at work reads it at its next
-    /// step, or a question it waits on gives way to it.
+    /// step, or a question it waits on gives way to it. False for a run that ended, though it may
+    /// still be telling the queue: nobody there reads it any more.
     /// </summary>
     public bool Say(string id, string text)
     {
-        if (!_runs.TryGetValue(id, out var run) || run.Work.IsCompleted) return false;
-        run.Pipeline!.Say(text);
+        if (!_runs.TryGetValue(id, out var run) || run.Work.IsCompleted || run.Pipeline is not { HasEnded: false } pipeline) return false;
+        pipeline.Say(text);
         return true;
     }
 
@@ -71,6 +72,8 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
     /// </summary>
     public async Task<RunState> ContinueAsync(RunState done, string text)
     {
+        // The round that ended may still be telling the queue: the next begins once that is through.
+        var before = _runs.TryGetValue(done.Id, out var ended) ? ended.Work : Task.CompletedTask;
         var (config, state) = await Task.Run(() =>
         {
             var loaded = CidConfig.Load(store, done.RepoPath);
@@ -78,9 +81,14 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
         });
         if (state.Status != RunStatus.Done) throw new InvalidOperationException("Only a run that is done can be taken up again.");
 
+        // Hosted at once, so that what is written meanwhile goes to the round to come.
         var (pipeline, hosted) = Host(config, state);
         pipeline.Say(text);
-        hosted.Work = Task.Run(() => pipeline.ContinueAsync(hosted.Cancel.Token));
+        hosted.Work = Task.Run(async () =>
+        {
+            await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await pipeline.ContinueAsync(hosted.Cancel.Token);
+        });
         Changed?.Invoke();
         return state;
     }

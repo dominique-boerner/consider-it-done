@@ -148,6 +148,7 @@ public sealed class Pipeline
         }
         finally
         {
+            HasEnded = true;
             Publish();
         }
 
@@ -181,6 +182,18 @@ public sealed class Pipeline
 
     /// <summary>What the user writes to the run while it works.</summary>
     public Mailbox Inbox { get; } = new();
+
+    /// <summary>
+    /// Whether the run ended here. What is written to it from then on is read by nobody in this
+    /// pipeline, though it may still be telling the queue: it is for a round of its own.
+    /// </summary>
+    public bool HasEnded
+    {
+        get => _ended;
+        private set => _ended = value;
+    }
+
+    private volatile bool _ended;
 
     /// <summary>
     /// Takes what the user writes to the run. The analyst or implementer at work reads it before
@@ -2192,7 +2205,19 @@ public static class Publisher
     public static async Task<string> PublishLaterAsync(
         RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct, QueueClient? queue = null)
     {
-        state.PrUrl = await PublishAsync(store, config, state, onActivity, ct);
+        var url = await PublishAsync(store, config, state, onActivity, ct);
+        await PublishedAsync(store, config, state, url, queue);
+        return url;
+    }
+
+    /// <summary>
+    /// Writes down that a run kept local when it ended was published with the pull request given;
+    /// a run of a task of the queue tells the queue.
+    /// </summary>
+    /// <param name="queue">The queue to tell; the one the task came from where none is given.</param>
+    public static async Task PublishedAsync(RunStore store, CidConfig config, RunState state, string prUrl, QueueClient? queue = null)
+    {
+        state.PrUrl = prUrl;
         var stage = state.Stage(StageId.Publish);
         stage.Status = StageStatus.Done;
         stage.Detail = state.PrUrl;
@@ -2205,7 +2230,6 @@ public static class Publisher
             Text = $"Pushed and opened {state.PrUrl}.",
         });
         await QueueReport.TellAsync(store, config, state, queue);
-        return state.PrUrl;
     }
 
     /// <returns>The address of the pull request.</returns>

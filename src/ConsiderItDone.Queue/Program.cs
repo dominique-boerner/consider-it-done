@@ -14,6 +14,9 @@ using ConsiderItDone.Queue;
 // --urls, ASPNETCORE_URLS  where it listens; HTTPS is for a proxy in front of it
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Each request would be logged with its address, and that of a webhook of JIRA holds the token.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
 var app = builder.Build();
 
@@ -88,11 +91,15 @@ app.MapPost("/tasks/{id}/release", async (string id, HttpRequest request) =>
         : Program.NotFound(id);
 });
 
+// Without "by", as by hand, whatever it was; with it, only while it is theirs or was done by them.
 app.MapPost("/tasks/{id}/done", async (string id, HttpRequest request) =>
 {
     var (body, problem) = await Program.BodyAsync<DoneBody>(request);
     if (problem is not null) return problem;
-    return store.Done(id, body?.RunId, body?.PrUrl) is { } task ? Program.Json(task) : Program.NotFound(id);
+    var by = body?.By?.Trim() is { Length: > 0 } who ? who : null;
+    return store.Done(id, by, body?.RunId, body?.PrUrl) is { } answer
+        ? Program.Json(answer.Task, answer.Accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict)
+        : Program.NotFound(id);
 });
 
 // What JIRA sends: one rule or webhook per repository, which the address names.
@@ -198,6 +205,7 @@ internal sealed class ReleaseBody
 
 internal sealed class DoneBody
 {
+    public string? By { get; set; }
     public string? RunId { get; set; }
     public string? PrUrl { get; set; }
 }
