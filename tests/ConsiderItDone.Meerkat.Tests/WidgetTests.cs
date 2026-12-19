@@ -1285,6 +1285,11 @@ public sealed class WidgetTests : IDisposable
         history.IsChecked = true;
         Headless.Settle();
         Assert.True(menu.IsOpen);
+
+        // Above them, how many runs needed no correction after their end, read from disk as the menu
+        // opens: the one that is done, and not the one that failed, was aborted or is at work.
+        await Headless.Until(() => page.ShowsCorrectionLine, "the share of runs without a correction");
+        Assert.Contains("1 of 1 run needed no correction in the last 30 days.", menu.Child!.Texts());
         var menuTexts = menu.Child!.Texts();
         Assert.Contains("Docker: remove the duplicate mounts", menuTexts);
         Assert.Contains("Thanks! · PR #1 open · 2 files", menuTexts);

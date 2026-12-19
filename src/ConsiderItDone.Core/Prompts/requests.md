@@ -24,8 +24,17 @@ The result of a round of fixes:
 - `commit_message`: for what you changed, in the style of the repository. Empty if you
   changed nothing.
 - `responses`: one per request, with its `finding_id`, `action` (`fixed` when you did it or
-  answered it, `rejected` when you did not) and a `note`. The user reads the note as your
-  reply: say what you changed, answer their question, or say why not, in a sentence or two.
-  Leave `tests` empty.
+  answered it, `rejected` when you did not), its `kind` and a `note`. The user reads the note
+  as your reply: say what you changed, answer their question, or say why not, in a sentence or
+  two. Leave `tests` empty.
+- `kind` says what the request was, measured against what this run owed:
+  - `correction`: it fixes something the run did wrong, or adds what the task, the
+    requirements or the plan asked for and the run left out. A question that turns up a fault,
+    which you then fix, is a correction too.
+  - `wish`: it asks for something beyond what was agreed, changes the user's mind about
+    something the run did as agreed, or is a question that turned up nothing wrong.
+
+  Decide by what the run owed, not by how the user put it: a request worded as a wish can be
+  a correction, and a sharp one a wish. Where in doubt, it is a correction.
 - `assumptions`: new ones you made, if any.
 - `verification`: what you built and ran, and the result; empty if you changed nothing.

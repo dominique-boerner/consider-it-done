@@ -1041,6 +1041,13 @@
                                                 <TextBlock DockPanel.Dock="Right" Classes="muted mono" FontSize="12" VerticalAlignment="Center" Text="{Binding EarlierCount}" />
                                                 <TextBlock Classes="muted strong" FontSize="11.5" LetterSpacing="0.8" Text="EARLIER RUNS" />
                                             </DockPanel>
+                                            <!-- How many runs needed no correction after their end, as cid stats says it. -->
+                                            <TextBlock x:Name="CorrectionLine"
+                                                       Classes="muted"
+                                                       FontSize="12"
+                                                       TextWrapping="Wrap"
+                                                       Text="{Binding CorrectionLine}"
+                                                       IsVisible="{Binding ShowsCorrectionLine}" />
                                             <Border Classes="rule" />
                                             <ScrollViewer MaxHeight="320">
                                                 <ItemsControl x:Name="EarlierList" ItemsSource="{Binding Earlier}">

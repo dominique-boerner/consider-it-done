@@ -192,6 +192,18 @@ public enum JournalKind
     /// <summary>What an agent could not do or left open.</summary>
     Open,
     Note,
+    /// <summary>
+    /// What the user wrote to the run after its end, where it fixed what the run did wrong or left
+    /// out: told apart from a <see cref="Wish"/> by the implementer that worked it. Its ref is the
+    /// request (U1, U2), its text the user's words.
+    /// </summary>
+    Correction,
+    /// <summary>
+    /// What the user wrote to the run after its end, where it asked for more than was agreed, or
+    /// was a question that found nothing wrong: told apart from a <see cref="Correction"/> by the
+    /// implementer that worked it. Its ref is the request, its text the user's words.
+    /// </summary>
+    Wish,
 }
 
 /// <summary>One line of <c>journal.jsonl</c>: what a human should know about how the result came to be.</summary>

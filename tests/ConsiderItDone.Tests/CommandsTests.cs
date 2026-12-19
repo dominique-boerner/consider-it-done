@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ConsiderItDone.Cli;
 using ConsiderItDone.Core;
 using Spectre.Console;
@@ -306,12 +307,110 @@ public sealed class CommandsTests : IDisposable
         Assert.DoesNotContain("Code that has outgrown its place", said.ToString());
     }
 
+    [Fact]
+    public async Task Stats_says_how_many_runs_of_this_repository_needed_no_correction_and_how_it_went_week_by_week()
+    {
+        var root = Path.GetFullPath(await new Git(_repo).LineAsync(_ct, "rev-parse", "--show-toplevel"));
+        var now = DateTimeOffset.Now;
+        var clean = Ended(root, "Add a greeting", now.AddDays(-1));
+
+        // How it got there: a change to the plan, a review round, mutation testing an agent estimated, and the steps left for a person.
+        _store.AppendJournal(clean.Id, new JournalEntry { Time = now, Stage = StageId.Analysis, Kind = JournalKind.Human, Text = "Asked for a change to the plan: Smaller steps." });
+        _store.AppendJournal(clean.Id, new JournalEntry
+        {
+            Time = now,
+            Stage = StageId.Mutation,
+            Kind = JournalKind.Note,
+            Text = "Mutation testing (estimated by an agent that read the tests; nothing was run): 3 faults tried, 2 noticed by the tests, 1 not noticed.",
+        });
+        _store.Write(clean.Id, "review-1.json", JsonSerializer.Serialize(
+            new ReviewResult { Findings = [new Finding { Severity = "blocking" }, new Finding { Severity = "minor" }, new Finding { Severity = "minor" }] }, Json.Indented));
+        _store.Write(clean.Id, "mutation.json", JsonSerializer.Serialize(
+            new[] { MutantOutcome.Killed, MutantOutcome.Killed, MutantOutcome.Survived }.Select(outcome => new Mutant { Outcome = outcome }).ToList(), Json.Indented));
+        var runJson = JsonNode.Parse(File.ReadAllText(_store.FilePath(clean.Id, "run.json")))!.AsObject();
+        runJson["retest_steps"] = 2;
+        File.WriteAllText(_store.FilePath(clean.Id, "run.json"), runJson.ToJsonString(Json.Indented));
+
+        // Corrected after its end, and asked for something more: only the first counts against it.
+        var corrected = Ended(root, "Add a farewell", now.AddDays(-9), "Kept the result local; nothing was pushed.");
+        _store.AppendJournal(corrected.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Correction, Text = "It says helo.", Ref = "U1" });
+        _store.AppendJournal(corrected.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Wish, Text = "Also say goodbye.", Ref = "U2" });
+        var old = Ended(root, "Add a welcome", now.AddDays(-2), "Pushed and opened https://example.invalid/pull/8.");
+        _store.AppendJournal(old.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Fixed, Text = "Trimmed it.", Ref = "U1" });
+        var failed = Ended(root, "Add a footer", now.AddDays(-1));
+        failed.Status = RunStatus.Failed;
+        _store.Save(failed);
+
+        // Corrected as well, in another repository: not one of these.
+        var elsewhere = Ended(Path.Combine(_root, "elsewhere"), "Add a header", now.AddDays(-1));
+        _store.AppendJournal(elsewhere.Id, new JournalEntry { Time = now, Stage = StageId.Implementation, Kind = JournalKind.Correction, Text = "Wrong.", Ref = "U1" });
+
+        var (code, said) = await AtTheConsoleAsync(["stats"], "", width: 200);
+
+        Assert.Equal(0, code);
+        Assert.Contains(_store.RunsDir, said);
+        Assert.Contains("1 of 2 runs needed no correction in the last 30 days: 50%.", said);
+        Assert.Contains("1 run is left out: what was written to it after its end was not told apart", said);
+        Assert.Contains("Not counted, as they did not end done: 1 failed.", said);
+
+        // A row for each week with runs, and one for the 30 days, each with a second line below it.
+        var lines = said.Split('\n').Select(line => line.TrimEnd('\r')).ToList();
+        foreach (var run in new[] { clean, corrected, old })
+            Assert.Contains(lines, line => line.StartsWith($"│ {Week(run)} ", StringComparison.Ordinal));
+        Assert.Equal(["Week", "Runs", "No correction", "Corrections", "Plan changes", "Review rounds", "Findings blocking / minor", "Faults noticed", "Retest steps"], Row(lines, "Week"));
+
+        // The 30 days: three runs, one of the two counted without a correction, one wish beside the correction,
+        // the figures of the run that has them, the faults an agent only estimated, and the steps of the one run that says.
+        var total = lines.FindIndex(line => line.StartsWith("│ 30 days ", StringComparison.Ordinal));
+        Assert.Equal(["30 days", "3", "1 of 2", "1", "1", "3", "1 / 2", "2 of 3", "2"], Row(lines, "30 days"));
+        Assert.Equal(["", "", "50%", "1 wish", "", "", "", "3 estimated", "in 1 of 3 runs"], Cells(lines[total + 1]));
+
+        // The week of the corrected run alone: no faults were tried, and no step is known; that is not none.
+        Assert.Equal([Week(corrected), "1", "0 of 1", "1", "0", "1", "0 / 0", "–", "–"], Row(lines, Week(corrected)));
+
+        // The run that was corrected is named, for cid show, and the one of the other repository is not.
+        Assert.Contains("Corrected after their end:", said);
+        Assert.Contains(corrected.Id, said);
+        Assert.DoesNotContain(elsewhere.Id, said);
+        Assert.DoesNotContain(clean.Id, said);
+    }
+
+    /// <summary>The row of the week a run was started in, as the table of cid stats names it.</summary>
+    private static string Week(RunState run) => RunStats.Monday(run.CreatedAt).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The cells of the line of a table that begins with the label given.</summary>
+    private static string[] Row(List<string> lines, string label) =>
+        Cells(Assert.Single(lines, line => line.StartsWith($"│ {label} ", StringComparison.Ordinal)));
+
+    private static string[] Cells(string line) => line.Split('│').Select(cell => cell.Trim()).ToArray()[1..^1];
+
+    /// <summary>A run that ended done, as the pipeline leaves it on disk, with what its journal says at the end.</summary>
+    private RunState Ended(string repository, string task, DateTimeOffset created, string? end = null)
+    {
+        var run = new RunState
+        {
+            Id = $"{created:yyyyMMdd-HHmmss}-{Pipeline.Slug(task)}",
+            Task = task,
+            RepoPath = repository,
+            Status = RunStatus.Done,
+            CreatedAt = created,
+            Stages = Enum.GetValues<StageId>().Select(id => new StageState { Id = id, Status = StageStatus.Done, Round = 1 }).ToList(),
+        };
+        _store.Save(run);
+        if (end is not null)
+            _store.AppendJournal(run.Id, new JournalEntry { Time = created, Stage = StageId.Publish, Kind = JournalKind.Human, Text = end });
+        return run;
+    }
+
     /// <summary>A command of cid in the repository, with someone at the console who answers what it asks; what it said.</summary>
-    private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer)
+    /// <param name="width">How wide the console is; that of a console that is no terminal where none is given.</param>
+    private async Task<(int Code, string Said)> AtTheConsoleAsync(string[] args, string answer, int? width = null)
     {
         var said = new StringWriter();
         var (console, output, directory) = (AnsiConsole.Console, Console.Out, Directory.GetCurrentDirectory());
-        AnsiConsole.Console = new Answering(said, answer);
+        var answering = new Answering(said, answer);
+        if (width is { } columns) answering.Profile.Width = columns;
+        AnsiConsole.Console = answering;
         Console.SetOut(said);
         Directory.SetCurrentDirectory(_repo);
         Commands.Answering = true;
@@ -337,6 +436,8 @@ public sealed class CommandsTests : IDisposable
             ColorSystem = ColorSystemSupport.NoColors,
             Interactive = InteractionSupport.Yes,
             Out = new AnsiConsoleOutput(writer),
+            // On a CI server, such as GitHub Actions, Spectre.Console turns ANSI on by itself otherwise.
+            Enrichment = new ProfileEnrichment { UseDefaultEnrichers = false },
         });
 
         private readonly Queue<ConsoleKeyInfo> _keys = new(
