@@ -136,8 +136,29 @@ public sealed class CommandsTests : IDisposable
         Assert.Contains("# SHOP-2: Pay by invoice", offeredByName);
         Assert.Contains("WEB-1 is for https://github.com/team/elsewhere.git, not for this repository.", saidElsewhere);
 
-        // The queue was only asked what is open: nothing was taken, and no run began.
-        Assert.Equal(["GET /tasks?status=open"], queue.Told.Distinct());
+        // The queue was only asked what is assigned to its developer and what is open: nothing was taken, and no run began.
+        Assert.Equal(["GET /tasks?status=assigned&mine=true", "GET /tasks?status=open"], queue.Told.Distinct());
+        Assert.Empty(_store.List());
+    }
+
+    [Fact]
+    public async Task Take_without_a_name_offers_what_its_developer_assigned_to_themselves_before_what_is_open()
+    {
+        await new Git(_repo).RunAsync(_ct, "remote", "add", "origin", "https://github.com/team/shop.git");
+        var now = DateTimeOffset.UtcNow;
+        using var queue = new ListedQueue(
+            new QueueTask { Id = "t1", Repository = "https://github.com/team/shop.git", Key = "SHOP-1", Title = "Add a dark theme", CreatedAt = now.AddDays(-1) },
+            new QueueTask { Id = "t2", Repository = "https://github.com/team/shop.git", Key = "SHOP-2", Title = "Pay by invoice", CreatedAt = now, Status = QueueTaskStatus.Assigned, TakenBy = "Alex Example", Person = "alex" },
+            new QueueTask { Id = "t3", Repository = "https://github.com/team/elsewhere.git", Key = "WEB-1", Title = "Not for here", CreatedAt = now.AddDays(-2), Status = QueueTaskStatus.Assigned, Person = "alex" });
+        CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, queue.Address);
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+
+        // Taken in the browser, so first here, although an older one for this repository is open.
+        var (code, offered) = await AtTheConsoleAsync(["take"], "n");
+
+        Assert.Equal(1, code);
+        Assert.Contains("# SHOP-2: Pay by invoice", offered);
+        Assert.DoesNotContain("Add a dark theme", offered);
         Assert.Empty(_store.List());
     }
 
@@ -618,7 +639,9 @@ public sealed class CommandsTests : IDisposable
             var path = request.Url!.AbsolutePath;
             lock (_tasks)
             {
-                if (request is { HttpMethod: "GET" } && path == "/tasks") return (200, _tasks.ToList());
+                // As the queue: with a status, only those.
+                if (request is { HttpMethod: "GET" } && path == "/tasks")
+                    return (200, _tasks.Where(task => request.QueryString["status"] is not { } only || task.Status.ToString().Equals(only, StringComparison.OrdinalIgnoreCase)).ToList());
                 if (request is not { HttpMethod: "DELETE" } || !path.StartsWith("/tasks/", StringComparison.Ordinal)) return (405, new { });
 
                 // Taken out for good: an open or a done one, a taken one only by force.

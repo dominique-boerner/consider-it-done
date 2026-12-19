@@ -1,0 +1,382 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ConsiderItDone.Core;
+
+namespace ConsiderItDone.Tests;
+
+/// <summary>
+/// The runner of a developer's machine, with a played server: what it is told and what it tells is
+/// noted here, as <see cref="PipelineTestBase.FakeQueue"/> plays the queue.
+/// </summary>
+public class RunnerHostTests : PipelineTestBase
+{
+    private const string Token = "cid_of-this-machine";
+
+    /// <summary>Plays the server at the other end of the connection.</summary>
+    private sealed class PlayedServer : IRunnerLink
+    {
+        private readonly List<(string Method, object?[] Arguments)> _got = [];
+
+        /// <summary>No connection, as with the server stopped.</summary>
+        public bool Down { get; set; }
+
+        public Task<bool> SendAsync(string method, params object?[] arguments)
+        {
+            if (Down) return Task.FromResult(false);
+            lock (_got) _got.Add((method, arguments));
+            return Task.FromResult(true);
+        }
+
+        public List<RunnerHello> Hellos => [.. Of(RunnerProtocol.Hello).Select(got => RunnerProtocol.Read<RunnerHello>((string)got[0]!)!)];
+
+        public List<RunReport> Reports => [.. Of(RunnerProtocol.Run).Select(got => RunnerProtocol.Read<RunReport>((string)got[0]!)!)];
+
+        /// <summary>The run as the server last heard of it.</summary>
+        public RunReport? Run(string id) => Reports.LastOrDefault(report => report.State.Id == id);
+
+        /// <summary>The conversation of a run as the server has it, put together as the server does.</summary>
+        public List<ChatEntry> Chat(string id)
+        {
+            var chat = new List<ChatEntry>();
+            foreach (var got in Of(RunnerProtocol.Chat).Where(got => (string)got[0]! == id))
+            {
+                var from = (int)got[1]!;
+                if (from == 0) chat.Clear();
+                Assert.Equal(chat.Count, from);
+                chat.AddRange(RunnerProtocol.Read<List<ChatEntry>>((string)got[2]!)!);
+            }
+
+            return chat;
+        }
+
+        private List<object?[]> Of(string method)
+        {
+            lock (_got) return [.. _got.Where(got => got.Method == method).Select(got => got.Arguments)];
+        }
+    }
+
+    /// <summary>Plays the queue of the server: gives a task to whoever takes it, as it is assigned to them, and notes what it was told.</summary>
+    private sealed class PlayedQueue(QueueTask task) : HttpMessageHandler
+    {
+        public List<string> Told { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("Bearer " + Token, request.Headers.Authorization?.ToString());
+            var path = request.RequestUri!.AbsolutePath;
+            lock (Told) Told.Add(path);
+            var answered = HttpStatusCode.OK;
+            lock (task)
+            {
+                if (path.EndsWith("/take", StringComparison.Ordinal))
+                {
+                    if (task.Status == QueueTaskStatus.Assigned) (task.Status, task.TakenBy) = (QueueTaskStatus.Taken, "Alex Example");
+                    else answered = HttpStatusCode.Conflict;
+                }
+                else if (path.EndsWith("/done", StringComparison.Ordinal)) task.Status = QueueTaskStatus.Done;
+                else if (path.EndsWith("/release", StringComparison.Ordinal)) (task.Status, task.TakenBy) = (QueueTaskStatus.Open, null);
+
+                return Task.FromResult(new HttpResponseMessage(answered) { Content = new StringContent(JsonSerializer.Serialize(task, Json.Line)) });
+            }
+        }
+    }
+
+    private readonly PlayedServer _server = new();
+
+    private async Task<QueueTask> AssignedAsync()
+    {
+        await WithRemoteAsync();
+        return new QueueTask
+        {
+            Id = "t1",
+            Key = "SHOP-1",
+            Title = "Add a greeting",
+            Text = "Greet whoever starts the program.",
+            Repository = Path.Combine(_root, "remote.git"),
+            Status = QueueTaskStatus.Assigned,
+            TakenBy = "Alex Example",
+            Person = "alex",
+        };
+    }
+
+    private RunnerHost Runner(FakeAgent agent, PlayedQueue? queue = null)
+    {
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, Token);
+        var http = queue is null ? null : new HttpClient(queue);
+        return new RunnerHost(_store, _ => agent, _server, "1.2.3", http is null ? null : new QueueClient(http, QueueAddress, Token), "alex", http: http);
+    }
+
+    private static string Announced(params QueueTask[] tasks) => RunnerProtocol.Write(tasks.ToList());
+
+    /// <summary>Tells the server what changed until what is waited for is there, as the runner does by itself every second.</summary>
+    private async Task<T> UntilAsync<T>(RunnerHost runner, Func<T?> what) where T : class
+    {
+        for (var tries = 0; tries < 1500; tries++)
+        {
+            await runner.SyncAsync();
+            if (what() is { } there) return there;
+            await Task.Delay(20, _ct);
+        }
+
+        throw new Xunit.Sdk.XunitException("What was waited for did not come.");
+    }
+
+    private Task<RunReport> AsksAsync(RunnerHost runner, string run, string kind) =>
+        UntilAsync(runner, () => _server.Run(run) is { Prompt: { } prompt } report && prompt.Kind == kind ? report : null);
+
+    private static string Answered(RunReport asks, object answer) => RunnerProtocol.Write(new RunAnswer
+    {
+        RunId = asks.State.Id,
+        PromptId = asks.Prompt!.Id,
+        Answer = JsonSerializer.SerializeToElement(answer, Json.Line),
+    });
+
+    private static string Told(string run, string verb, string? text = null) =>
+        RunnerProtocol.Write(new RunCommand { RunId = run, Verb = verb, Text = text });
+
+    [Fact]
+    public async Task A_task_its_developer_took_in_the_browser_is_taken_started_asked_about_through_the_server_and_done()
+    {
+        var task = await AssignedAsync();
+        var queue = new PlayedQueue(task);
+        var runner = Runner(new FakeAgent { PassesAtOnce = true }, queue);
+        Assert.True(RunnerHost.Add(_store, _repo));
+
+        await runner.ConnectedAsync();
+        var hello = Assert.Single(_server.Hellos);
+        Assert.Equal("1.2.3", hello.Version);
+        var served = Assert.Single(hello.Repositories);
+        Assert.Equal(("repo", Remotes.Normal(task.Repository)), (served.Name, served.Remote));
+
+        await runner.AssignedAsync(Announced(task));
+
+        // Taken the atomic way, and started in the clone its remote names.
+        Assert.Equal("/tasks/t1/take", Assert.Single(queue.Told));
+        var state = Assert.Single(_store.List());
+        Assert.Equal((Path.GetFullPath(_repo), "t1", "Alex Example"), (Path.GetFullPath(state.RepoPath), state.Queue!.TaskId, state.Queue.TakenBy));
+        Assert.Contains("Greet whoever starts the program.", state.Task);
+
+        // What the run asks reaches the server with all that is needed to answer, and an answer from there moves it on.
+        var questions = await AsksAsync(runner, state.Id, RunPrompt.Questions);
+        Assert.True(questions is { Hosted: true, Active: true, Repository: "repo" });
+        var asked = questions.Prompt!.As<QuestionsAsked>()!;
+        Assert.Equal(("analyst", "Which greeting?"), (asked.Asker, Assert.Single(asked.Questions).Question));
+        Assert.Null(runner.Answer(Answered(questions, new[] { "hello" })));
+
+        var plan = await AsksAsync(runner, state.Id, RunPrompt.Plan);
+        Assert.NotEmpty(plan.Prompt!.As<AnalysisResult>()!.Plan);
+        // An answer to what it asked before is not taken for what it asks now.
+        Assert.NotNull(runner.Answer(RunnerProtocol.Write(new RunAnswer { RunId = state.Id, PromptId = questions.Prompt.Id, Answer = JsonSerializer.SerializeToElement(new PlanDecision(PlanChoice.Abort), Json.Line) })));
+        Assert.Null(runner.Answer(Answered(plan, new PlanDecision(PlanChoice.Approve))));
+
+        var publish = await AsksAsync(runner, state.Id, RunPrompt.Publish);
+        Assert.False(string.IsNullOrWhiteSpace(publish.Prompt!.As<PrDraft>()!.Title));
+        // What is no answer to this question leaves the run waiting.
+        Assert.NotNull(runner.Answer(Answered(publish, new { choice = "sell" })));
+        Assert.Null(runner.Answer(Answered(publish, new Chosen<PublishChoice>(PublishChoice.KeepLocal))));
+
+        await runner.EndedAsync(state.Id);
+        var done = await UntilAsync(runner, () => _server.Run(state.Id) is { Active: false, State.Status: RunStatus.Done } report ? report : null);
+        Assert.Null(done.Prompt);
+        Assert.Equal(QueueTaskStatus.Done, task.Status);
+        Assert.Equal("/tasks/t1/done", queue.Told.Last());
+    }
+
+    [Fact]
+    public async Task Only_a_task_that_is_assigned_and_for_a_repository_it_serves_is_started()
+    {
+        var task = await AssignedAsync();
+        var queue = new PlayedQueue(task);
+        var runner = Runner(new FakeAgent(), queue);
+        var said = new List<string>();
+        runner.Said += said.Add;
+
+        // The clone is there, but the runner was not told to serve it.
+        await runner.AssignedAsync(Announced(task));
+        Assert.Empty(queue.Told);
+        Assert.Contains("which this runner does not serve", Assert.Single(said));
+
+        // A task nobody assigned is not taken, whatever the server says.
+        RunnerHost.Add(_store, _repo);
+        task.Status = QueueTaskStatus.Open;
+        await runner.AssignedAsync(Announced(task));
+        Assert.Empty(queue.Told);
+        Assert.Contains("Refused SHOP-1", said.Last());
+
+        // Announced for a repository it serves, but the queue has it for another: given back.
+        task.Status = QueueTaskStatus.Assigned;
+        var announced = JsonSerializer.Deserialize<QueueTask>(JsonSerializer.Serialize(task, Json.Line), Json.Line)!;
+        task.Repository = "https://git.example.com/other/shop.git";
+        await runner.AssignedAsync(Announced(announced));
+        Assert.Equal(["/tasks/t1/take", "/tasks/t1/release"], queue.Told);
+        Assert.Empty(_store.List());
+
+        // What is no list of tasks is nothing.
+        await runner.AssignedAsync("rm -rf /");
+        Assert.Equal(2, queue.Told.Count);
+    }
+
+    [Fact]
+    public async Task With_the_server_gone_a_run_that_waits_keeps_waiting_and_goes_on_with_the_answer_once_it_is_back()
+    {
+        await WithRemoteAsync();
+        RunnerHost.Add(_store, _repo);
+        var runner = Runner(new FakeAgent { PassesAtOnce = true });
+        await runner.ConnectedAsync();
+
+        _server.Down = true;
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        for (var tries = 0; tries < 1500 && _store.Load(state.Id)?.Status != RunStatus.Waiting; tries++)
+        {
+            await runner.SyncAsync();
+            await Task.Delay(20, _ct);
+        }
+
+        // It waits for its user, and the server heard nothing of it.
+        Assert.Equal(RunStatus.Waiting, _store.Load(state.Id)!.Status);
+        Assert.Empty(_server.Reports);
+        Assert.True(runner.AnyActive);
+
+        // Back: everything is said anew, what the run asks included, and the answer moves it on.
+        _server.Down = false;
+        await runner.ConnectedAsync();
+        Assert.Contains(state.Id, _server.Hellos.Last().Runs);
+        var questions = await AsksAsync(runner, state.Id, RunPrompt.Questions);
+        Assert.Null(runner.Answer(Answered(questions, new[] { "hello" })));
+        await AsksAsync(runner, state.Id, RunPrompt.Plan);
+    }
+
+    [Fact]
+    public async Task The_conversation_of_a_run_the_server_watches_is_sent_whole_and_then_as_it_grows()
+    {
+        await WithRemoteAsync();
+        RunnerHost.Add(_store, _repo);
+        var runner = Runner(new FakeAgent { PassesAtOnce = true });
+        await runner.ConnectedAsync();
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        var questions = await AsksAsync(runner, state.Id, RunPrompt.Questions);
+
+        // Nobody looks at it: nothing of its conversation is sent.
+        Assert.Empty(_server.Chat(state.Id));
+
+        runner.Watch(state.Id);
+        await runner.SyncAsync();
+        var before = _server.Chat(state.Id);
+        Assert.Equal(_store.ReadChat(state.Id).Select(entry => entry.Text), before.Select(entry => entry.Text));
+
+        Assert.Null(runner.Answer(Answered(questions, new[] { "hello" })));
+        await AsksAsync(runner, state.Id, RunPrompt.Plan);
+        var after = _server.Chat(state.Id);
+        Assert.True(after.Count > before.Count);
+        Assert.Equal(_store.ReadChat(state.Id).Select(entry => entry.Text), after.Select(entry => entry.Text));
+        Assert.Contains(after, entry => entry is { Kind: ChatKind.You, Text: "hello" });
+
+        // After the connection was made anew, the server gets it from its beginning again.
+        await runner.ConnectedAsync();
+        Assert.Equal(_store.ReadChat(state.Id).Count, _server.Chat(state.Id).Count);
+    }
+
+    [Fact]
+    public async Task A_run_is_steered_from_the_server_and_what_cannot_be_done_is_said()
+    {
+        await WithRemoteAsync();
+        RunnerHost.Add(_store, _repo);
+        var runner = Runner(new FakeAgent { PassesAtOnce = true });
+        await runner.ConnectedAsync();
+
+        // Aborted while it waits for its plan to be approved.
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        var questions = await AsksAsync(runner, state.Id, RunPrompt.Questions);
+        Assert.Equal("This run is at work.", await runner.CommandAsync(Told(state.Id, RunCommand.Resume)));
+        Assert.Null(await runner.CommandAsync(Told(state.Id, RunCommand.Abort)));
+        await runner.EndedAsync(state.Id);
+        await UntilAsync(runner, () => _server.Run(state.Id) is { Active: false, State.Status: RunStatus.Aborted } report ? report : null);
+        Assert.Equal("The run does not ask that any more.", runner.Answer(Answered(questions, new[] { "hello" })));
+
+        // Its task started anew, as a run of its own.
+        Assert.Null(await runner.CommandAsync(Told(state.Id, RunCommand.Retry)));
+        var again = Assert.Single(_store.List(), run => run.Id != state.Id);
+        Assert.Equal(state.Task, again.Task);
+        await AsksAsync(runner, again.Id, RunPrompt.Questions);
+        Assert.Null(await runner.CommandAsync(Told(again.Id, RunCommand.Abort)));
+        await runner.EndedAsync(again.Id);
+
+        Assert.Equal("This machine has no such run.", await runner.CommandAsync(Told("20260101-000000-none", RunCommand.Abort)));
+        Assert.Contains("does not know 'format-disk'", await runner.CommandAsync(Told(state.Id, "format-disk")));
+        Assert.Equal("There is nothing to say.", await runner.CommandAsync(Told(state.Id, RunCommand.Say, "  ")));
+        Assert.Equal("That is no command.", await runner.CommandAsync("not json"));
+        Assert.Equal("That is no answer.", runner.Answer("not json"));
+
+        // A run of a repository the runner no longer serves is not steered from the server.
+        RunnerHost.Remove(_store, _repo);
+        Assert.Equal("That run is in a repository this runner does not serve.", await runner.CommandAsync(Told(state.Id, RunCommand.Retry)));
+        Assert.Equal(2, _store.List().Count);
+    }
+
+    [Fact]
+    public async Task A_message_after_the_end_of_a_run_takes_it_up_again()
+    {
+        await WithRemoteAsync();
+        RunnerHost.Add(_store, _repo);
+        var agent = new FakeAgent { PassesAtOnce = true, DoesWhatIsAsked = false };
+        var runner = Runner(agent);
+        await runner.ConnectedAsync();
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        Assert.Null(runner.Answer(Answered(await AsksAsync(runner, state.Id, RunPrompt.Questions), new[] { "hello" })));
+        Assert.Null(runner.Answer(Answered(await AsksAsync(runner, state.Id, RunPrompt.Plan), new PlanDecision(PlanChoice.Approve))));
+        Assert.Null(runner.Answer(Answered(await AsksAsync(runner, state.Id, RunPrompt.Publish), new Chosen<PublishChoice>(PublishChoice.KeepLocal))));
+        await runner.EndedAsync(state.Id);
+        Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
+
+        Assert.Null(await runner.CommandAsync(Told(state.Id, RunCommand.Say, "Are empty lines trimmed?")));
+        await runner.EndedAsync(state.Id);
+
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.You, Text: "Are empty lines trimmed?" });
+        Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
+    }
+
+    [Fact]
+    public async Task The_runs_of_a_terminal_in_a_served_repository_are_told_and_those_of_other_repositories_are_not()
+    {
+        await WithRemoteAsync();
+        var runner = Runner(new FakeAgent());
+        var ofATerminal = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a farewell", _ct);
+
+        // Not served: the server learns nothing of it.
+        await runner.ConnectedAsync();
+        Assert.Empty(_server.Reports);
+        Assert.Empty(Assert.Single(_server.Hellos).Repositories);
+
+        // Served from now on, picked up while the runner runs: told, as a run that is not the runner's to steer.
+        RunnerHost.Add(_store, _repo);
+        await runner.SyncAsync();
+        Assert.Equal(2, _server.Hellos.Count);
+        var report = Assert.Single(_server.Reports);
+        Assert.True(report is { Hosted: false, Active: false, Prompt: null } && report.State.Id == ofATerminal.Id);
+
+        // Nothing changed: nothing is said again.
+        await runner.SyncAsync();
+        Assert.Single(_server.Reports);
+    }
+
+    [Fact]
+    public void The_served_repositories_are_kept_in_the_configuration_of_the_user_next_to_what_is_there()
+    {
+        CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, "https://cid.example.com");
+        Assert.Empty(RunnerHost.Repositories(_store));
+
+        Assert.True(RunnerHost.Add(_store, _repo));
+        Assert.False(RunnerHost.Add(_store, _repo));
+        Assert.True(RunnerHost.Add(_store, Path.Combine(_root, "other")));
+        Assert.Equal([_repo, Path.Combine(_root, "other")], RunnerHost.Repositories(_store));
+
+        var written = JsonNode.Parse(File.ReadAllText(_store.ConfigPath))!.AsObject();
+        Assert.Equal("https://cid.example.com", written[CidConfig.QueueUrlKey]!.GetValue<string>());
+        Assert.Equal(2, written[RunnerHost.RepositoriesKey]!.AsArray().Count);
+
+        Assert.True(RunnerHost.Remove(_store, _repo));
+        Assert.False(RunnerHost.Remove(_store, _repo));
+        Assert.Equal([Path.Combine(_root, "other")], RunnerHost.Repositories(_store));
+    }
+}

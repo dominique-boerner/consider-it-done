@@ -12,10 +12,12 @@ namespace ConsiderItDone.Core;
 // cid share.
 
 /// <summary>
-/// Where a task of the queue stands. <see cref="Taken"/> stays while its run is at work, failed or
-/// interrupted, since those can be taken up again; an aborted run gives its task back.
+/// Where a task of the queue stands. <see cref="Assigned"/> is a task a developer took in the
+/// browser, until the runner on their machine takes it and starts its run. <see cref="Taken"/> stays
+/// while its run is at work, failed or interrupted, since those can be taken up again; an aborted
+/// run gives its task back.
 /// </summary>
-public enum QueueTaskStatus { Open, Taken, Done }
+public enum QueueTaskStatus { Open, Assigned, Taken, Done }
 
 /// <summary>A task in the queue, as the server keeps it and hands it out.</summary>
 public sealed class QueueTask
@@ -38,7 +40,7 @@ public sealed class QueueTask
 
     public QueueTaskStatus Status { get; set; }
 
-    /// <summary>Who took it; null while it is open.</summary>
+    /// <summary>Who took it, or whom it is assigned to; null while it is open.</summary>
     public string? TakenBy { get; set; }
 
     public DateTimeOffset? TakenAt { get; set; }
@@ -174,11 +176,14 @@ public sealed class QueueClient(HttpClient http, string server, string token)
         new(http ?? SharedHttp.Value, server, config.QueueToken.Trim());
 
     /// <summary>The tasks of the queue, the oldest first; with a status, only those.</summary>
-    public async Task<IReadOnlyList<QueueTask>> ListAsync(CancellationToken ct, QueueTaskStatus? status = null)
+    /// <param name="mine">Only what is assigned to or taken by the developer of the token of this machine.</param>
+    public async Task<IReadOnlyList<QueueTask>> ListAsync(CancellationToken ct, QueueTaskStatus? status = null, bool mine = false)
     {
         var path = status is { } only ? $"/tasks?status={only.ToString().ToLowerInvariant()}" : "/tasks";
-        var (_, tasks) = await ExchangeAsync<List<QueueTask>>(HttpMethod.Get, path, null, ct, HttpStatusCode.OK);
-        return tasks!;
+        if (mine) path += (status is null ? "?" : "&") + "mine=true";
+        // A queue older than the state that is asked for (HTTP 400) has no such tasks.
+        var (answer, tasks) = await ExchangeAsync<List<QueueTask>>(HttpMethod.Get, path, null, ct, HttpStatusCode.OK, HttpStatusCode.BadRequest);
+        return answer == HttpStatusCode.OK ? tasks! : [];
     }
 
     /// <summary>Takes a task for <paramref name="by"/>. Someone else has it already (HTTP 409): not accepted, and the task says who.</summary>

@@ -218,6 +218,21 @@ public sealed class CidConfig
         File.WriteAllText(store.ConfigPath, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
     }
 
+    /// <summary>The texts a list under one key of the user's configuration holds; none where there is no such list, or where the file cannot be read.</summary>
+    public static IReadOnlyList<string> ListForUser(RunStore store, string key)
+    {
+        try
+        {
+            return Read(store.ConfigPath)?[key] is JsonArray list
+                ? [.. list.OfType<JsonValue>().Select(item => item.TryGetValue<string>(out var text) ? text : null).OfType<string>()]
+                : [];
+        }
+        catch (PipelineException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>The text one key of the user's configuration holds; empty where it holds none, or where the file cannot be read.</summary>
     public static string ForUser(RunStore store, string key)
     {
