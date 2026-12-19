@@ -499,8 +499,8 @@ To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-
 - The implementer has to build and test, so it runs commands: those your Claude Code settings
   allow, and those you allow when it asks. It also starts servers and runs the program to try
   the change, in temporary folders and on free ports; those commands ask leave like any other,
-  and are allowed without asking only with `approve_all`. It works in a worktree, but that is a
-  convention and not a sandbox.
+  and run unasked where your Claude Code settings, `implementer_allowed_tools` or `approve_all`
+  allow them. It works in a worktree, but that is a convention and not a sandbox.
 - What a run costs is mostly context that is read again with every step an agent takes. The
   implementer therefore gets a short list of tools (`implementer_tools`; an empty list gives
   it all of Claude Code's, at about twice the context per step), the analyst hands it the
