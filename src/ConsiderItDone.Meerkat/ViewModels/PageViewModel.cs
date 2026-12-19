@@ -45,7 +45,7 @@ public sealed class RunGroup(string path) : Observable
     /// <summary>Its runs at work, in the order of the list: the one that spoke last first.</summary>
     public IReadOnlyList<RunViewModel> Runs => _runs;
 
-    /// <summary>How many runs work in the repository right now, next to its name.</summary>
+    /// <summary>How many rows the part has, next to its name: the runs at work in the repository that the search leaves.</summary>
     public int Count => _runs.Count;
 
     /// <summary>The heading with the name, where the runs in the list work in more than one repository.</summary>
