@@ -102,8 +102,9 @@ public static class Commands
                 ["update", .. var rest] => await UpdateAsync([.. rest]),
                 ["clean", .. var rest] => await CleanAsync([.. rest]),
                 ["queue"] => await QueueAsync(),
-                ["queue", "remove", var name] => await RemoveAsync(name),
-                ["queue", "remove"] => Print("Name the task: cid queue remove <key|id>.", 2),
+                ["queue", "remove", var name] when name.Trim().Length > 0 => await RemoveAsync(name.Trim()),
+                // No name, an empty one or more than one: nothing is removed, and no run is started with these words.
+                ["queue", "remove", ..] => Print("Name one task: cid queue remove <key|id>.", 2),
                 ["take", .. var rest] => rest.Count <= 1 ? await TakeAsync(rest.FirstOrDefault(), begin) : Print(Help, 2),
                 ["link"] => Link(),
                 ["paste"] => await WorkAsync(await Clipboard.ReadAsync(), begin, images, confirm: true),
@@ -308,7 +309,7 @@ public static class Commands
     /// goes without a question; one that someone has is only removed after asking, since a run of
     /// theirs may be working on it. The queue is sent the id alone: a key is looked up here.
     /// </summary>
-    /// <param name="name">The key of the task or any part of its id.</param>
+    /// <param name="name">The key of the task or any part of its id; never empty.</param>
     private static async Task<int> RemoveAsync(string name)
     {
         var store = new RunStore();
@@ -317,14 +318,18 @@ public static class Commands
 
         var here = root is null ? null : await Remotes.OfAsync(root, config.Remote, default);
         var tasks = await queue.ListAsync(default);
-        // By its key; else by its whole id; else by a part of its id.
+        // By its key: of one key in several repositories, the one of this repository; of one key done
+        // before, the one still in work. Else by its whole id, else by a part of it: a part that holds
+        // for several tasks names none of them, wherever they are.
         var candidates = tasks.Where(task => task.Key.Length > 0 && task.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (candidates.Count > 0)
+        {
+            if (here is not null && candidates.Where(task => Remotes.Normal(task.Repository) == here).ToList() is { Count: > 0 } mine) candidates = mine;
+            if (candidates.Where(task => task.Status != QueueTaskStatus.Done).ToList() is { Count: > 0 } current) candidates = current;
+        }
+
         if (candidates.Count == 0) candidates = tasks.Where(task => task.Id.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
         if (candidates.Count == 0) candidates = tasks.Where(task => task.Id.Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
-
-        // Of one key in several repositories, the one of this repository; of one key done before, the one still in work.
-        if (here is not null && candidates.Where(task => Remotes.Normal(task.Repository) == here).ToList() is { Count: > 0 } mine) candidates = mine;
-        if (candidates.Where(task => task.Status != QueueTaskStatus.Done).ToList() is { Count: > 0 } current) candidates = current;
 
         if (candidates.Count == 0) return Print($"No task '{name}' in the queue. 'cid queue' lists what there is.", 1);
         if (candidates.Count > 1)

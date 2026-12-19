@@ -2929,17 +2929,18 @@ public sealed class WidgetTests : IDisposable
         var queue = new FakeQueue();
         queue.Tasks.Add(new QueueTask { Id = "t1", Repository = remote, Key = "SHOP-10", Title = "Sent by mistake", Status = QueueTaskStatus.Open });
         queue.Tasks.Add(new QueueTask { Id = "t2", Repository = remote, Key = "SHOP-11", Title = "Export as CSV", Status = QueueTaskStatus.Open });
+        queue.Tasks.Add(new QueueTask { Id = "t3", Repository = remote, Key = "SHOP-12", Title = "Nobody will work it", Status = QueueTaskStatus.Open });
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
         var widget = Widget(queue);
         await widget.StartAsync(default);
         var window = Headless.Show(widget.View);
         var page = widget.Page;
-        await Headless.Until(() => page.Queue.Tasks.Count == 2, "the tasks of the queue");
+        await Headless.Until(() => page.Queue.Tasks.Count == 3, "the tasks of the queue");
         var entry = page.Queue.Tasks[0];
 
         // The dots of a task open its menu; Remove there only asks.
         var more = window.GetVisualDescendants().OfType<ToggleButton>().Where(button => button.Name == "QueueTaskMore").ToList();
-        Assert.Equal(2, more.Count);
+        Assert.Equal(3, more.Count);
         Assert.Equal("More for SHOP-10: Sent by mistake", AutomationProperties.GetName(more[0]));
         var menu = window.GetVisualDescendants().OfType<Popup>().Single(popup => popup.DataContext == entry);
         Assert.False(menu.IsOpen);
@@ -2961,29 +2962,41 @@ public sealed class WidgetTests : IDisposable
         Headless.Settle();
         Assert.False(entry.IsAskingRemove);
         Assert.DoesNotContain("Remove it from the queue?", window.Texts());
-        Assert.Equal(2, queue.Tasks.Count);
+        Assert.Equal(3, queue.Tasks.Count);
 
         // Asked again, and Remove: it is gone from the queue and from the section.
         entry.AskRemove.Execute(null);
         Headless.Settle();
         window.ButtonWith("Remove").Command!.Execute(null);
-        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the task to leave the section");
+        await Headless.Until(() => page.Queue.Tasks.Count == 2, "the task to leave the section");
         Assert.Contains("DELETE /tasks/t1", queue.Told);
-        Assert.Equal(["t2"], queue.Tasks.Select(task => task.Id));
+        Assert.Equal(["t2", "t3"], queue.Tasks.Select(task => task.Id));
         Assert.False(page.Queue.HasMessage);
         Assert.DoesNotContain("SHOP-10", window.Texts());
 
         // Taken by Alex between the list and Remove: it stays in the queue, and it is said who has it.
         queue.TakenMeanwhileBy = "Alex";
-        var other = page.Queue.Tasks[0];
+        var other = page.Queue.Tasks.Single(task => task.Task.Id == "t2");
         other.AskRemove.Execute(null);
         other.Remove.Execute(null);
         await Headless.Until(() => page.Queue.HasMessage, "what came of removing it");
         Assert.Equal("Alex took SHOP-11 meanwhile; it stays in the queue.", page.Queue.Message);
         Assert.Contains("DELETE /tasks/t2", queue.Told);
-        Assert.Equal((QueueTaskStatus.Taken, "Alex"), (queue.Tasks.Single().Status, queue.Tasks.Single().TakenBy));
-        await Headless.Until(() => page.Queue.IsEmpty, "the section to be asked anew");
+        var alexs = queue.Tasks.Single(task => task.Id == "t2");
+        Assert.Equal((QueueTaskStatus.Taken, "Alex"), (alexs.Status, alexs.TakenBy));
+        await Headless.Until(() => page.Queue.Tasks.Count == 1, "the section to be asked anew");
         Assert.Contains("Alex took SHOP-11 meanwhile; it stays in the queue.", window.Texts());
+
+        // The next Remove that goes through says nothing more of it: what came of the one before is gone.
+        queue.TakenMeanwhileBy = null;
+        var last = page.Queue.Tasks.Single();
+        last.AskRemove.Execute(null);
+        last.Remove.Execute(null);
+        await Headless.Until(() => page.Queue.IsEmpty, "the last task to leave the section");
+        Assert.Contains("DELETE /tasks/t3", queue.Told);
+        Assert.False(page.Queue.HasMessage);
+        Assert.DoesNotContain("Alex took SHOP-11", window.Texts());
+        Assert.Equal(["t2"], queue.Tasks.Select(task => task.Id));
 
         // Nothing was taken, and no run began.
         Assert.DoesNotContain(queue.Told, told => told.Contains("/take", StringComparison.Ordinal));

@@ -146,6 +146,7 @@ public sealed class CommandsTests : IDisposable
         await new Git(_repo).RunAsync(_ct, "remote", "add", "origin", "https://github.com/team/shop.git");
         var now = DateTimeOffset.UtcNow;
         using var queue = new ListedQueue(
+            new QueueTask { Id = "t4", Repository = "https://github.com/team/shop.git", Key = "SHOP-1", Title = "Done before the issue was opened again", Status = QueueTaskStatus.Done, CreatedAt = now.AddDays(-4) },
             new QueueTask { Id = "t0", Repository = "https://github.com/team/web.git", Key = "SHOP-1", Title = "Of another repository", CreatedAt = now.AddDays(-3) },
             new QueueTask { Id = "t1", Repository = "git@github.com:team/shop.git", Key = "SHOP-1", Title = "Sent by mistake", CreatedAt = now.AddDays(-2) },
             new QueueTask { Id = "t2", Repository = "https://github.com/team/shop.git", Key = "SHOP-2", Title = "Export", Status = QueueTaskStatus.Done, CreatedAt = now.AddDays(-1) },
@@ -153,7 +154,7 @@ public sealed class CommandsTests : IDisposable
         CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, queue.Address);
         CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
 
-        // A name that is no task, or one that names several of this repository, takes nothing out.
+        // A name that is no task, or a part of an id that several tasks have, takes nothing out.
         var (unknown, saidUnknown) = await AtTheConsoleAsync(["queue", "remove", "SHOP-9"], "");
         var (several, saidSeveral) = await AtTheConsoleAsync(["queue", "remove", "t"], "");
         Assert.Equal((1, 1), (unknown, several));
@@ -161,12 +162,19 @@ public sealed class CommandsTests : IDisposable
         Assert.Contains("t names several tasks; name one by its id.", saidSeveral);
         Assert.DoesNotContain(queue.Told, told => told.StartsWith("DELETE", StringComparison.Ordinal));
 
-        // Open, sent by mistake: by its key, in this repository, without a question.
+        // Open, sent by mistake: by its key, in this repository, without a question. Of the key, it is
+        // the task still in work that is meant, not the one done before its issue was opened again.
         var (open, saidOpen) = await AtTheConsoleAsync(["queue", "remove", "shop-1"], "");
         Assert.Equal(0, open);
         Assert.Contains("Removed SHOP-1 from the queue.", saidOpen);
         Assert.DoesNotContain("?", saidOpen);
         Assert.Equal(["DELETE /tasks/t1"], queue.Told.Where(told => told.StartsWith("DELETE", StringComparison.Ordinal)));
+
+        // A part of an id that several tasks have names none of them, even where only one of this repository is in work.
+        var (part, saidPart) = await AtTheConsoleAsync(["queue", "remove", "t"], "");
+        Assert.Equal(1, part);
+        Assert.Contains("t names several tasks; name one by its id.", saidPart);
+        Assert.DoesNotContain("Remove it anyway?", saidPart);
 
         // Taken by Kim: asked first, and no is no.
         var (kept, saidKept) = await AtTheConsoleAsync(["queue", "remove", "SHOP-3"], "n");
@@ -209,10 +217,35 @@ public sealed class CommandsTests : IDisposable
             ["DELETE /tasks/t1", "DELETE /tasks/t3?force=true", "DELETE /tasks/t2"],
             queue.Told.Where(told => told.StartsWith("DELETE", StringComparison.Ordinal)));
 
-        // What is left is the task of the other repository.
+        // What is left of SHOP-1: the one done here before, and then the one of the other repository.
+        var (_, saidDoneBefore) = await AtTheConsoleAsync(["queue", "remove", "SHOP-1"], "");
         var (_, saidLeft) = await AtTheConsoleAsync(["queue", "remove", "SHOP-1"], "");
+        Assert.Contains("Removed SHOP-1 from the queue.", saidDoneBefore);
         Assert.Contains("Removed SHOP-1 from the queue.", saidLeft);
-        Assert.Equal("DELETE /tasks/t0", queue.Told.Last());
+        Assert.Equal(["DELETE /tasks/t4", "DELETE /tasks/t0"], queue.Told.Where(told => told.StartsWith("DELETE", StringComparison.Ordinal)).TakeLast(2));
+    }
+
+    [Fact]
+    public async Task Queue_remove_without_one_name_removes_nothing_and_starts_no_run()
+    {
+        await new Git(_repo).RunAsync(_ct, "remote", "add", "origin", "https://github.com/team/shop.git");
+        using var queue = new ListedQueue(
+            new QueueTask { Id = "t1", Repository = "https://github.com/team/shop.git", Key = "SHOP-1", Title = "The only one in work here", CreatedAt = DateTimeOffset.UtcNow });
+        CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, queue.Address);
+        CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, "s3cret");
+
+        // No name, an empty one, as from an empty variable, more than one, or a flag the command does not have.
+        string[][] lines = [["queue", "remove"], ["queue", "remove", ""], ["queue", "remove", "  "], ["queue", "remove", "SHOP-1", "--force"], ["queue", "remove", "SHOP-1", "SHOP-2"]];
+        foreach (var line in lines)
+        {
+            var (code, said) = await AtTheConsoleAsync(line, "");
+            Assert.Equal(2, code);
+            Assert.Contains("Name one task: cid queue remove <key|id>.", said);
+        }
+
+        // The queue was not even asked, and none of these words became the task of a run.
+        Assert.Empty(queue.Told);
+        Assert.Empty(_store.List());
     }
 
     [Fact]

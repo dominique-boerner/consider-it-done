@@ -261,9 +261,11 @@ SSH address of one repository count as one.
   starts the run. Taken by someone else meanwhile, it says by whom and starts nothing.
 - `cid queue remove SHOP-123` takes a task out of the queue for good, such as one sent by mistake,
   found by its key or by any part of its id; within a repository, its own task of that key is
-  meant. An open or a done task goes without a question. One that someone has is only removed
-  after asking, since a run of theirs may be working on it: that run keeps its work, and says at
-  its end that the task is no longer in the queue.
+  meant, and of a key done before, the task still in work. A part of an id that several tasks have
+  names none of them: it lists them with their ids. An open or a done task goes without a
+  question. One that someone has is only removed after asking, since a run of theirs may be
+  working on it: that run keeps its work, and says at its end that the task is no longer in the
+  queue.
 - In Meerkat the open tasks for the repositories of the settings are below the runs, under "In the
   queue". Take takes one and starts its run, which joins the list. The menu behind the dots of a
   task removes it from the queue, after asking.
