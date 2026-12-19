@@ -341,6 +341,258 @@ public sealed class PipelineTests : IDisposable
         Assert.Equal("", await git.LineAsync(_ct, "ls-remote", "--heads", "origin", state.Branch));
     }
 
+    private const string PrUrl = "https://github.com/example/repo/pull/1";
+
+    /// <summary>A run that is done, whose branch was pushed and its pull request opened, as on the user's word.</summary>
+    private async Task<RunState> PublishedAsync(Git git, FakeAgent agent)
+    {
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+        Assert.Equal(RunStatus.Done, state.Status);
+        await git.RunAsync(_ct, "push", "-q", "origin", state.Branch);
+        await Worktrees.RemoveAsync(state, _ct);
+        state.PrUrl = PrUrl;
+        state.Stage(StageId.Publish).Status = StageStatus.Done;
+        state.Stage(StageId.Publish).Detail = PrUrl;
+        _store.Save(state);
+        return state;
+    }
+
+    /// <summary>The branch of a run as the remote has it, which is what the pull request shows.</summary>
+    private Git Remote() => new(Path.Combine(_root, "remote.git"));
+
+    [Fact]
+    public async Task A_pull_request_with_conflicts_with_what_was_merged_since_is_brought_up_to_date_reviewed_and_pushed()
+    {
+        var git = await WithRemoteAsync();
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+            CatchesUp = worktree => File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\n"),
+        };
+        var published = await PublishedAsync(git, agent);
+
+        // Another pull request is merged meanwhile, and it wrote the same file.
+        var tip = await PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German");
+        var before = agent.Calls.Count;
+        var gh = new FakeGh();
+        var run = _store.Load(published.Id)!;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+
+        Assert.Null(run.Error);
+        Assert.Equal(RunStatus.Done, run.Status);
+
+        // The implementer resolved the conflicts in its session; as that changed the change, it was
+        // reviewed and written up again, and nobody was asked before the push: the pull request is open.
+        var names = agent.Calls.Skip(before).Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        Assert.Equal(["catch-up", "review", "fix", "report"], names);
+        Assert.Contains("- greeting.txt", agent.Calls[before].Prompt);
+        Assert.Equal((published.ImplementerSession, true), (agent.Calls[before].SessionId, agent.Calls[before].Resume));
+
+        // The pull request has what came in, merged, with the conflict resolved, and its new text.
+        Assert.Equal(tip, run.BaseCommit);
+        Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", tip, run.Branch)).Code);
+        Assert.Equal("hello", (await Remote().LineAsync(_ct, "show", $"{run.Branch}:greeting.txt")).Trim());
+        Assert.Equal(["pr view", "pr edit"], gh.Calls);
+        Assert.Contains(_store.ReadJournal(run.Id), entry => entry.Text
+            == "Brought the branch up to date: 1 commit came in on origin/main. Merging it left conflicts in greeting.txt, which the implementer resolved.");
+        Assert.Contains(_store.ReadJournal(run.Id), entry => entry.Text == $"Pushed the new commits to {PrUrl} and updated its text.");
+        Assert.Equal((StageStatus.Done, PrUrl), (run.Stage(StageId.Publish).Status, run.Stage(StageId.Publish).Detail));
+        Assert.False(Directory.Exists(run.WorktreePath));
+    }
+
+    [Fact]
+    public async Task What_was_merged_since_without_a_conflict_is_pushed_to_the_pull_request_without_another_review()
+    {
+        var git = await WithRemoteAsync();
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var published = await PublishedAsync(git, agent);
+        var pushed = await Remote().LineAsync(_ct, "rev-parse", published.Branch);
+        var tip = await PushToMainAsync(git, "other.txt", "other\n", "Add another file");
+        var before = agent.Calls.Count;
+        var gh = new FakeGh();
+        var run = _store.Load(published.Id)!;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+
+        // The implementer built and tested the two together and changed nothing: the change is the one reviewed.
+        Assert.Null(run.Error);
+        Assert.Equal(RunStatus.Done, run.Status);
+        Assert.Equal(["catch-up"], agent.Calls.Skip(before).Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name));
+        Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", tip, run.Branch)).Code);
+
+        // What was pushed before stays: the branch of a pull request is merged into, not rebased.
+        Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", pushed, run.Branch)).Code);
+        Assert.Equal("1", await Remote().LineAsync(_ct, "rev-list", "--merges", "--count", $"{tip}..{run.Branch}"));
+        Assert.Equal(["pr view", "pr edit"], gh.Calls);
+        Assert.Contains(_store.ReadChat(run.Id), entry => entry is { Kind: ChatKind.Note }
+            && entry.Text == "Brought the branch up to date: 1 commit came in on origin/main, and it was merged without a conflict.");
+        Assert.False(Directory.Exists(run.WorktreePath));
+    }
+
+    [Fact]
+    public async Task What_came_in_while_the_pull_request_was_brought_up_to_date_and_changed_it_is_reviewed_before_the_push()
+    {
+        var git = await WithRemoteAsync();
+        var catchUps = 0;
+        string? later = null;
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+
+            // The second time, the two together need a change of the implementer's.
+            CatchesUp = worktree =>
+            {
+                if (++catchUps == 2) File.WriteAllText(Path.Combine(worktree, "fit.txt"), "fit\n");
+            },
+        };
+        var published = await PublishedAsync(git, agent);
+        await PushToMainAsync(git, "other.txt", "other\n", "Add another file");
+        agent.During = request =>
+        {
+            // While the implementer builds what came in, a colleague merges one more pull request.
+            if (request.Prompt.Contains("## What came in on") && catchUps == 0)
+                later = PushToMainAsync(git, "more.txt", "more\n", "Add one more file").GetAwaiter().GetResult();
+        };
+        var before = agent.Calls.Count;
+        var gh = new FakeGh();
+        var run = _store.Load(published.Id)!;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+
+        // The first merge fit as it was; the second did not, so the change was reviewed and written up before it went out.
+        Assert.Null(run.Error);
+        Assert.Equal(RunStatus.Done, run.Status);
+        var names = agent.Calls.Skip(before).Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
+        Assert.Equal(["catch-up", "catch-up", "review", "fix", "report"], names);
+        Assert.All(run.Stages, stage => Assert.Equal(StageStatus.Done, stage.Status));
+        Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", later!, run.Branch)).Code);
+        Assert.Equal("fit", (await Remote().LineAsync(_ct, "show", $"{run.Branch}:fit.txt")).Trim());
+        Assert.Single(gh.Calls, call => call == "pr edit");
+    }
+
+    [Fact]
+    public async Task A_pull_request_that_lacks_nothing_of_the_main_branch_is_left_as_it_is()
+    {
+        var git = await WithRemoteAsync();
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var published = await PublishedAsync(git, agent);
+        var pushed = await Remote().LineAsync(_ct, "rev-parse", published.Branch);
+        var before = agent.Calls.Count;
+        var gh = new FakeGh();
+        var run = _store.Load(published.Id)!;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, run.Status);
+        Assert.Equal(before, agent.Calls.Count);
+        Assert.Equal(pushed, await Remote().LineAsync(_ct, "rev-parse", run.Branch));
+        Assert.Equal(["pr view"], gh.Calls);
+        Assert.Contains(_store.ReadChat(run.Id), entry => entry is { Kind: ChatKind.Note }
+            && entry.Text == "Nothing came in on origin/main that the pull request lacks: it is up to date.");
+        Assert.False(Directory.Exists(run.WorktreePath));
+    }
+
+    [Fact]
+    public async Task Bringing_a_pull_request_up_to_date_that_failed_is_taken_up_by_resume_and_pushed()
+    {
+        var git = await WithRemoteAsync();
+        var catchUps = 0;
+        var agent = new FakeAgent
+        {
+            PassesAtOnce = true,
+
+            // The first time it leaves the conflict as it is.
+            CatchesUp = worktree =>
+            {
+                if (++catchUps > 1) File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\n");
+            },
+        };
+        var published = await PublishedAsync(git, agent);
+        var pushed = await Remote().LineAsync(_ct, "rev-parse", published.Branch);
+        var tip = await PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German");
+        var gh = new FakeGh();
+        var run = _store.Load(published.Id)!;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+
+        // It failed, and nothing went to the pull request.
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal("The implementer left conflict markers in greeting.txt after merging origin/main.", run.Error);
+        Assert.Equal(pushed, await Remote().LineAsync(_ct, "rev-parse", run.Branch));
+
+        var saved = _store.Load(run.Id)!;
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved, gh: gh.RunAsync).ResumeAsync(_ct);
+
+        // The merge left halfway was undone and done again, and what came of it went to the pull request.
+        Assert.Null(saved.Error);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(2, catchUps);
+        Assert.Equal(0, (await Remote().TryRunAsync(_ct, "merge-base", "--is-ancestor", tip, saved.Branch)).Code);
+        Assert.Equal("hello", (await Remote().LineAsync(_ct, "show", $"{saved.Branch}:greeting.txt")).Trim());
+        Assert.Equal("pr edit", gh.Calls.Last());
+        Assert.False(Directory.Exists(saved.WorktreePath));
+    }
+
+    [Theory]
+    [InlineData("MERGED", "The pull request was merged: there is nothing to bring up to date.")]
+    [InlineData("CLOSED", "The pull request was closed: there is nothing to bring up to date.")]
+    public async Task A_pull_request_that_was_merged_or_closed_is_not_brought_up_to_date(string state, string said)
+    {
+        var git = await WithRemoteAsync();
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var published = await PublishedAsync(git, agent);
+        await PushToMainAsync(git, "greeting.txt", "hallo\n", "Greet in German");
+        var before = agent.Calls.Count;
+        var run = _store.Load(published.Id)!;
+
+        var refused = await Assert.ThrowsAsync<PipelineException>(
+            () => new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: new FakeGh { State = state }.RunAsync).UpdateAsync(_ct));
+
+        // Nothing of the run changed: it is done as it was, and nothing was asked of an agent.
+        Assert.Equal(said, refused.Message);
+        Assert.Equal(before, agent.Calls.Count);
+        Assert.Equal(RunStatus.Done, _store.Load(run.Id)!.Status);
+        Assert.False(Directory.Exists(run.WorktreePath));
+    }
+
+    [Fact]
+    public async Task A_run_without_a_pull_request_or_not_done_is_not_brought_up_to_date()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var kept = await Assert.ThrowsAsync<PipelineException>(() => new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).UpdateAsync(_ct));
+        Assert.Equal("This run has no pull request to bring up to date.", kept.Message);
+
+        state.PrUrl = PrUrl;
+        state.Status = RunStatus.Failed;
+        var failed = await Assert.ThrowsAsync<PipelineException>(() => new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).UpdateAsync(_ct));
+        Assert.Equal("This run stopped before its end: Resume takes it up, and it brings its branch up to date before it pushes.", failed.Message);
+    }
+
+    [Fact]
+    public async Task The_open_pull_requests_of_a_repository_are_read_with_whether_they_have_conflicts()
+    {
+        GhRunner gh = (args, _, _) => Task.FromResult(new ProcResult(
+            0,
+            """[{"url":"https://github.com/o/r/pull/1","mergeable":"CONFLICTING"},{"url":"https://github.com/o/r/pull/2","mergeable":"MERGEABLE"},{"url":"https://github.com/o/r/pull/3","mergeable":"UNKNOWN"}]""",
+            ""));
+        var open = await PullRequests.OpenAsync(_repo, _ct, gh);
+
+        Assert.NotNull(open);
+        Assert.Equal(Mergeable.Conflicting, open["https://github.com/o/r/pull/1"]);
+        Assert.Equal(Mergeable.Yes, open["https://github.com/o/r/pull/2"]);
+        Assert.Equal(Mergeable.Unknown, open["https://github.com/o/r/pull/3"]);
+
+        // Without gh, or where it fails, nothing is known, and nothing is taken for a conflict.
+        Assert.Null(await PullRequests.OpenAsync(_repo, _ct, (_, _, _) => throw new PipelineException("'gh' was not found. Is it installed and on the PATH?")));
+        Assert.Null(await PullRequests.OpenAsync(_repo, _ct, (_, _, _) => Task.FromResult(new ProcResult(1, "", "not logged in"))));
+        Assert.Null(await PullRequests.StatusAsync(PrUrl, _repo, _ct, (_, _, _) => Task.FromResult(new ProcResult(1, "", "not logged in"))));
+    }
+
     [Fact]
     public async Task The_analyst_compares_with_the_other_runs_at_work_in_the_repository()
     {
@@ -2391,6 +2643,26 @@ public sealed class PipelineTests : IDisposable
         {
             Permissions.Add(question);
             return Task.FromResult(Permit(question));
+        }
+    }
+
+    /// <summary>Plays gh for a pull request that is open: says how it stands, and takes its new text.</summary>
+    private sealed class FakeGh
+    {
+        public string State { get; init; } = "OPEN";
+
+        /// <summary>The first two words of each call, such as "pr view".</summary>
+        public List<string> Calls { get; } = [];
+
+        public Task<ProcResult> RunAsync(IReadOnlyList<string> args, string directory, CancellationToken ct)
+        {
+            Calls.Add(string.Join(' ', args.Take(2)));
+            return Task.FromResult(args switch
+            {
+                ["pr", "view", PrUrl, ..] => new ProcResult(0, $$"""{"state":"{{State}}","mergeable":"CONFLICTING"}""", ""),
+                ["pr", "edit", PrUrl, ..] => new ProcResult(0, "", ""),
+                _ => new ProcResult(1, "", $"unexpected: gh {string.Join(' ', args)}"),
+            });
         }
     }
 

@@ -27,6 +27,9 @@ public sealed class CidWidget : IOverlayWidget
     private readonly PageViewModel _page;
     private readonly Dictionary<string, DateTimeOffset> _waitingSince = [];
     private readonly Dictionary<string, DateTimeOffset> _failedSince = [];
+    private readonly Dictionary<string, DateTimeOffset> _conflictsSince = [];
+    private readonly GhRunner? _gh;
+    private bool _checking;
     private readonly List<IDisposable> _noteMenu = [];
     private CidSettings _settings = new();
     private DispatcherTimer? _timer;
@@ -39,20 +42,23 @@ public sealed class CidWidget : IOverlayWidget
     {
     }
 
+    /// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
     internal CidWidget(
         IOverlayState overlayState,
         IWidgetSettingsStore settingsStore,
         IOverlayCommands commands,
         IMeerkatApp app,
         RunStore store,
-        Func<CidConfig, IAgentRunner> agents)
+        Func<CidConfig, IAgentRunner> agents,
+        GhRunner? gh = null)
     {
         _overlayState = overlayState;
         _settingsStore = settingsStore;
         _commands = commands;
         _app = app;
         _store = store;
-        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action));
+        _gh = gh;
+        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action), gh);
         _page = new PageViewModel(store, _host, commands.OpenUrl);
         _page.RunsChanged += UpdateStatus;
         _page.RepositoryChosen += RememberRepository;
@@ -113,9 +119,42 @@ public sealed class CidWidget : IOverlayWidget
         if (!_overlayState.IsVisible && !_host.AnyActive) return;
         if (_page.IsWatched()) _page.MarkSeen();
 
-        // The clocks of the stages move every second; the disk is read less often.
+        // The clocks of the stages move every second; the disk is read less often, and GitHub once a minute.
         if (++_ticks % 3 == 0) _ = ReadAsync();
         else if (_page.Runs.Any(run => run.IsActive)) _page.Apply(_lastRead);
+        if (_ticks % PullRequestTicks == 2) _ = CheckPullRequestsAsync();
+    }
+
+    /// <summary>Every how many seconds GitHub is asked how the pull requests of the runs stand.</summary>
+    private const int PullRequestTicks = 60;
+
+    /// <summary>
+    /// Asks GitHub how the open pull requests of the runs that are done stand: once another pull
+    /// request is merged, one of them can have conflicts, and the page and the status bar say so,
+    /// with the way to resolve them. One question for each repository; where gh cannot tell, as
+    /// without it or a network, nothing changes.
+    /// </summary>
+    internal async Task CheckPullRequestsAsync()
+    {
+        var repositories = _page.PullRequestRepositories();
+        if (_checking || repositories.Count == 0) return;
+        _checking = true;
+        try
+        {
+            var asked = DateTimeOffset.Now;
+            var open = await Task.Run(async () =>
+            {
+                var found = new Dictionary<string, IReadOnlyDictionary<string, Mergeable>>();
+                foreach (var repository in repositories)
+                    if (await PullRequests.OpenAsync(repository, CancellationToken.None, _gh) is { } pulls) found[repository] = pulls;
+                return found;
+            });
+            _page.ApplyPullRequests(open, asked);
+        }
+        finally
+        {
+            _checking = false;
+        }
     }
 
     private IReadOnlyList<RunState> _lastRead = [];
@@ -143,9 +182,11 @@ public sealed class CidWidget : IOverlayWidget
         var unseen = _page.Runs.Where(run => _page.Unseen.Contains(run.Id)).ToList();
         var failed = unseen.Where(run => run.IsBad).ToList();
         var finished = unseen.Where(run => run.IsDone).ToList();
+        var conflicting = _page.Runs.Where(run => run.ShowsConflicts).ToList();
 
         Keep(_waitingSince, waiting, now);
         Keep(_failedSince, failed, now);
+        Keep(_conflictsSince, conflicting, now);
 
         var alerts = new List<WidgetAlert>();
         foreach (var run in failed)
@@ -162,9 +203,19 @@ public sealed class CidWidget : IOverlayWidget
                 Prominent: _settings.CardWhenWaiting));
         }
 
+        foreach (var run in conflicting)
+        {
+            alerts.Add(new WidgetAlert(
+                WidgetSeverity.Warning,
+                $"A pull request has conflicts: {Short(run.Heading)}",
+                $"What was merged into {run.State.BaseBranch} since changes the same lines. Resolve conflicts in its run brings it up to date.",
+                _conflictsSince[run.Id]));
+        }
+
         // Nothing at work and nothing to tell: no entry in the status bar.
         Status = failed.Count > 0 ? new WidgetStatus("cid", "failed", WidgetSeverity.Error)
             : waiting.Count > 0 ? new WidgetStatus("cid", "waits for you", WidgetSeverity.Warning)
+            : conflicting.Count > 0 && active.Count == 0 ? new WidgetStatus("cid", conflicting.Count == 1 ? "conflicts" : $"{conflicting.Count} with conflicts", WidgetSeverity.Warning)
             : active.Count == 1 ? new WidgetStatus("cid", active[0].StatusText, WidgetSeverity.Ok)
             : active.Count > 1 ? new WidgetStatus("cid", $"{active.Count} running", WidgetSeverity.Ok)
             : null;

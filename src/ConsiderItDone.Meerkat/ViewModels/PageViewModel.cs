@@ -95,8 +95,8 @@ public sealed class RunGroup(string path) : Observable
 /// <summary>
 /// The page of the widget. Without a run in view it asks what should be done, and lists the runs
 /// below as a list of chats: at the top those that need the user, because they wait for an answer,
-/// were interrupted, or ended while nobody looked; then those at work. Where the runs in the list
-/// work in more than one repository, those at work are grouped by their repository, under its
+/// were interrupted, have a pull request with conflicts, or ended while nobody looked; then those
+/// at work. Where the runs in the list work in more than one repository, those at work are grouped by their repository, under its
 /// name, and each of those that need the user names its own. What ended and was looked at waits in a menu
 /// behind the clock next to the heading; what was aborted is not shown at all. Runs work side by
 /// side; one of them is in view at a time, as a conversation, and back leads to the list. A run
@@ -568,7 +568,7 @@ public sealed class PageViewModel : Observable
                 run = new RunViewModel(
                     state, _store, r => Selected = r, r => _host.Abort(r.Id), r => _ = PublishAsync(r), _openUrl,
                     (r, task, images) => _ = StartFromAsync(r, task, images), NewRun,
-                    (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r));
+                    (r, text) => _ = SayAsync(r, text), r => _ = ResumeAsync(r), r => _ = CatchUpAsync(r));
                 Runs.Insert(Math.Min(i, Runs.Count), run);
                 changed = true;
             }
@@ -682,6 +682,75 @@ public sealed class PageViewModel : Observable
         }
 
         Merge();
+    }
+
+    /// <summary>
+    /// Brings the open pull request of a run that is done up to date with the branch it goes to, in
+    /// this Meerkat: the implementer resolves the conflicts, and the pull request gets the new commits.
+    /// The run stays where it is in the page, and says why where it cannot, as when its pull request
+    /// was merged meanwhile.
+    /// </summary>
+    internal async Task CatchUpAsync(RunViewModel run)
+    {
+        // Asking GitHub takes a moment, in which the button is still there: a second click is no second run of it.
+        if (run.IsCatchingUp) return;
+        run.IsCatchingUp = true;
+        run.PublishError = "";
+        _caughtUp[run.Id] = DateTimeOffset.Now;
+        try
+        {
+            await _host.UpdateAsync(run.State);
+
+            // What GitHub said was of the pull request as it was; the next question is of what this makes of it.
+            run.HasConflicts = false;
+        }
+        catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            run.PublishError = e.Message;
+        }
+        finally
+        {
+            run.IsCatchingUp = false;
+        }
+
+        Merge();
+    }
+
+    /// <summary>When the user last had the pull request of a run brought up to date: what GitHub said before is of the pull request as it was.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _caughtUp = [];
+
+    /// <summary>The repositories of the runs that are done with a pull request open: where to ask GitHub whether any has conflicts.</summary>
+    internal IReadOnlyList<string> PullRequestRepositories() => Runs
+        .Where(run => run.IsPrOpen)
+        .Select(run => run.State.RepoPath)
+        .Distinct(PathComparer)
+        .ToList();
+
+    /// <summary>
+    /// Takes what GitHub said of the open pull requests of each repository it was asked about: a run
+    /// whose pull request has conflicts needs the user, until they are resolved. What a run said, or
+    /// was set to, after the question was asked is newer than the answer, as when it was brought up
+    /// to date meanwhile: the next question decides for it.
+    /// </summary>
+    /// <param name="open">By repository, its open pull requests; a repository gh could not tell of is left out.</param>
+    /// <param name="asked">When GitHub was asked.</param>
+    public void ApplyPullRequests(IReadOnlyDictionary<string, IReadOnlyDictionary<string, Mergeable>> open, DateTimeOffset asked)
+    {
+        var changed = false;
+        foreach (var run in Runs.Where(run => run.IsPrOpen && run.LastTime <= asked))
+        {
+            if (_caughtUp.TryGetValue(run.Id, out var since) && since >= asked) continue;
+            var pulls = open.FirstOrDefault(repository => Same(repository.Key, run.State.RepoPath)).Value;
+            if (pulls is null) continue;
+            var conflicts = pulls.TryGetValue(run.PrUrl, out var mergeable) && mergeable == Mergeable.Conflicting;
+            if (run.HasConflicts == conflicts) continue;
+            run.HasConflicts = conflicts;
+            changed = true;
+        }
+
+        if (!changed) return;
+        RefreshList();
+        RunsChanged?.Invoke();
     }
 
     /// <summary>
