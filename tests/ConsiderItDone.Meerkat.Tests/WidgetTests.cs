@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
 using ConsiderItDone.Core;
@@ -202,7 +203,7 @@ public sealed class WidgetTests : IDisposable
         Assert.True(page.Selected.ShowsInput);
         Assert.Equal("Ask something or ask for a change …", page.Selected.Placeholder);
         Assert.Equal("", page.TaskText);
-        Assert.Empty(DrawnShapes(window));
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "done");
 
         // Back leads to the field for a task. The list holds the runs at work, so this one is behind the clock now.
@@ -323,6 +324,15 @@ public sealed class WidgetTests : IDisposable
         var faults = Assert.Single(run.Conversation.Items.OfType<FindingsMessage>());
         Assert.Equal("Mutation testing · 1 fault the tests did not notice · 1 fixed", faults.Heading);
         Assert.Equal(("M4", "fixed", "Added a test with two downloads."), (faults.Rows[0].Id, faults.Rows[0].Outcome, faults.Rows[0].Note));
+        // Folded to its line, its chevron points at it; open, it points down into what was found.
+        Assert.Equal(Icons.ChevronRight, faults.Arrow);
+        faults.Toggle.Execute(null);
+        Headless.Settle();
+        Assert.Equal(Icons.ChevronDown, faults.Arrow);
+        Assert.Contains("Added a test with two downloads.", window.Texts());
+        faults.Toggle.Execute(null);
+        Headless.Settle();
+        Assert.Equal(Icons.ChevronRight, faults.Arrow);
         Headless.Picture(window, "finished-mutation");
 
         // Once the fault was tried again and the tests notice it, nothing is left to look at there.
@@ -392,8 +402,8 @@ public sealed class WidgetTests : IDisposable
         Assert.True(widget.Page.IsEarlierOpen);
         Assert.Contains("Plugins: the page of a plugin names what it can do", menu.Child!.Texts());
         Assert.Contains("PR #336 open · 713 files", menu.Child!.Texts());
-        Assert.Empty(DrawnShapes(window));
-        Assert.Empty(DrawnShapes(menu.Child!));
+        AssertIconsFromTheFont(window);
+        AssertIconsFromTheFont(menu.Child!);
         Headless.Picture(window, "start");
 
         // A run chosen there comes into view, and the menu goes.
@@ -432,7 +442,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Whether another pull request is open could not be looked up.", run.LeftOpen[0].Text);
         Assert.Equal("Do it", run.OpenActLabel);
         Assert.DoesNotContain("Details & evidence", texts);
-        Assert.Empty(DrawnShapes(window));
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "finished-chat");
 
         // The journal is in the conversation, where it happened: the decisions of the user and of the
@@ -544,7 +554,7 @@ public sealed class WidgetTests : IDisposable
         Assert.False(widget.Page.ShowsEarlier);
         Assert.Contains("Looking for the contract", window.Texts());
         // Its icons are glyphs of the font of the plugin: nothing on the page is drawn by hand.
-        Assert.Empty(DrawnShapes(window));
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "list-running");
 
         // The search narrows the list to what it finds.
@@ -601,7 +611,7 @@ public sealed class WidgetTests : IDisposable
         // Not worked here, so there is nothing to abort or to say from here.
         Assert.False(run.ShowsAbort);
         Assert.False(run.ShowsInput);
-        Assert.Empty(DrawnShapes(window));
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "running");
 
         window.Close();
@@ -638,6 +648,13 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Waits for you in the terminal it was started in: 2 questions for you", window.Texts());
         Assert.Contains("(in the terminal it was started in)", Assert.Single(widget.Alerts).Detail);
         Assert.Equal("Waits for you · Analysis", run.Chip);
+        // The dot of its state is in the color of waiting, not in the accent of a run at work.
+        var dot = window.GetVisualDescendants().OfType<Border>().Single(border => border.Name == "State")
+            .GetVisualDescendants().OfType<TextBlock>().Single(text => text.Classes.Contains("dot"));
+        Assert.True(dot.IsEffectivelyVisible);
+        Assert.Equal(Icons.Dot, dot.Text);
+        Assert.True(dot.TryFindResource("Overlay.Warning", dot.ActualThemeVariant, out var warning));
+        Assert.Same(warning, dot.Foreground);
 
         window.Close();
         await widget.StopAsync(default);
@@ -673,6 +690,8 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(("Failed", "The implementer changed nothing. · Resume tries it again · 1 follow-up open", StageMark.Alert), (row.Speaker, row.Preview, row.RowMark));
         Assert.False(row.NeedsYou);
         Assert.False(row.HasBadge);
+        // Behind the clock it has a cross in front of it, as a run that failed.
+        Assert.Equal(Icons.Cross, row.Icon);
         row.Select.Execute(null);
         await Headless.Until(() => widget.Page.Selected?.Conversation.Items.Count > 1, "the conversation of the run");
         var failed = widget.Page.Selected!;
@@ -689,7 +708,7 @@ public sealed class WidgetTests : IDisposable
         Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "ResumeButton").IsEffectivelyVisible);
         Assert.True(window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "RetryButton").IsEffectivelyVisible);
         Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible && button.Content as string == "Resume"));
-        Assert.Empty(DrawnShapes(window));
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "failed");
 
         // How it got there is in the conversation: the plan approved as a decision, and what the
@@ -981,7 +1000,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("Which greeting?", texts);
         Assert.Contains("Add a farewell", texts);
         Assert.Contains("PR #2 open · 1 file", texts);
-        Assert.Empty(DrawnShapes(window));
+        AssertIconsFromTheFont(window);
         Headless.Picture(window, "list");
 
         // Looked at once, it goes behind the clock.
@@ -1613,21 +1632,39 @@ public sealed class WidgetTests : IDisposable
         Assert.True(FontManager.Current.TryGetGlyphTypeface(new Typeface(Glyphs.Font), out var font));
         Assert.Equal("Consider It Done Icons", font!.FamilyName);
 
-        // Every icon the views name has a glyph of its own there.
-        var icons = typeof(Icons).GetFields(BindingFlags.Public | BindingFlags.Static).Where(field => field.IsLiteral).ToList();
+        // Every icon the views name is the one the font has under that name, by the table the script
+        // wrote along with it, and has a glyph there.
+        using var table = new StreamReader(AssetLoader.Open(new Uri("avares://ConsiderItDone.Meerkat/Assets/Fonts/CidIcons.codepoints.txt")));
+        var written = table.ReadToEnd()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.TrimEnd('\r').Split('\t'))
+            .ToDictionary(cells => cells[1], cells => int.Parse(cells[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+        var icons = typeof(Icons).GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(field => field.IsLiteral)
+            .ToDictionary(field => field.Name, field => char.ConvertToUtf32((string)field.GetRawConstantValue()!, 0));
         Assert.NotEmpty(icons);
-        Assert.All(icons, field =>
-        {
-            var icon = (string)field.GetRawConstantValue()!;
-            Assert.True(
-                font.CharacterToGlyphMap.TryGetGlyph(char.ConvertToUtf32(icon, 0), out var glyph) && glyph != 0,
-                $"{field.Name} has no glyph in the font");
-        });
+        Assert.Equal(written.OrderBy(icon => icon.Key), icons.OrderBy(icon => icon.Key));
+        Assert.All(icons, icon => Assert.True(font.CharacterToGlyphMap.TryGetGlyph(icon.Value, out var glyph) && glyph != 0, $"{icon.Key} has no glyph in the font"));
 
-        // And so has the mark of every stage.
-        Assert.All(
-            Enum.GetValues<StageMark>().Where(mark => mark != StageMark.None),
-            mark => Assert.False(string.IsNullOrEmpty(Glyphs.OfMark.Convert(mark, typeof(string), null, CultureInfo.InvariantCulture) as string), $"{mark} has no icon"));
+        // The mark of every stage is an icon, each of them another.
+        var marks = Enum.GetValues<StageMark>()
+            .Where(mark => mark != StageMark.None)
+            .Select(mark => (Mark: mark, Icon: Glyphs.OfMark.Convert(mark, typeof(string), null, CultureInfo.InvariantCulture) as string))
+            .ToList();
+        Assert.All(marks, mark => Assert.False(string.IsNullOrEmpty(mark.Icon), $"{mark.Mark} has no icon"));
+        Assert.Equal(marks.Count, marks.Select(mark => mark.Icon).Distinct().Count());
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task Meerkat_shows_the_icon_of_the_widget_from_its_own_font() => Headless.Run(() =>
+    {
+        // Meerkat shows it itself, in its own icon font, which has only the icons of its list.
+        Assert.True(Application.Current!.TryGetResource("Overlay.IconFont", Application.Current.ActualThemeVariant, out var family));
+        Assert.True(FontManager.Current.TryGetGlyphTypeface(new Typeface((FontFamily)family!), out var font));
+        Assert.Equal("Meerkat Icons", font!.FamilyName);
+        var icon = Widget().Icon;
+        Assert.True(font.CharacterToGlyphMap.TryGetGlyph(char.ConvertToUtf32(icon, 0), out var glyph) && glyph != 0, $"U+{(int)icon[0]:X4} is not in Meerkat's icon font");
         return Task.CompletedTask;
     });
 
@@ -1953,8 +1990,27 @@ public sealed class WidgetTests : IDisposable
     /// </summary>
     private static List<Shape> DrawnShapes(Visual root) => root.GetVisualDescendants()
         .OfType<Shape>()
-        .Where(shape => shape.TemplatedParent is null || shape.TemplatedParent is StyledElement { Theme: { } theme } themed && IsOwn(theme, themed))
+        .Where(PlacedByTheViews)
         .ToList();
+
+    /// <summary>
+    /// Nothing is drawn by hand where the views show an icon, and every icon they show is set in the
+    /// font of the plugin: no other font has its code points.
+    /// </summary>
+    private static void AssertIconsFromTheFont(Visual root)
+    {
+        Assert.Empty(DrawnShapes(root));
+        var icons = root.GetVisualDescendants()
+            .OfType<TextBlock>()
+            .Where(text => text.IsEffectivelyVisible && PlacedByTheViews(text) && text.Text is { Length: > 0 } icon && icon.All(c => c is >= '\uE000' and <= '\uF8FF'))
+            .ToList();
+        Assert.NotEmpty(icons);
+        Assert.All(icons, icon => Assert.Equal(Glyphs.Font, icon.FontFamily));
+    }
+
+    /// <summary>Placed in the views of the plugin or in their own templates, as opposed to in a template of Meerkat's theme.</summary>
+    private static bool PlacedByTheViews(StyledElement element) =>
+        element.TemplatedParent is null || element.TemplatedParent is StyledElement { Theme: { } theme } themed && IsOwn(theme, themed);
 
     /// <summary>Whether a theme is one the views of the plugin define themselves, as opposed to one of Meerkat's.</summary>
     private static bool IsOwn(ControlTheme theme, StyledElement themed) => themed.GetLogicalAncestors()
