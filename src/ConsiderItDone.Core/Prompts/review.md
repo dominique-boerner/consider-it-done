@@ -27,11 +27,19 @@ broken by it.
 
 {{acceptance_tests}}
 
+{{security}}
+
 ## What to look for
 
 - An acceptance criterion of the requirements without a test that would fail without the
   change, going through the outermost layer the tests reach, unless the implementer says above
   why none can. Read each test it names. Such a finding is `blocking`, and names the criterion.
+  So is a threat of the requirements without a test that tries the attack.
+- Security, wherever the change takes something from outside: injection (into a shell, SQL, a
+  script, a page or the prompt of an agent); secrets in logs, errors, addresses or the output of
+  a command; a missing check of who may do something; a path that leads out of the folder it must
+  stay in; unsafe deserialization; input without a limit on its size or count. Such a finding
+  names the concrete input that does harm, and is `blocking`.
 - A requirement that is not met, or only met in the common case.
 - Bugs: wrong conditions, unhandled errors, edge cases, things that break existing callers.
 - Tests that are missing for behaviour the change adds, or that would pass without it.

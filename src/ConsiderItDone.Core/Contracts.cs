@@ -32,6 +32,13 @@ public sealed class AnalysisResult
     public List<string> Plan { get; set; } = [];
 
     /// <summary>
+    /// What someone from outside could do with the change, where it touches a boundary of trust: T1,
+    /// T2 and so on, in this order, each with the protection and the test that shows it holds.
+    /// Empty where the change touches none, and in the analysis of an older run.
+    /// </summary>
+    public List<Threat> Threats { get; set; } = [];
+
+    /// <summary>
     /// The requirements as criteria that can be checked from outside, "When …, then …": A1, A2 and so
     /// on, in this order. Each is to be proven by a test through the outermost layer the tests reach.
     /// Empty in the analysis of an older run, and where the task asks for an answer.
@@ -80,10 +87,28 @@ public sealed class AnalysisResult
     public string Answer { get; set; } = "";
 }
 
-/// <summary>The test that proves an acceptance criterion, or why none can.</summary>
+/// <summary>A threat to a change, as threat modeling asks it: what is worth protecting, and what guards it.</summary>
+public sealed class Threat
+{
+    /// <summary>What is worth protecting: a token, data, the machine the code runs on.</summary>
+    public string Asset { get; set; } = "";
+
+    /// <summary>Where something comes in that cannot be trusted: a request, a file, an argument, text others wrote.</summary>
+    public string Entry { get; set; } = "";
+
+    /// <summary>What someone could do with it.</summary>
+    public string Attack { get; set; } = "";
+
+    public string Protection { get; set; } = "";
+
+    /// <summary>The test that tries the attack and shows that the protection holds.</summary>
+    public string Test { get; set; } = "";
+}
+
+/// <summary>The test that proves an acceptance criterion or guards against a threat, or why none can.</summary>
 public sealed class AcceptanceTest
 {
-    /// <summary>The criterion by its name in the requirements, such as A1.</summary>
+    /// <summary>The criterion or the threat by its name in the requirements, such as A1 or T1.</summary>
     public string Criterion { get; set; } = "";
 
     /// <summary>The test: its file from the root of the repository and its name. Empty where there is none.</summary>
@@ -228,6 +253,13 @@ public static class Schemas
 {
     private const string Strings = """{"type":"array","items":{"type":"string"}}""";
 
+    private const string Threats = """
+        {"type":"array","items":{"type":"object","properties":{
+          "asset":{"type":"string"},"entry":{"type":"string"},"attack":{"type":"string"},
+          "protection":{"type":"string"},"test":{"type":"string"}},
+          "required":["asset","entry","attack","protection","test"]}}
+        """;
+
     private const string AcceptanceTests = """
         {"type":"array","items":{"type":"object","properties":{
           "criterion":{"type":"string"},"test":{"type":"string"},"untested":{"type":"string"}},
@@ -245,6 +277,7 @@ public static class Schemas
           "decisions":{{{Strings}}} ,
           "plan":{{{Strings}}} ,
           "acceptance":{{{Strings}}} ,
+          "threats":{{{Threats}}} ,
           "assumptions":{{{Strings}}} ,
           "notes":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
@@ -252,7 +285,7 @@ public static class Schemas
           "patterns":{{{Strings}}} ,
           "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
-         "required":["understanding","questions","decisions","plan","acceptance","assumptions","notes"]}
+         "required":["understanding","questions","decisions","plan","acceptance","threats","assumptions","notes"]}
         """;
 
     public const string Implementation = $$$"""

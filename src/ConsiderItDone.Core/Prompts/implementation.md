@@ -38,6 +38,10 @@ checkout is elsewhere and must not be touched.
   command line tool through its entry, a user interface headless. The test fails without your
   change. Tests of details stay as they are. Where a criterion cannot be tested that way, say
   why, such as that it needs a real Claude Code or a real remote service.
+- For each threat of the requirements (T1, T2, …), write the test that tries the attack and
+  shows that the protection holds: a hostile text that must not run, a request without the
+  token or with another one, a path that leads out of the folder it must stay in, an input
+  larger than the limit.
 - Where the change has a state machine (states and the steps between them) or a conversion
   (what is written and read again, parsed and printed), add a property-based test: state the
   property that must always hold, and let the library make the cases, such as "whatever
@@ -97,10 +101,11 @@ service, or an app on a display.
 - `deviations`: where you left the plan, and why. Empty if you did not.
 - `verification`: what you built and which tests ran when, near the change or the whole suite,
   and with what result.
-- `acceptance_tests`: one per acceptance criterion, with its `criterion` (A1, A2, …) and the
+- `acceptance_tests`: one per acceptance criterion and one per threat, with its `criterion`
+  (A1, A2, … or T1, T2, …) and the
   `test` that proves it: its file from the root of the repository and its name. Where no test
   can, leave `test` empty and say in `untested` why it needs a person. Empty where the
-  requirements have no criteria.
+  requirements have no criteria and no threats.
 - `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that

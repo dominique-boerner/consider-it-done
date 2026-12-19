@@ -52,9 +52,10 @@ would say them to a colleague.
   every detail of that change. Put what belongs together into one
   bullet instead of listing files. Leave out what a reader of the diff sees at once and
   nobody would ask about.
-- `## Acceptance criteria`: only where the requirements have them: each criterion with its name
-  (A1, A2, …), and the test that proves it, or that it has none, as the journal's `Acceptance
-  criterion` notes say. One line each.
+- `## Acceptance criteria`: only where the requirements have criteria or threats: each criterion
+  with its name (A1, A2, …) and each threat (T1, T2, …), with the test that proves it or tries
+  the attack, or that it has none, as the journal's `Acceptance criterion` and `Threat` notes
+  say. One line each.
 - `## Retest required`: only what a person has to try by hand before this is merged, because
   the agents could not. Where the requirements have acceptance criteria, that is the criteria
   without a test, each with why it needs a person, and nothing else. Write them as numbered steps: where to go, what to do, what they should see,
@@ -65,7 +66,8 @@ would say them to a colleague.
   What the journal's `Tried in the worktree:` notes show as tried is not a step.
   End the section with a closing line, two or three sentences where needed, that says what
   was checked automatically (build, tests) and with what result, what the implementer tried
-  in the worktree and what it saw, and what was not run. Where the journal has an entry on
+  in the worktree and what it saw, and what was not run. Where the journal has `Security scan`
+  notes, the line also says which scanners ran and what they found. Where the journal has an entry on
   mutation testing, that line also says how many faults were tried and how many the tests
   noticed, and whether that was measured or estimated: an estimate is no result of a test
   run, so call it one.

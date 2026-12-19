@@ -1969,6 +1969,16 @@
                                                                             </ItemsControl.ItemTemplate>
                                                                         </ItemsControl>
                                                                     </StackPanel>
+                                                                    <StackPanel x:Name="PlanThreats" Spacing="2" IsVisible="{Binding HasThreats}">
+                                                                        <TextBlock Text="THREATS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Threats}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <TextBlock FontSize="13" Margin="0,2" TextWrapping="Wrap" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
                                                                     <StackPanel x:Name="PlanPatterns" Spacing="2" IsVisible="{Binding HasPatterns}">
                                                                         <TextBlock Text="PATTERNS IT FOLLOWS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
                                                                         <ItemsControl ItemsSource="{Binding Patterns}">

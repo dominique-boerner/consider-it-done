@@ -69,6 +69,16 @@ you leave out of the user's part is not lost: it goes into the notes.
   Each is proven by a test through the outermost layer the tests of this repository reach, so
   write what a user or a caller sees, not how the code does it. One per requirement, as few as
   cover the task; none where the task asks for an answer.
+- `threats`: empty as a rule. Only where the change touches a boundary of trust, one entry per
+  threat, as threat modeling asks it. Boundaries are input from outside (HTTP requests, files,
+  command-line arguments, text written by others such as issues and tasks), authentication,
+  tokens and secrets, shell commands, SQL or paths built from input, deserialization, and input
+  without a limit on its size or count. Each entry has the `asset` worth protecting (a token,
+  data, the machine the code runs on), the `entry` where something comes in that cannot be
+  trusted, the `attack` someone could make with it, the `protection` against it, and the `test`
+  that tries the attack and shows that the protection holds. They are named T1, T2 and so on for
+  you, in this order. A change to texts, to the layout of a page or to code that takes nothing
+  from outside has none: do not invent one.
 - `notes`: for the implementer, how to go about each step: the files, types, methods and fields,
   the order, the tests to write, and what you take for granted that the user would not decide
   otherwise. This is where the detail goes, as much as the task needs.

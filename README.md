@@ -34,7 +34,11 @@ the next is a document, never a memory.
    answer. Then it says what it would do, in two parts. Yours is short: what it understood, the
    choices it made where another way was possible, a plan of three to seven steps, the
    acceptance criteria ("When …, then …", named A1, A2, …) that the change is proven by, and
-   the assumptions that change what you get. The implementer's is as detailed as the task needs:
+   the assumptions that change what you get. Where the change touches a boundary of trust
+   (input from outside, tokens, shell commands, SQL or paths built from input,
+   deserialization, input without a limit), it adds a threat model: for each threat (T1, T2, …)
+   what is worth protecting, where untrusted input comes in, what someone could do with it,
+   the protection, and the test that shows it holds. The implementer's is as detailed as the task needs:
    files, types and how to go about each step. It is folded away under "Details for the
    implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
    implemented before you approve the plan; you can also send it back with what should change,
@@ -55,7 +59,8 @@ the next is a document, never a memory.
    in a way it should not settle alone does it stop and ask you, with what it would suggest.
    It gets the [rules](#rules) of the repository and your own with its task, and follows them.
    It proves each acceptance criterion with a test through the outermost layer the tests
-   reach (an HTTP API, a command, a page rendered headless), or says why none can. Where the
+   reach (an HTTP API, a command, a page rendered headless), or says why none can. For each
+   threat it writes a test that tries the attack. Where the
    change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
    that tries many sequences and shrinks a failing one to the shortest. Once it builds and its tests pass, it tries the change as its user would, wherever that can
    be done in the worktree: a server on a free port called over HTTP, the commands of a program
@@ -64,7 +69,12 @@ the next is a document, never a memory.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
    one is a blocking finding that names the rule. So is an acceptance criterion without a test
-   that would fail without the change, unless the implementer said why none can be written. Blocking findings go back to the implementer,
+   that would fail without the change, unless the implementer said why none can be written,
+   and a threat without a test that tries the attack. It looks for injection, secrets in logs
+   and errors, missing checks of who may do something, paths that lead out of their folder,
+   unsafe deserialization and input without a limit, and names the input that does harm. The
+   scanners a repository names in `security_commands` run in the worktree before each round,
+   and the reviewer reads what they said; the pull request names what ran. Blocking findings go back to the implementer,
    who fixes each one or rejects it with a reason; a new reviewer, again without history of its
    own, checks the result. Beside it, in every round of the whole change, a second reviewer asks
    only what a review of the whole passes over: what happens when a call or a write fails half
@@ -491,6 +501,7 @@ runs older than that field. `CID_HOME` moves the folder.
   "max_review_rounds": 3,
   "fix_minor_findings": true,
   "failure_review": true,
+  "security_commands": [],
   "language": "German",
   "mutation": "off",
   "mutation_limit": 10,
