@@ -1,0 +1,63 @@
+@page "/machine"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inherits PersonPage
+@inject Machines Machines
+
+<PageTitle>Your machine · cid</PageTitle>
+
+@* The machine a developer joined with cid login, and for an admin those of everyone, each with a way to withdraw it. *@
+<main class="first">
+    <h1 class="brand">cid</h1>
+    <h2>Your machine</h2>
+    @if (_mine is null)
+    {
+        <p id="none" class="muted">No machine is joined. Run <code>cid login @_server</code> on yours.</p>
+    }
+    else
+    {
+        <MachineLine Machine="_mine" OnWithdraw="Withdraw" />
+    }
+    @if (Me?.IsAdmin == true)
+    {
+        <h2>Everyone's machines</h2>
+        @if (_all.Count == 0)
+        {
+            <p class="muted">Nobody joined a machine yet.</p>
+        }
+        @foreach (var machine in _all)
+        {
+            <MachineLine @key="machine.Person" Machine="machine" ShowPerson="true" OnWithdraw="Withdraw" />
+        }
+    }
+</main>
+
+@code {
+    [Inject] private NavigationManager Navigation { get; set; } = null!;
+
+    private Machine? _mine;
+    private IReadOnlyList<Machine> _all = [];
+    private string _server = "";
+
+    protected override Task OnSignedInAsync()
+    {
+        _server = Navigation.BaseUri.TrimEnd('/');
+        Read();
+        return Task.CompletedTask;
+    }
+
+    private void Read()
+    {
+        if (Me is null) return;
+        _mine = Machines.Get(Me.Id);
+        _all = Me.IsAdmin ? Machines.All() : [];
+    }
+
+    private void Withdraw(Machine machine)
+    {
+        // One's own, or anyone's for an admin.
+        if (Me is null || (machine.Person != Me.Id && !Me.IsAdmin)) return;
+        Machines.Withdraw(machine.Person);
+        Read();
+    }
+}

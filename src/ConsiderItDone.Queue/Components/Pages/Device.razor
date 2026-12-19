@@ -1,0 +1,74 @@
+@page "/login/device"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inherits PersonPage
+@inject Machines Machines
+
+<PageTitle>Join a machine · cid</PageTitle>
+
+@* Where a developer confirms the code cid login shows at their terminal. *@
+<main class="first">
+    <h1 class="brand">cid</h1>
+    @if (_joined is not null)
+    {
+        <p id="joined" class="good">@_joined is joined as @Me?.FullName. Go back to its terminal.</p>
+    }
+    else
+    {
+        <h2>Join a machine</h2>
+        <p class="muted">Type the code <code>cid login</code> shows at your terminal. Confirm only a code your own terminal shows: the machine then works as you.</p>
+        <form class="row" @onsubmit="Look">
+            <input id="code" aria-label="Code" placeholder="BCDF-GHJK" autocomplete="off" spellcheck="false" @bind="_code" @bind:event="oninput" />
+            <button type="submit">Look it up</button>
+        </form>
+        @if (_waiting is not null)
+        {
+            <p id="found">The machine <strong>@_waiting.MachineName</strong> asks to join as <strong>@Me?.FullName</strong>.
+                @if (_has is not null)
+                {
+                    <span> It takes the place of <strong>@_has.MachineName</strong>, whose token stops working.</span>
+                }
+            </p>
+            <button id="confirm" class="primary" @onclick="Confirm">Join this machine</button>
+        }
+        else if (_looked)
+        {
+            <p id="unknown" class="bad">No login waits under that code. It may be mistyped or older than 10 minutes: start again with <code>cid login</code>.</p>
+        }
+    }
+</main>
+
+@code {
+    [SupplyParameterFromQuery(Name = "code")] public string? Code { get; set; }
+
+    private string _code = "";
+    private bool _looked;
+    private WaitingLogin? _waiting;
+    private Machine? _has;
+    private string? _joined;
+
+    protected override Task OnSignedInAsync()
+    {
+        if (Code is { Length: > 0 })
+        {
+            _code = Code;
+            Look();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private void Look()
+    {
+        _looked = true;
+        _waiting = Machines.Waiting(_code);
+        _has = Me is null ? null : Machines.Get(Me.Id);
+    }
+
+    private void Confirm()
+    {
+        if (Me is null || _waiting is null) return;
+        if (Machines.Confirm(_waiting.UserCode, Me)) _joined = _waiting.MachineName;
+        else Look();
+    }
+}

@@ -17,7 +17,7 @@ public sealed class QueueStore
     /// <summary>Where the JSON files of a queue before go once their tasks are in the file, in the folder of the queue.</summary>
     internal const string Imported = "json-imported";
 
-    private const string Columns = "id, repository, title, text, key, link, status, taken_by, taken_at, run_id, pr_url, created_at";
+    private const string Columns = "id, repository, title, text, key, link, status, taken_by, taken_at, run_id, pr_url, created_at, person";
 
     private readonly string _connection;
 
@@ -109,7 +109,7 @@ public sealed class QueueStore
         while (Find(connection, id) is not null) id = NewId();
         Execute(connection, $"""
             INSERT INTO tasks ({Columns})
-            VALUES ($id, $repository, $title, $text, $key, $link, 'open', NULL, NULL, NULL, NULL, $created_at)
+            VALUES ($id, $repository, $title, $text, $key, $link, 'open', NULL, NULL, NULL, NULL, $created_at, NULL)
             """,
             ("$id", id),
             ("$repository", repository.Trim()),
@@ -123,26 +123,33 @@ public sealed class QueueStore
         return new QueueAnswer(true, task);
     }
 
-    /// <summary>Takes a task for <paramref name="by"/>, unless it is not open: then it stays as it is. Null for a task that is not there.</summary>
-    public QueueAnswer? Take(string id, string by, string? runId) =>
+    /// <summary>
+    /// Takes a task for <paramref name="by"/>, unless it is not open: then it stays as it is. Null for
+    /// a task that is not there. With <paramref name="person"/>, the id of whoever takes it with a
+    /// token of their own, the task is theirs by that id from then on, whatever they are called.
+    /// </summary>
+    public QueueAnswer? Take(string id, string by, string? runId, string? person = null) =>
         Change(id, """
-            UPDATE tasks SET status = 'taken', taken_by = $by, taken_at = $now, run_id = $run_id
+            UPDATE tasks SET status = 'taken', taken_by = $by, taken_at = $now, run_id = $run_id, person = $person
             WHERE id = $id AND status = 'open'
             """,
             ("$by", by.Trim()),
             ("$now", Stamp(DateTimeOffset.UtcNow)),
-            ("$run_id", runId is { Length: > 0 } ? runId : null));
+            ("$run_id", runId is { Length: > 0 } ? runId : null),
+            ("$person", person));
 
     /// <summary>
     /// Puts a task back to open. Without <paramref name="by"/>, as by hand, whatever it was; with
     /// it, as at the end of a run, only while it is still taken by them. Null for a task that is not there.
     /// </summary>
-    public QueueAnswer? Release(string id, string? by) =>
-        Change(id, """
-            UPDATE tasks SET status = 'open', taken_by = NULL, taken_at = NULL, run_id = NULL, pr_url = NULL
-            WHERE id = $id AND ($by IS NULL OR (status = 'taken' AND taken_by = $by))
+    /// <param name="person">Whoever asks with a token of their own: only while it is theirs, by their id, or was taken under their name before they had one.</param>
+    public QueueAnswer? Release(string id, string? by, string? person = null) =>
+        Change(id, $"""
+            UPDATE tasks SET status = 'open', taken_by = NULL, taken_at = NULL, run_id = NULL, pr_url = NULL, person = NULL
+            WHERE id = $id AND {Theirs("'taken'")}
             """,
-            ("$by", by?.Trim()));
+            ("$by", by?.Trim()),
+            ("$person", person));
 
     /// <summary>
     /// Marks a task done, by which run and with which pull request. Without <paramref name="by"/>,
@@ -150,14 +157,26 @@ public sealed class QueueStore
     /// by them, or done by them already, as a run that was taken up again after its end says once
     /// more with its new pull request. Null for a task that is not there.
     /// </summary>
-    public QueueAnswer? Done(string id, string? by, string? runId, string? prUrl) =>
-        Change(id, """
+    /// <param name="person">Whoever asks with a token of their own: only while it is theirs, by their id, or was taken under their name before they had one.</param>
+    public QueueAnswer? Done(string id, string? by, string? runId, string? prUrl, string? person = null) =>
+        Change(id, $"""
             UPDATE tasks SET status = 'done', run_id = COALESCE($run_id, run_id), pr_url = $pr_url
-            WHERE id = $id AND ($by IS NULL OR (status IN ('taken', 'done') AND taken_by = $by))
+            WHERE id = $id AND {Theirs("'taken', 'done'")}
             """,
             ("$by", by?.Trim()),
+            ("$person", person),
             ("$run_id", runId is { Length: > 0 } ? runId : null),
             ("$pr_url", prUrl is { Length: > 0 } ? prUrl : null));
+
+    /// <summary>
+    /// Whether a task may be changed by whoever asks. With the token of the team: by anyone who
+    /// names nobody, as by hand, or by whom it is taken under their name. With a token of their own:
+    /// by whom it is taken under their id, or under their name before they had such a token.
+    /// </summary>
+    private static string Theirs(string statuses) => $"""
+        (($person IS NULL AND ($by IS NULL OR (status IN ({statuses}) AND taken_by = $by)))
+         OR ($person IS NOT NULL AND status IN ({statuses}) AND (person = $person OR (person IS NULL AND taken_by = $by))))
+        """;
 
     /// <summary>
     /// Takes a task out of the queue for good: an open or a done one, and a taken one only with
@@ -196,12 +215,78 @@ public sealed class QueueStore
     /// </summary>
     private void Create()
     {
-        // A file that has its table is only read here: a start waits for nobody's change.
+        // A file that has its tables is only read here: a start waits for nobody's change.
         using var connection = Open();
-        if (Version(connection) >= 1) return;
+        if (Version(connection) >= Newest) return;
 
         using var transaction = connection.BeginTransaction(deferred: false);
-        if (Version(connection) >= 1) return; // Another server on the same folder was faster.
+        var version = Version(connection); // Another server on the same folder may have been faster.
+        if (version < 1) CreateTasks(connection);
+        if (version < 2) CreatePeople(connection);
+        transaction.Commit();
+    }
+
+    /// <summary>The user_version of a file that has every table this server knows.</summary>
+    internal const long Newest = 2;
+
+    /// <summary>
+    /// Version 2: the machines of the developers with the tokens of their own, and the logins that
+    /// wait to be confirmed. A task may be assigned as well, and says by the id of their identity
+    /// provider whose it is; SQLite changes the states a column allows only in a new table, which the
+    /// tasks are copied into.
+    /// </summary>
+    private static void CreatePeople(SqliteConnection connection)
+    {
+        Execute(connection, "ALTER TABLE tasks RENAME TO tasks_before");
+        Execute(connection, """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                repository TEXT NOT NULL,
+                title TEXT NOT NULL,
+                text TEXT NOT NULL,
+                key TEXT NOT NULL,
+                link TEXT,
+                status TEXT NOT NULL CHECK (status IN ('open', 'assigned', 'taken', 'done')),
+                taken_by TEXT,
+                taken_at TEXT,
+                run_id TEXT,
+                pr_url TEXT,
+                created_at TEXT NOT NULL,
+                person TEXT
+            )
+            """);
+        Execute(connection, """
+            INSERT INTO tasks (id, repository, title, text, key, link, status, taken_by, taken_at, run_id, pr_url, created_at)
+            SELECT id, repository, title, text, key, link, status, taken_by, taken_at, run_id, pr_url, created_at FROM tasks_before ORDER BY rowid
+            """);
+        Execute(connection, "DROP TABLE tasks_before");
+        Execute(connection, """
+            CREATE TABLE machines (
+                person TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                machine TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                seen_at TEXT
+            )
+            """);
+        Execute(connection, """
+            CREATE TABLE logins (
+                device_hash TEXT PRIMARY KEY,
+                user_code TEXT NOT NULL UNIQUE,
+                machine TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                person TEXT,
+                name TEXT,
+                full_name TEXT
+            )
+            """);
+        Execute(connection, "PRAGMA user_version = 2");
+    }
+
+    private static void CreateTasks(SqliteConnection connection)
+    {
         Execute(connection, """
             CREATE TABLE tasks (
                 id TEXT PRIMARY KEY,
@@ -219,7 +304,6 @@ public sealed class QueueStore
             )
             """);
         Execute(connection, "PRAGMA user_version = 1");
-        transaction.Commit();
     }
 
     /// <summary>
@@ -261,7 +345,7 @@ public sealed class QueueStore
             {
                 takenOver += Execute(connection, $"""
                     INSERT INTO tasks ({Columns})
-                    VALUES ($id, $repository, $title, $text, $key, $link, $status, $taken_by, $taken_at, $run_id, $pr_url, $created_at)
+                    VALUES ($id, $repository, $title, $text, $key, $link, $status, $taken_by, $taken_at, $run_id, $pr_url, $created_at, NULL)
                     ON CONFLICT (id) DO NOTHING
                     """,
                     ("$id", task.Id),
@@ -301,7 +385,7 @@ public sealed class QueueStore
         return (takenOver, notTakenOver);
     }
 
-    private SqliteConnection Open()
+    internal SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connection);
         try
@@ -317,7 +401,7 @@ public sealed class QueueStore
     }
 
     /// <summary>A command on the connection, in the transaction it is in, if any.</summary>
-    private static SqliteCommand Command(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    internal static SqliteCommand Command(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
     {
         var command = connection.CreateCommand();
         command.CommandText = sql;
@@ -326,7 +410,7 @@ public sealed class QueueStore
     }
 
     /// <summary>Runs a statement; how many rows it changed.</summary>
-    private static int Execute(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    internal static int Execute(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
     {
         using var command = Command(connection, sql, values);
         return command.ExecuteNonQuery();
@@ -360,17 +444,18 @@ public sealed class QueueStore
         RunId = OrNull(row, 9),
         PrUrl = OrNull(row, 10),
         CreatedAt = Time(row.GetString(11)),
+        Person = OrNull(row, 12),
     };
 
-    private static string? OrNull(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetString(column);
+    internal static string? OrNull(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetString(column);
 
     /// <summary>A status as the file and the JSON of the queue say it: open, taken or done.</summary>
     private static string Word(QueueTaskStatus status) => status.ToString().ToLowerInvariant();
 
     /// <summary>A time as the file keeps it: ISO 8601 in UTC, so that the times sort as text.</summary>
-    private static string Stamp(DateTimeOffset time) => time.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+    internal static string Stamp(DateTimeOffset time) => time.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
-    private static DateTimeOffset Time(string text) => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
+    internal static DateTimeOffset Time(string text) => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
 
     private static string NewId() => Guid.NewGuid().ToString("N")[..12];
 }
