@@ -975,6 +975,12 @@ public sealed class Pipeline
         if (result.Verification.Trim().Length > 0)
             Journal(StageId.Implementation, JournalKind.Note, $"Verification: {result.Verification.Trim()}");
 
+        // What it tried as a user would is what the reporter leaves out of the steps for a person.
+        JournalAll(
+            StageId.Implementation,
+            JournalKind.Note,
+            result.Tried.Where(tried => tried.Trim().Length > 0).Select(tried => $"Tried in the worktree: {tried.Trim()}"));
+
         await _git.CommitAllAsync(Message(result.CommitMessage, "Implement the task"), ct);
         await MeasureAsync(ct);
         if (await _git.LineAsync(ct, "rev-parse", "HEAD") == _state.BaseCommit)
@@ -1781,6 +1787,9 @@ public sealed class Pipeline
         draft.Title = draft.Title.Trim();
         draft.Body = draft.Body.Trim() + "\n\n" + Texts.RunDetails(_store.ReadJournal(_state.Id));
         _state.PrTitle = draft.Title;
+
+        // Kept with the run so that it can be followed from run to run; a report written again counts anew.
+        _state.RetestSteps = Math.Max(0, draft.RetestSteps);
         _store.Write(_state.Id, "pr.md", draft.Body);
         Chat(StageId.Report, ChatKind.Result, $"The pull request is written: {draft.Title}", "report");
         End(StageId.Report, StageStatus.Done);

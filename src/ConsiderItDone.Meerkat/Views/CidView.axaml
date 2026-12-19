@@ -1397,7 +1397,8 @@
 
                         <!--
                             What waits in the queue of the team for the repositories here, the oldest first.
-                            Nothing is taken until Take is pressed; the run then joins the list above.
+                            Nothing is taken until Take is pressed; the run then joins the list above. The
+                            menu behind the dots of a task takes it out of the queue, after asking.
                             Not there while no queue is set.
                         -->
                         <Border x:Name="QueueSection" Classes="list" DataContext="{Binding Queue}" IsVisible="{Binding IsSet}">
@@ -1410,23 +1411,59 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate DataType="vm:QueueEntry">
                                             <Border BorderBrush="{DynamicResource Overlay.Border}" BorderThickness="0,1,0,0" Padding="16,10">
-                                                <DockPanel>
-                                                    <Button DockPanel.Dock="Right"
-                                                            Theme="{StaticResource Primary}"
-                                                            Content="Take"
-                                                            Command="{Binding Take}"
-                                                            Margin="12,0,0,0"
-                                                            VerticalAlignment="Center"
-                                                            ToolTip.Tip="Take it from the queue and start a run with it" />
-                                                    <StackPanel Spacing="3" VerticalAlignment="Center">
-                                                        <TextBlock Classes="strong" FontSize="13.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" />
-                                                        <TextBlock Classes="muted" FontSize="12.5" Text="{Binding Preview}" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPreview}" />
-                                                        <StackPanel Orientation="Horizontal" Spacing="4">
-                                                            <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Where}" />
-                                                            <Button Theme="{StaticResource Quiet}" Content="Open link" Command="{Binding OpenLink}" IsVisible="{Binding HasLink}" VerticalAlignment="Center" />
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <Button DockPanel.Dock="Right"
+                                                                Theme="{StaticResource Primary}"
+                                                                Content="Take"
+                                                                Command="{Binding Take}"
+                                                                Margin="8,0,0,0"
+                                                                VerticalAlignment="Center"
+                                                                ToolTip.Tip="Take it from the queue and start a run with it" />
+                                                        <!-- What is rarely wanted is behind the dots: taking the task out of the queue. -->
+                                                        <Panel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center">
+                                                            <ToggleButton x:Name="QueueTaskMore"
+                                                                          Theme="{StaticResource Picker}"
+                                                                          Padding="6,5"
+                                                                          IsChecked="{Binding IsMenuOpen, Mode=TwoWay}"
+                                                                          ToolTip.Tip="More"
+                                                                          AutomationProperties.Name="{Binding Heading, StringFormat='More for {0}'}">
+                                                                <TextBlock Classes="mark" Text="{x:Static vm:Icons.Wait}" Foreground="{Binding $parent[ToggleButton].Foreground}" />
+                                                            </ToggleButton>
+                                                            <Popup PlacementTarget="{Binding #QueueTaskMore}"
+                                                                   Placement="BottomEdgeAlignedRight"
+                                                                   VerticalOffset="6"
+                                                                   IsLightDismissEnabled="True"
+                                                                   IsOpen="{Binding IsMenuOpen, Mode=TwoWay}">
+                                                                <Border Classes="menu">
+                                                                    <Button Theme="{StaticResource MenuRow}" Command="{Binding AskRemove}" ToolTip.Tip="Asks first">
+                                                                        <TextBlock FontSize="12.5" Text="Remove from the queue …" />
+                                                                    </Button>
+                                                                </Border>
+                                                            </Popup>
+                                                        </Panel>
+                                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                                            <TextBlock Classes="strong" FontSize="13.5" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Classes="muted" FontSize="12.5" Text="{Binding Preview}" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPreview}" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                                <TextBlock Classes="muted" FontSize="11.5" VerticalAlignment="Center" Text="{Binding Where}" />
+                                                                <Button Theme="{StaticResource Quiet}" Content="Open link" Command="{Binding OpenLink}" IsVisible="{Binding HasLink}" VerticalAlignment="Center" />
+                                                            </StackPanel>
                                                         </StackPanel>
-                                                    </StackPanel>
-                                                </DockPanel>
+                                                    </DockPanel>
+                                                    <!-- Asked once more, as the task cannot be brought back. -->
+                                                    <DockPanel Margin="0,10,0,0" IsVisible="{Binding IsAskingRemove}">
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                            <Button Content="Keep" Command="{Binding Keep}" />
+                                                            <Button Theme="{StaticResource Danger}" Content="Remove" Command="{Binding Remove}" />
+                                                        </StackPanel>
+                                                        <TextBlock VerticalAlignment="Center"
+                                                                   TextWrapping="Wrap"
+                                                                   FontSize="12.5"
+                                                                   Margin="0,0,12,0"
+                                                                   Text="Remove it from the queue? Nobody can take it then, and it cannot be brought back." />
+                                                    </DockPanel>
+                                                </StackPanel>
                                             </Border>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>

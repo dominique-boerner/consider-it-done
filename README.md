@@ -47,6 +47,10 @@ the next is a document, never a memory.
    checkout stays as it is. Where the requirements are silent it decides and writes the
    decision down instead of stopping. Only where the code and the task contradict each other
    in a way it should not settle alone does it stop and ask you, with what it would suggest.
+   Once it builds and its tests pass, it tries the change as its user would, wherever that can
+   be done in the worktree: a server on a free port called over HTTP, the commands of a program
+   against a temporary folder, a page rendered headless and looked at. The commands for that
+   ask leave like any other.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. Blocking findings go back to the implementer, who fixes each one or rejects it
    with a reason; a new reviewer, again without history of its own, checks the result. After
@@ -55,7 +59,9 @@ the next is a document, never a memory.
    does not belong, such as one more line in a list that grows with every change.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
-   verified, what is open.
+   verified, what is open. Retest required keeps only the steps that need a person, each
+   saying why (a real Claude Code, a real tracker or remote service, an app on a display), and
+   names what the agents tried themselves and what they saw.
 
 Then you are shown the pull request and asked. Only on your word is the branch pushed and the
 pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`.
@@ -98,10 +104,11 @@ interrupted keeps its task, since it can be taken up again; started anew with Re
 the task goes on with the new run. One that was aborted gave its task back, so Retry takes it
 again first, and starts nothing where someone else took it since. A run kept local and published
 later tells the queue its pull request then, and one taken up again after its end says it is done
-once more. A task given back by hand meanwhile is no longer the run's: the queue stays as it is,
-and the run says so. Where the queue cannot be reached at that moment, the run says so in its
-journal and stays as it ended. The queue keeps who took which task and what came of it, and sends
-nothing anywhere: whoever put a task there asks it with `GET /tasks/<id>`.
+once more. A task given back by hand or removed from the queue meanwhile is no longer the run's:
+the queue stays as it is, and the run says which. Where the queue cannot be reached at that
+moment, the run says so in its journal and stays as it ended. The queue keeps who took which task
+and what came of it, and sends nothing anywhere: whoever put a task there asks it with
+`GET /tasks/<id>`.
 
 ### Starting it
 
@@ -196,10 +203,11 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 |---|---|
 | `GET /tasks[?status=open]` | the tasks, the oldest first; `open`, `taken` or `done` narrows it |
 | `GET /tasks/<id>` | one task |
-| `POST /tasks` | a new task: `repository`, `title`, and `text`, `key`, `link` where there are some |
+| `POST /tasks` | a new task: `repository`, `title`, and `text`, `key`, `link` where there are some; 201 with it. 200 with the task that has the key already, while it is open or taken |
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
+| `DELETE /tasks/<id>[?force=true]` | takes an open or a done task out for good, 200 with it as it was; a taken one only with `force=true`, else 409 with who has it; 404 where there is none |
 
 ### Backing it up
 
@@ -233,11 +241,23 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 
 `key` and `link` are for a task that comes from somewhere: a key such as `SHOP-123` stands before
 the title in the task a run gets, and so in the name of its branch, and the link follows the text.
-Each POST is a task of its own, and the answer, 201, is the task with its `id`. Which tasks go to
-the queue, and when, is up to whatever sends them; an issue tracker's rule that sends a web request
-on an issue moved to a status does, with the issue's fields put into that body. A tool that cannot
-set a header can bring the token as `?token=<token>` in the address instead; keep that address out
-of the access log of the proxy.
+Which tasks go to the queue, and when, is up to whatever sends them; an issue tracker's rule that
+sends a web request on an issue moved to a status does, with the issue's fields put into that
+body. A tool that cannot set a header can bring the token as `?token=<token>` in the address
+instead; keep that address out of the access log of the proxy.
+
+One task per key: while a task of the same repository has the key and is open or taken, a POST of
+it makes no second one, so an issue moved to that status twice is in the queue once. The key is
+compared ignoring case, and the repository as cid compares clones, so its HTTPS and its SSH address
+are one; another repository may have a key of the same name. The answer is then 200, with the task
+there is as it is: what the second POST says does not change it. Once that task is done, the key
+comes in as a new task again, as for an issue that was opened again. A POST without a key is always
+a task of its own.
+
+The answer, 201 for a new task and 200 for the one there was, is the task with its `id`. A sender
+that may want to take its task back later keeps that id, as a task is removed by its id: a Jira
+rule, for one, puts `{{webResponse.body.id}}` into a property of the issue, and a later rule for an
+issue that leaves the status sends `DELETE /tasks/<id>` with it.
 
 ### Taking a task
 
@@ -252,8 +272,16 @@ SSH address of one repository count as one.
   `cid take SHOP-123` means that one, by its key or by any part of its id. Then it asks where the
   run begins as `cid "<task>"` does (`--here` and `--from` work as there), takes the task, and
   starts the run. Taken by someone else meanwhile, it says by whom and starts nothing.
+- `cid queue remove SHOP-123` takes a task out of the queue for good, such as one sent by mistake,
+  found by its key or by any part of its id; within a repository, its own task of that key is
+  meant, and of a key done before, the task still in work. A part of an id that several tasks have
+  names none of them: it lists them with their ids. An open or a done task goes without a
+  question. One that someone has is only removed after asking, since a run of theirs may be
+  working on it: that run keeps its work, and says at its end that the task is no longer in the
+  queue.
 - In Meerkat the open tasks for the repositories of the settings are below the runs, under "In the
-  queue". Take takes one and starts its run, which joins the list.
+  queue". Take takes one and starts its run, which joins the list. The menu behind the dots of a
+  task removes it from the queue, after asking.
 
 The queue names you by `git config user.name` of the repository, or else by your user name on the
 system. A run gets `# KEY: title`, the text and the link as its task, so the key is in the name of
@@ -261,15 +289,18 @@ its branch as well.
 
 A task whose developer is gone, or one that should be worked once more, goes back to open with
 `POST /tasks/<id>/release` and no body. The queue does not notice by itself that someone stopped
-working on a task.
+working on a task. One that nobody should work, such as one sent by mistake or whose issue went
+back, is taken out for good with `cid queue remove` or `DELETE /tasks/<id>`; nothing brings it
+back but a backup of `cid-queue.db`.
 
 ## The journal
 
 Everything a human should know about how the result came to be is kept in a journal:
 questions and your answers, assumptions, decisions, deviations from the plan, every review
-finding and whether it was fixed or rejected, and what you decided on the way. The pipeline
-writes it from the structured results of the agents, so it does not depend on an agent
-remembering to. `cid show` prints it; the reporter builds the pull request from it.
+finding and whether it was fixed or rejected, what the implementer tried in the worktree and
+what it saw, and what you decided on the way. The pipeline writes it from the structured
+results of the agents, so it does not depend on an agent remembering to. `cid show` prints it;
+the reporter builds the pull request from it.
 
 ## Install
 
@@ -304,6 +335,7 @@ folder on your `PATH` (`./install.ps1 -AddToPath` does it for you on Windows).
 | `cid clean [run\|--all]` | remove the worktree of a run; branch and record stay |
 | `cid queue` | the tasks of the [queue](#the-queue) for the repository of the current folder |
 | `cid take [key\|id]` | take a task of the queue and work it here: the one named, or the oldest open one |
+| `cid queue remove <key\|id>` | take a task out of the queue for good; asks first where someone has it |
 
 Without `[run]`, the newest run of the current repository is meant.
 
@@ -352,7 +384,10 @@ Nothing is written into your repository except the branch.
 
 `run.json` and `journal.jsonl` are the interface for other surfaces: anything that can read
 them can show a run. Its status is `running`, `waiting`, `done`, `failed`, `aborted`, or
-`interrupted`, for a run whose program ended while it worked. `CID_HOME` moves the folder.
+`interrupted`, for a run whose program ended while it worked. `retest_steps` is how many steps
+its pull request leaves for a person to try by hand, as the reporter last wrote it: 0 where the
+agents tried everything, and null before the report, in a run that answered its task, and in
+runs older than that field. `CID_HOME` moves the folder.
 
 ## Configuration
 
@@ -502,8 +537,10 @@ prompts keeps the rules it had when you made it.
 ## What to know
 
 - The implementer has to build and test, so it runs commands: those your Claude Code settings
-  allow, and those you allow when it asks. It works in a worktree, but that is a convention and
-  not a sandbox.
+  allow, and those you allow when it asks. It also starts servers and runs the program to try
+  the change, in temporary folders and on free ports; those commands ask leave like any other,
+  and run unasked where your Claude Code settings, `implementer_allowed_tools` or `approve_all`
+  allow them. It works in a worktree, but that is a convention and not a sandbox.
 - What a run costs is mostly context that is read again with every step an agent takes. The
   implementer therefore gets a short list of tools (`implementer_tools`; an empty list gives
   it all of Claude Code's, at about twice the context per step), the analyst hands it the
@@ -610,7 +647,9 @@ release is the same for every system and is started with `dotnet`.
   one. It is asked when Meerkat starts and every half minute while you look at the page. Take takes
   a task and starts its run, which joins the list like any other and is not brought into view;
   nothing is taken without it. Where someone else was a moment faster, it says who has the task. A
-  line says so where the queue cannot be reached.
+  task that should not be worked is taken out of the queue from the menu behind its dots: "Remove
+  from the queue …" asks first, and Remove takes it out for good, Keep leaves it. A line says so
+  where the queue cannot be reached.
 - **The status bar** shows a run at work, and turns yellow with a card when one waits for you.
   A run that fails gets a red card until you have looked at it. A pull request with conflicts gets
   a yellow card until they are resolved.
@@ -643,6 +682,30 @@ it up again where it stopped.
 ```
 dotnet test
 ```
+
+### Trying a change by hand
+
+What the implementer of a run tries in this repository, and anyone can try without touching
+their own runs or the queue of their team:
+
+- The queue: with a token of its own, its file in a temporary folder, and on a free port. Then
+  call it with curl as [above](#putting-a-task-there), with the token and without it, which it
+  answers with 401.
+
+  ```
+  CID_QUEUE_TOKEN=s3cret CID_QUEUE_DATA=<temporary folder> dotnet run --project src/ConsiderItDone.Queue -- --urls http://127.0.0.1:<free port>
+  ```
+
+- The commands of cid: `CID_HOME` set to another temporary folder, with a `config.json` there
+  that names that queue: `{"queue_url": "http://127.0.0.1:<free port>", "queue_token": "s3cret"}`.
+  Then `dotnet run --project <clone>/src/ConsiderItDone.Cli -- queue`, from a folder outside any
+  repository, where it lists all tasks. `runs` and `show` read the runs in that folder.
+- The page in Meerkat: `CID_PICTURES` set to a folder, then
+  `dotnet test tests/ConsiderItDone.Meerkat.Tests --filter <name of a test>`. The tests that take
+  pictures save them there as PNG files, to be looked at.
+
+Only a person can try what needs a real Claude Code, such as `cid take` past "Work this task?" or
+a run, and the real Meerkat app.
 
 ## Releases
 
