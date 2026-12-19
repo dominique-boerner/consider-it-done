@@ -29,8 +29,8 @@ Do not commit or push; the pipeline commits.
   that fault in place now, each with its `file` (from the root of the repository) and its
   `selector`. For every other finding leave `tests` empty.
 - `assumptions`: new ones you made while fixing, if any.
-- `acceptance_tests`: where you added or changed the test that proves an acceptance criterion
-  or guards against a threat,
+- `acceptance_tests`: where you added or changed the test that proves an acceptance criterion,
+  guards against a threat or checks a criterion of accessibility,
   such as for a finding that it had none, that criterion with its `test`, as in your
   implementation. Only those; empty otherwise.
 - `verification`: what you built and which tests ran when, near a fix or the whole suite, and

@@ -119,12 +119,12 @@
             <Style Selector="^.bad">
                 <Setter Property="Background" Value="{DynamicResource Overlay.DangerSurface}" />
                 <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Danger}" />
-                <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+                <Setter Property="Foreground" Value="{DynamicResource Cid.DangerText}" />
             </Style>
             <Style Selector="^.ask">
                 <Setter Property="Background" Value="{DynamicResource Overlay.WarningSurface}" />
                 <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Warning}" />
-                <Setter Property="Foreground" Value="{DynamicResource Overlay.Warning}" />
+                <Setter Property="Foreground" Value="{DynamicResource Cid.WarningText}" />
             </Style>
             <Style Selector="^.busy">
                 <Setter Property="Background" Value="{DynamicResource Overlay.Hover}" />
@@ -134,7 +134,7 @@
             <Style Selector="^.good">
                 <Setter Property="Background" Value="{DynamicResource Overlay.SuccessSurface}" />
                 <Setter Property="BorderBrush" Value="{DynamicResource Overlay.Success}" />
-                <Setter Property="Foreground" Value="{DynamicResource Overlay.Success}" />
+                <Setter Property="Foreground" Value="{DynamicResource Cid.SuccessText}" />
             </Style>
         </ControlTheme>
 
@@ -358,11 +358,7 @@
             </Style>
         </ControlTheme>
 
-        <!-- Who speaks in the conversation of a run, in a color each; the analyst has the accent of the theme. -->
-        <SolidColorBrush x:Key="ImplementerBrush" Color="#A371F7" />
-        <SolidColorBrush x:Key="MutationBrush" Color="#2DB5A0" />
-        <SolidColorBrush x:Key="ReviewerBrush" Color="#E0759A" />
-        <SolidColorBrush x:Key="ReporterBrush" Color="#D98C4A" />
+        <!-- Who speaks in the conversation of a run, in a colour each, is in CidColors, in the dark and the light look. -->
 
         <!-- A stage in the line at the head of a run: its mark in the color of how it went, its name and what it found. -->
         <DataTemplate x:Key="StageCell" DataType="{x:Type vm:StageRow}">
@@ -440,7 +436,8 @@
                     Classes.bad="{Binding RowFailed}"
                     Classes.good="{Binding RowDone}"
                     Command="{Binding Select}"
-                    ToolTip.Tip="{Binding Where}">
+                    ToolTip.Tip="{Binding Where}"
+                    AutomationProperties.Name="{Binding Heading}">
                 <Grid Classes="row"
                       Classes.analyst="{Binding RowIsAnalyst}"
                       Classes.implementer="{Binding RowIsImplementer}"
@@ -697,16 +694,16 @@
             <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
         </Style>
         <Style Selector="TextBlock.good">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Success}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.SuccessText}" />
         </Style>
         <Style Selector="TextBlock.busy">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
         </Style>
         <Style Selector="TextBlock.ask">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Warning}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.WarningText}" />
         </Style>
         <Style Selector="TextBlock.bad">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.DangerText}" />
         </Style>
         <Style Selector="TextBlock.latest">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Text}" />
@@ -724,7 +721,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
         </Style>
         <Style Selector="v|Prose.bad">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.DangerText}" />
         </Style>
 
         <!--
@@ -767,7 +764,8 @@
             <Setter Property="Height" Value="10" />
             <Setter Property="TextAlignment" Value="Center" />
             <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
-            <Setter Property="Opacity" Value="0.6" />
+            <!-- Faint, but not below 3:1 in either look (WCAG 2.1, 1.4.11): it says a stage is still ahead. -->
+            <Setter Property="Opacity" Value="0.75" />
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
@@ -810,28 +808,28 @@
             <Setter Property="Foreground" Value="{DynamicResource Overlay.Accent}" />
         </Style>
         <Style Selector=":is(Panel).implementer Border.avatar">
-            <Setter Property="Background" Value="{StaticResource ImplementerBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ImplementerBrush}" />
         </Style>
         <Style Selector=":is(Panel).implementer TextBlock.agent">
-            <Setter Property="Foreground" Value="{StaticResource ImplementerBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource ImplementerBrush}" />
         </Style>
         <Style Selector=":is(Panel).mutation Border.avatar">
-            <Setter Property="Background" Value="{StaticResource MutationBrush}" />
+            <Setter Property="Background" Value="{DynamicResource MutationBrush}" />
         </Style>
         <Style Selector=":is(Panel).mutation TextBlock.agent">
-            <Setter Property="Foreground" Value="{StaticResource MutationBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource MutationBrush}" />
         </Style>
         <Style Selector=":is(Panel).reviewer Border.avatar">
-            <Setter Property="Background" Value="{StaticResource ReviewerBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ReviewerBrush}" />
         </Style>
         <Style Selector=":is(Panel).reviewer TextBlock.agent">
-            <Setter Property="Foreground" Value="{StaticResource ReviewerBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource ReviewerBrush}" />
         </Style>
         <Style Selector=":is(Panel).reporter Border.avatar">
-            <Setter Property="Background" Value="{StaticResource ReporterBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ReporterBrush}" />
         </Style>
         <Style Selector=":is(Panel).reporter TextBlock.agent">
-            <Setter Property="Foreground" Value="{StaticResource ReporterBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource ReporterBrush}" />
         </Style>
 
         <!--
@@ -845,19 +843,19 @@
             <Setter Property="Background" Value="{DynamicResource Overlay.Warning}" />
         </Style>
         <Style Selector="Grid.row.ask TextBlock.agent">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Warning}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.WarningText}" />
         </Style>
         <Style Selector="Grid.row.bad Border.avatar">
             <Setter Property="Background" Value="{DynamicResource Overlay.Danger}" />
         </Style>
         <Style Selector="Grid.row.bad TextBlock.agent">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Danger}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.DangerText}" />
         </Style>
         <Style Selector="Grid.row.good Border.avatar">
             <Setter Property="Background" Value="{DynamicResource Overlay.Success}" />
         </Style>
         <Style Selector="Grid.row.good TextBlock.agent">
-            <Setter Property="Foreground" Value="{DynamicResource Overlay.Success}" />
+            <Setter Property="Foreground" Value="{DynamicResource Cid.SuccessText}" />
         </Style>
         <Style Selector="Grid.row.stopped TextBlock.agent">
             <Setter Property="Foreground" Value="{DynamicResource Overlay.TextMuted}" />
@@ -1216,6 +1214,7 @@
                                      IsSpinning="{Binding IsStarting}">
                             <StackPanel Spacing="10">
                                 <TextBox x:Name="TaskInput"
+                                         AutomationProperties.Name="Task"
                                          Text="{Binding TaskText}"
                                          PlaceholderText="Describe a change, or paste an issue."
                                          IsReadOnly="{Binding IsStarting}"
@@ -1287,7 +1286,8 @@
                                         <ToggleButton x:Name="RepositoryPicker"
                                                       Theme="{StaticResource Picker}"
                                                       DataContext="{Binding Repository}"
-                                                      ToolTip.Tip="{Binding Path}">
+                                                      ToolTip.Tip="{Binding Path}"
+                                                      AutomationProperties.Name="{Binding Name, StringFormat='Repository {0}'}">
                                             <StackPanel Orientation="Horizontal" Spacing="2">
                                                 <TextBlock Classes="icon" Text="{x:Static vm:Icons.Folder}" Foreground="{Binding $parent[ToggleButton].Foreground}" />
                                                 <TextBlock Text="{Binding Name}" FontSize="12.5" VerticalAlignment="Center" Foreground="{Binding $parent[ToggleButton].Foreground}" />
@@ -1361,6 +1361,7 @@
                                 <DockPanel Margin="14,6,14,6">
                                     <TextBlock DockPanel.Dock="Left" Classes="mark" Text="{x:Static vm:Icons.Search}" Margin="0,0,4,0" />
                                     <TextBox x:Name="SearchInput"
+                                             AutomationProperties.Name="Search the runs"
                                              Text="{Binding Query}"
                                              PlaceholderText="Search runs …"
                                              FontSize="13"
@@ -1590,7 +1591,7 @@
                                             <DockPanel x:Name="Filters" IsVisible="{Binding HasFilters}">
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <Button x:Name="AllFilter" Theme="{StaticResource Tab}" Classes.chosen="{Binding IsAllChosen}" Command="{Binding ShowAll}" Content="{Binding AllLabel}" />
-                                                    <Button x:Name="DecisionsFilter" Theme="{StaticResource Tab}" Classes="decision" Classes.chosen="{Binding IsDecisionsChosen}" Command="{Binding ShowDecisions}" IsVisible="{Binding HasDecisions}">
+                                                    <Button x:Name="DecisionsFilter" Theme="{StaticResource Tab}" Classes="decision" Classes.chosen="{Binding IsDecisionsChosen}" Command="{Binding ShowDecisions}" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="{Binding DecisionsLabel}">
                                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                                             <TextBlock Classes="dot ask" Text="{x:Static vm:Icons.Dot}" />
                                                             <TextBlock Text="{Binding DecisionsLabel}" VerticalAlignment="Center" />
@@ -1624,6 +1625,7 @@
                                                 </Button>
                                                 <!-- Enter sends, Shift+Enter starts a new line: CidView sees the key before the box does. -->
                                                 <TextBox x:Name="ChatInput"
+                                                         AutomationProperties.Name="Write to the run"
                                                          Text="{Binding Draft}"
                                                          PlaceholderText="{Binding Placeholder}"
                                                          AcceptsReturn="True"
@@ -1823,7 +1825,7 @@
                                                         <DataTemplate DataType="{x:Type vm:GroupMessage}">
                                                             <Border Classes="fold" Margin="32,0,0,0" HorizontalAlignment="Left" MaxWidth="728">
                                                                 <StackPanel Spacing="6">
-                                                                    <Button Theme="{StaticResource Bare}" Command="{Binding Toggle}" HorizontalAlignment="Left">
+                                                                    <Button Theme="{StaticResource Bare}" Command="{Binding Toggle}" HorizontalAlignment="Left" AutomationProperties.Name="{Binding Heading}">
                                                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                                                             <TextBlock Classes="mark" FontSize="10" Width="10" Height="10" Text="{Binding Arrow}" />
                                                                             <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding Heading}" />
@@ -1850,7 +1852,7 @@
                                                         <DataTemplate DataType="{x:Type vm:FindingsMessage}">
                                                             <Border Classes="fold" Margin="32,0,0,0" HorizontalAlignment="Left" MaxWidth="728">
                                                                 <StackPanel Spacing="8">
-                                                                    <Button Theme="{StaticResource Bare}" Command="{Binding Toggle}" HorizontalAlignment="Left">
+                                                                    <Button Theme="{StaticResource Bare}" Command="{Binding Toggle}" HorizontalAlignment="Left" AutomationProperties.Name="{Binding Heading}">
                                                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                                                             <TextBlock Classes="mark" FontSize="10" Width="10" Height="10" Text="{Binding Arrow}" />
                                                                             <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding Heading}" />
@@ -1979,6 +1981,16 @@
                                                                             </ItemsControl.ItemTemplate>
                                                                         </ItemsControl>
                                                                     </StackPanel>
+                                                                    <StackPanel x:Name="PlanAccessibility" Spacing="2" IsVisible="{Binding HasAccessibility}">
+                                                                        <TextBlock Text="ACCESSIBILITY" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Accessibility}">
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate>
+                                                                                    <TextBlock FontSize="13" Margin="0,2" TextWrapping="Wrap" Text="{Binding}" />
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                    </StackPanel>
                                                                     <StackPanel x:Name="PlanPatterns" Spacing="2" IsVisible="{Binding HasPatterns}">
                                                                         <TextBlock Text="PATTERNS IT FOLLOWS" Theme="{DynamicResource Overlay.ColumnHeader}" Margin="0,4,0,2" />
                                                                         <ItemsControl ItemsSource="{Binding Patterns}">
@@ -2042,7 +2054,7 @@
                                                                     <!-- How the implementer is to go about it: there to read, folded away. -->
                                                                     <Border x:Name="PlanDetails" Classes="fold" HorizontalAlignment="Stretch" IsVisible="{Binding HasDetails}">
                                                                         <StackPanel Spacing="6">
-                                                                            <Button x:Name="PlanDetailsToggle" Theme="{StaticResource Bare}" Command="{Binding ToggleDetails}" HorizontalAlignment="Left">
+                                                                            <Button x:Name="PlanDetailsToggle" Theme="{StaticResource Bare}" Command="{Binding ToggleDetails}" HorizontalAlignment="Left" AutomationProperties.Name="{Binding DetailsHeading}">
                                                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                                                     <TextBlock Classes="mark" FontSize="10" Width="10" Height="10" Text="{Binding DetailsArrow}" />
                                                                                     <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="{Binding DetailsHeading}" />

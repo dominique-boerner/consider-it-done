@@ -79,6 +79,14 @@ you leave out of the user's part is not lost: it goes into the notes.
   that tries the attack and shows that the protection holds. They are named T1, T2 and so on for
   you, in this order. A change to texts, to the layout of a page or to code that takes nothing
   from outside has none: do not invent one.
+- `accessibility`: empty unless the change touches a user interface (a page, a component, a
+  window, a dialog). Then one line per criterion of WCAG 2.1 level AA it affects, with how it
+  will be checked: "1.4.3 Contrast: the colours of the new label keep 4.5:1 in the light and the
+  dark look, computed in a test". Likely ones are 1.1.1 non-text content, 1.4.1 use of colour,
+  1.4.3 contrast, 1.4.11 non-text contrast, 2.1.1 keyboard, 2.1.2 no keyboard trap, 2.4.3 focus
+  order, 2.4.7 focus visible and 4.1.2 name, role, value. Name only those the change affects.
+  They are named W1, W2 and so on for you, in this order. A change to a command line, a server
+  or a library has none.
 - `notes`: for the implementer, how to go about each step: the files, types, methods and fields,
   the order, the tests to write, and what you take for granted that the user would not decide
   otherwise. This is where the detail goes, as much as the task needs.

@@ -114,6 +114,7 @@ public sealed class PlanPrompt : Observable
         Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
         Acceptance = Texts.Criteria(analysis);
         Threats = Texts.Threats(analysis);
+        Accessibility = Texts.Accessibility(analysis);
         Notes = analysis.Notes.Select((note, i) => Texts.Step(i, note)).ToList();
         Files = analysis.Files;
         ToggleDetails = new Command(() => ShowsDetails = !ShowsDetails);
@@ -174,6 +175,11 @@ public sealed class PlanPrompt : Observable
     /// <summary>What someone from outside could do with the change: "T1. …, through …, against …. Protection: …. Test: …".</summary>
     public IReadOnlyList<string> Threats { get; }
     public bool HasThreats => Threats.Count > 0;
+
+    /// <summary>The criteria of WCAG 2.1 AA the change affects, "W1. 1.4.3 Contrast: …", each with how it is checked.</summary>
+    public IReadOnlyList<string> Accessibility { get; }
+
+    public bool HasAccessibility => Accessibility.Count > 0;
 
     /// <summary>The steps as one numbered list, as the page shows it.</summary>
     public string PlanText => string.Join('\n', Plan);

@@ -346,6 +346,13 @@ public static class Views
             foreach (var threat in Texts.Threats(analysis)) rows.Add(new Text(threat));
         }
 
+        if (Texts.Accessibility(analysis) is { Count: > 0 } accessibility)
+        {
+            rows.Add(Text.Empty);
+            rows.Add(new Markup("[bold]Accessibility[/]"));
+            foreach (var criterion in accessibility) rows.Add(new Text(criterion));
+        }
+
         Bullets(rows, "Patterns it follows", analysis.Patterns);
         Bullets(rows, "Code that has outgrown its place", analysis.Structure);
         Bullets(rows, "Meets other runs at work", analysis.Overlaps);

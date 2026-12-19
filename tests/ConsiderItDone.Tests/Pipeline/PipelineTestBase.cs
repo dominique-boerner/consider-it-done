@@ -507,6 +507,7 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The acceptance criteria of the analysis, the tests the implementer names for them, and those the first fix round adds.</summary>
         public List<string> Acceptance { get; init; } = [];
         public List<Threat> Threats { get; init; } = [];
+        public List<string> Accessibility { get; init; } = [];
         public List<AcceptanceTest> AcceptanceTests { get; init; } = [];
         public List<AcceptanceTest> FixedAcceptanceTests { get; init; } = [];
 
@@ -572,6 +573,7 @@ public abstract class PipelineTestBase : IDisposable
                         Notes = ["Write greeting.txt in the root with File.WriteAllText", "No test: the file is data"],
                         Acceptance = Acceptance,
                         Threats = Threats,
+                        Accessibility = Accessibility,
                         Files = ["README.md: says where such files go"],
                         Overlaps = Overlaps,
                         Patterns = Patterns,

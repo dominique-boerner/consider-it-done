@@ -42,6 +42,16 @@ checkout is elsewhere and must not be touched.
   shows that the protection holds: a hostile text that must not run, a request without the
   token or with another one, a path that leads out of the folder it must stay in, an input
   larger than the limit.
+- For each criterion of accessibility of the requirements (W1, W2, …), write the test that checks
+  what can be checked by a program. On the web: axe-core through Playwright
+  (`@axe-core/playwright`) or `jest-axe` on the pages and components the change touches, with no
+  violations of the WCAG 2.1 A and AA rules. In a desktop user interface such as Avalonia: headless
+  tests that every control one can use has a name for screen readers (its text, or
+  `AutomationProperties.Name` where it shows only an icon), that Tab reaches everything in an
+  order that follows the layout, and that the colours keep their contrast in the light and the
+  dark look: at least 4.5:1 for text (3:1 for large text) and 3:1 for controls and the focus,
+  computed from the colours, not judged from a picture. What only a screen reader can tell, say
+  in `untested`.
 - Where the change has a state machine (states and the steps between them) or a conversion
   (what is written and read again, parsed and printed), add a property-based test: state the
   property that must always hold, and let the library make the cases, such as "whatever
@@ -101,11 +111,11 @@ service, or an app on a display.
 - `deviations`: where you left the plan, and why. Empty if you did not.
 - `verification`: what you built and which tests ran when, near the change or the whole suite,
   and with what result.
-- `acceptance_tests`: one per acceptance criterion and one per threat, with its `criterion`
-  (A1, A2, … or T1, T2, …) and the
+- `acceptance_tests`: one per acceptance criterion, one per threat and one per criterion of
+  accessibility, with its `criterion` (A1, A2, …, T1, T2, … or W1, W2, …) and the
   `test` that proves it: its file from the root of the repository and its name. Where no test
   can, leave `test` empty and say in `untested` why it needs a person. Empty where the
-  requirements have no criteria and no threats.
+  requirements have no criteria, no threats and no criteria of accessibility.
 - `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that

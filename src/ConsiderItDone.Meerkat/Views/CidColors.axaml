@@ -1,0 +1,32 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    x:Class="ConsiderItDone.Meerkat.Views.CidColors">
+    <!--
+        The colours of the page's own, for text, in the dark and the light look. Each keeps at least
+        4.5:1 against the surface and the raised surface of its look (WCAG 2.1, 1.4.3); a test
+        computes it. The theme's colours of the states stay for borders, marks and tinted surfaces;
+        as text in the light look they are too faint, so text takes these.
+    -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+            <!-- Who speaks in the conversation of a run, in a colour each; the analyst has the accent of the theme. -->
+            <SolidColorBrush x:Key="ImplementerBrush" Color="#A371F7" />
+            <SolidColorBrush x:Key="MutationBrush" Color="#2DB5A0" />
+            <SolidColorBrush x:Key="ReviewerBrush" Color="#E0759A" />
+            <SolidColorBrush x:Key="ReporterBrush" Color="#D98C4A" />
+            <!-- Text that says how something went: it waits for you, it went well, it failed. -->
+            <SolidColorBrush x:Key="Cid.WarningText" Color="#FBBF24" />
+            <SolidColorBrush x:Key="Cid.SuccessText" Color="#4ADE80" />
+            <SolidColorBrush x:Key="Cid.DangerText" Color="#F87171" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="ImplementerBrush" Color="#7C3AED" />
+            <SolidColorBrush x:Key="MutationBrush" Color="#0F766E" />
+            <SolidColorBrush x:Key="ReviewerBrush" Color="#BE185D" />
+            <SolidColorBrush x:Key="ReporterBrush" Color="#C2410C" />
+            <SolidColorBrush x:Key="Cid.WarningText" Color="#B45309" />
+            <SolidColorBrush x:Key="Cid.SuccessText" Color="#15803D" />
+            <SolidColorBrush x:Key="Cid.DangerText" Color="#B91C1C" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

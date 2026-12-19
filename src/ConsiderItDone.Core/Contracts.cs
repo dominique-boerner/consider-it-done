@@ -39,6 +39,13 @@ public sealed class AnalysisResult
     public List<Threat> Threats { get; set; } = [];
 
     /// <summary>
+    /// The criteria of WCAG 2.1 AA a change to a user interface affects, each with how it is
+    /// checked: W1, W2 and so on, in this order. Empty where the change touches no user interface,
+    /// and in the analysis of an older run.
+    /// </summary>
+    public List<string> Accessibility { get; set; } = [];
+
+    /// <summary>
     /// The requirements as criteria that can be checked from outside, "When …, then …": A1, A2 and so
     /// on, in this order. Each is to be proven by a test through the outermost layer the tests reach.
     /// Empty in the analysis of an older run, and where the task asks for an answer.
@@ -108,7 +115,7 @@ public sealed class Threat
 /// <summary>The test that proves an acceptance criterion or guards against a threat, or why none can.</summary>
 public sealed class AcceptanceTest
 {
-    /// <summary>The criterion or the threat by its name in the requirements, such as A1 or T1.</summary>
+    /// <summary>The criterion or the threat by its name in the requirements, such as A1, T1 or W1.</summary>
     public string Criterion { get; set; } = "";
 
     /// <summary>The test: its file from the root of the repository and its name. Empty where there is none.</summary>
@@ -278,6 +285,7 @@ public static class Schemas
           "plan":{{{Strings}}} ,
           "acceptance":{{{Strings}}} ,
           "threats":{{{Threats}}} ,
+          "accessibility":{{{Strings}}} ,
           "assumptions":{{{Strings}}} ,
           "notes":{{{Strings}}} ,
           "out_of_scope":{{{Strings}}} ,
@@ -285,7 +293,7 @@ public static class Schemas
           "patterns":{{{Strings}}} ,
           "structure":{{{Strings}}} ,
           "files":{{{Strings}}} },
-         "required":["understanding","questions","decisions","plan","acceptance","threats","assumptions","notes"]}
+         "required":["understanding","questions","decisions","plan","acceptance","threats","accessibility","assumptions","notes"]}
         """;
 
     public const string Implementation = $$$"""
