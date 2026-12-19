@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -24,6 +25,12 @@ var builder = WebApplication.CreateBuilder(args);
 // Each request would be logged with its address, which may hold the token.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.Services.AddSingleton(services => new QueueStore(Program.DataFolder(services.GetRequiredService<IConfiguration>())));
+// The keys that seal the cookie of who is signed in are kept beside the tasks: a container made anew
+// still knows them, and nobody has to sign in again because the server was brought up to date.
+builder.Services.AddDataProtection().SetApplicationName("cid");
+builder.Services.AddOptions<Microsoft.AspNetCore.DataProtection.KeyManagement.KeyManagementOptions>().Configure<IConfiguration>((keys, configuration) =>
+    keys.XmlRepository = new Microsoft.AspNetCore.DataProtection.Repositories.FileSystemXmlRepository(
+        Directory.CreateDirectory(Path.Combine(Program.DataFolder(configuration), "keys")), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Machines>();
 builder.Services.AddSingleton<Runners>();

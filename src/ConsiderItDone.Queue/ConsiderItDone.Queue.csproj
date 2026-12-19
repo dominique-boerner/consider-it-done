@@ -12,6 +12,12 @@
     <RootNamespace>ConsiderItDone.Queue</RootNamespace>
     <Version>0.2.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      The script of Blazor (_framework/blazor.web.js) comes in a package the SDK adds where it sees
+      Razor components. The image restores before the sources are there, so it is asked for by name:
+      without it the pages are drawn and nothing on them answers a click.
+    -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
   <ItemGroup>
     <!-- What a task is and how it is written, as cid reads it. -->
