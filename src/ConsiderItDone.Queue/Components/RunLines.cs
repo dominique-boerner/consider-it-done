@@ -76,6 +76,38 @@ public static class RunLines
         _ => Check,
     };
 
+    /// <summary>
+    /// Where a run stands, as the list says it: the agent it is with, by the name of its colour and
+    /// as it is called, and what that agent does or wants: "Implementer", "Question for you".
+    /// An agent is named where the line begins with one; the rest is said without.
+    /// </summary>
+    public static (string Role, string Who, string What) Says(RunReport run)
+    {
+        var line = Line(run);
+        var colon = line.IndexOf(": ", StringComparison.Ordinal);
+        var who = colon > 0 ? line[..colon] : "";
+        var role = who switch
+        {
+            "Analyst" => "analyst",
+            "Implementer" => "implementer",
+            "Mutation" => "mutation",
+            "Reviewer" => "reviewer",
+            "Reporter" => "reporter",
+            _ => "",
+        };
+        return role.Length > 0 ? (role, who, line[(colon + 2)..]) : ("cid", "", line);
+    }
+
+    /// <summary>The agent that works a stage, as it is called; publishing is the reporter's last step.</summary>
+    private static string Worker(StageId stage) => stage switch
+    {
+        StageId.Analysis => "Analyst",
+        StageId.Implementation => "Implementer",
+        StageId.Mutation => "Mutation",
+        StageId.Review => "Reviewer",
+        _ => "Reporter",
+    };
+
     /// <summary>One line on where a run stands, in the words of the page of Meerkat.</summary>
     public static string Line(RunReport run)
     {
@@ -87,9 +119,9 @@ public static class RunLines
                 RunPrompt.Questions => $"{Asker(run)}: Question for you",
                 RunPrompt.Plan => "Analyst: Plan to approve",
                 RunPrompt.Escalation => "Reviewer: Findings left open",
-                RunPrompt.Publish => "Ready to publish",
+                RunPrompt.Publish => "Reporter: Ready to publish",
                 RunPrompt.Permission => prompt.As<PermissionQuestion>() is { } leave ? $"{Capital(leave.Agent)}: Asks leave for {leave.Tool}" : "Asks leave for a step",
-                RunPrompt.Rule => "Proposes a rule",
+                RunPrompt.Rule => "Implementer: Proposes a rule",
                 _ => "Waits for you",
             };
         }
@@ -101,10 +133,13 @@ public static class RunLines
         {
             RunStatus.Failed => "Failed" + (FirstLine(state.Error) is { Length: > 0 } error ? $": {error}" : ""),
             RunStatus.Aborted => "Aborted",
-            RunStatus.Done => PullRequestName(state.PrUrl) is { } pr ? $"Done · {pr}" : "Done · kept local",
+            RunStatus.Done => PullRequestName(state.PrUrl) is { } pr ? $"Reporter: Done · {pr}" : "Reporter: Done · kept local",
             RunStatus.Waiting when state.Limit is { } limit => $"Waits for the usage limit · goes on at {limit.GoesOnAt.ToLocalTime():HH:mm}",
             RunStatus.Waiting => $"{StageName(stage.Id)}: waits at its terminal" + (stage.Detail is { Length: > 0 } what ? $" · {what}" : ""),
-            _ => StageName(stage.Id) + (stage.Round > 1 ? $" ×{stage.Round}" : "") + (stage.Detail is { Length: > 0 } detail ? $" · {detail}" : ""),
+            // At work: the agent, and the step it is at as far as it said one.
+            _ => $"{Worker(stage.Id)}: " + (stage.Activity.LastOrDefault(step => step.Trim().Length > 0)?.Trim() is { } step ? FirstLine(step)
+                : stage.Detail is { Length: > 0 } detail ? detail
+                : StageName(stage.Id) + (stage.Round > 1 ? $" ×{stage.Round}" : "")),
         };
     }
 

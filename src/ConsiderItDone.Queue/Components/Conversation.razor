@@ -1,99 +1,143 @@
-@* A run as a conversation between its agents and its user, as chat.jsonl has it and as Meerkat shows it. *@
+@* A run as a conversation between its agents and its user, as the page of Meerkat shows it. *@
 <div class="talk" id="talk">
-    @foreach (var part in Parts)
+    @foreach (var item in Items)
     {
-        if (part.Notes is { } notes)
+        switch (item)
         {
-            <details class="notes @notes[0].Agent">
-                <summary><span class="who">@RunLines.Capital(notes[0].Agent ?? "cid")</span> · @(notes.Count == 1 ? "1 note" : $"{notes.Count} notes") while working</summary>
-                @foreach (var note in notes)
-                {
-                    <div class="words">@Words.Of(note.Text)</div>
-                }
-            </details>
-            continue;
-        }
-
-        var entry = part.Entry!;
-        switch (entry.Kind)
-        {
-            case ChatKind.You:
-            case ChatKind.Decided:
-            case ChatKind.Permission:
-                <div class="said you @entry.Kind.ToString().ToLowerInvariant()">
-                    @if (entry.Kind == ChatKind.Decided)
-                    {
-                        <span class="label">Decision</span>
-                    }
-                    <div class="words">@Words.Of(entry.Text)</div>
-                </div>
-                break;
-
-            case ChatKind.Note:
-                <p class="cid-note"><span class="who">cid</span> @entry.Text</p>
-                break;
-
-            default:
-                <div class="said agent @entry.Agent">
-                    <div class="from">
-                        <span class="who">@RunLines.Capital(entry.Agent ?? "cid")</span>
-                        @if (entry.Kind == ChatKind.Question)
+            case AgentTalk agent:
+                <div class="item agent @agent.Role">
+                    <span class="tile icon" aria-hidden="true">@Talk.MarkOf(agent.Role)</span>
+                    <div class="who"><span class="name">@agent.Name</span>@At(agent.Time)</div>
+                    <div class="bubble @(agent.Text.Length == 0 ? "quiet" : "")">
+                        @if (agent.Text.Length > 0)
                         {
-                            <span class="label">Question</span>
+                            <div class="words">@Words.Of(agent.Text)</div>
                         }
-                        <span class="at">@entry.Time.ToLocalTime().ToString("HH:mm")</span>
+                        else
+                        {
+                            <div class="words"><p>Works on it …</p></div>
+                        }
+                        @if (agent.Working && agent.Step.Length > 0)
+                        {
+                            <div class="step"><span class="icon spins" aria-hidden="true">@RunLines.Spinner</span> @agent.Step</div>
+                        }
+                        @if (agent.Earlier.Count > 0)
+                        {
+                            <details class="earlier">
+                                <summary>@(agent.Earlier.Count == 1 ? "1 more thing" : $"{agent.Earlier.Count} more things") it said on the way</summary>
+                                @foreach (var earlier in agent.Earlier)
+                                {
+                                    <div class="words">@Words.Of(earlier)</div>
+                                }
+                            </details>
+                        }
+                        @if (agent.Captions.Count > 0)
+                        {
+                            <p class="muted small">Looked at: @string.Join(" · ", agent.Captions)</p>
+                        }
                     </div>
-                    <div class="words">@Words.Of(entry.Text)</div>
-                    @if (entry.Options is { Count: > 0 } options)
-                    {
-                        <ul class="options">
-                            @foreach (var option in options)
-                            {
-                                <li>@option</li>
-                            }
-                        </ul>
-                    }
-                    @if (entry.Captions is { Count: > 0 } captions)
-                    {
-                        <p class="muted small">Looked at: @string.Join(" · ", captions)</p>
-                    }
                 </div>
+                break;
+
+            case DecisionTalk decision:
+                <div class="item decision @(decision.Yours ? "yours" : "")">
+                    <div class="label-line"><span class="label">@decision.Label</span><span class="by">@decision.Who</span>@At(decision.Time)</div>
+                    <div class="bubble"><div class="words">@Words.Of(decision.Text)</div></div>
+                </div>
+                break;
+
+            case QuestionTalk question:
+                <div class="item question @question.Role">
+                    <div class="label-line"><span class="label">@question.Heading</span>@At(question.Time)</div>
+                    <div class="bubble">
+                        <div class="words">@Words.Of(question.Question)</div>
+                        @if (question.Why.Length > 0)
+                        {
+                            <div class="words muted">@Words.Of(question.Why)</div>
+                        }
+                        @if (question.Options.Count > 0)
+                        {
+                            <ul class="options">
+                                @foreach (var option in question.Options)
+                                {
+                                    <li><div class="words">@Words.Of(option)</div></li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </div>
+                break;
+
+            case GroupTalk group:
+                <div class="item">
+                    <details class="fold notes">
+                        <summary><span>@group.Heading</span>@At(group.Time)</summary>
+                        <div class="in">
+                            @foreach (var text in group.Items)
+                            {
+                                <div class="words">@Words.Of(text)</div>
+                            }
+                        </div>
+                    </details>
+                </div>
+                break;
+
+            case FindingsTalk findings:
+                <div class="item">
+                    <details class="fold findings-fold">
+                        <summary><span>@findings.Heading</span>@At(findings.Time)</summary>
+                        <div class="in">
+                            @foreach (var row in findings.Rows)
+                            {
+                                <div class="found">
+                                    <div class="words">
+                                        <p>
+                                            @if (row.Id.Length > 0)
+                                            {
+                                                <span class="id">@row.Id</span>
+                                            }
+                                            @row.Text
+                                            @if (row.Outcome.Length > 0)
+                                            {
+                                                <span class="out @(row.Outcome == "fixed" ? "fixed" : "not")">@row.Outcome</span>
+                                            }
+                                        </p>
+                                    </div>
+                                    @if (row.Note.Length > 0)
+                                    {
+                                        <div class="note">@row.Note</div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </details>
+                </div>
+                break;
+
+            case YourTalk yours:
+                <div class="item yours said-you">
+                    <div class="label-line plain">@At(yours.Time)</div>
+                    <div class="bubble"><div class="words">@Words.Of(yours.Text)</div></div>
+                </div>
+                break;
+
+            case NoteTalk note:
+                <div class="note-line"><div class="words">@Words.Of(note.Text)</div></div>
                 break;
         }
     }
 </div>
 
 @code {
-    [Parameter, EditorRequired] public IReadOnlyList<ChatEntry> Entries { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<TalkItem> Items { get; set; } = [];
 
-    private sealed record Part(ChatEntry? Entry, List<ChatEntry>? Notes);
-
-    /// <summary>What an agent says while it works is folded, one fold for what it says in a row; everything else stands by itself.</summary>
-    private IEnumerable<Part> Parts
+    /// <summary>A time of day. The page's script puts it into the time of whoever reads: the server knows only its own.</summary>
+    private static RenderFragment At(DateTimeOffset time) => builder =>
     {
-        get
-        {
-            List<ChatEntry>? notes = null;
-            foreach (var entry in Entries)
-            {
-                if (entry.Kind == ChatKind.Said)
-                {
-                    if (notes is not null && notes[0].Agent != entry.Agent)
-                    {
-                        yield return new Part(null, notes);
-                        notes = null;
-                    }
-
-                    (notes ??= []).Add(entry);
-                    continue;
-                }
-
-                if (notes is not null) yield return new Part(null, notes);
-                notes = null;
-                yield return new Part(entry, null);
-            }
-
-            if (notes is not null) yield return new Part(null, notes);
-        }
-    }
+        builder.OpenElement(0, "time");
+        builder.AddAttribute(1, "class", "at");
+        builder.AddAttribute(2, "datetime", time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture));
+        builder.AddContent(3, time.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture));
+        builder.CloseElement();
+    };
 }

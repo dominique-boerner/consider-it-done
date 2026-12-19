@@ -1,0 +1,5 @@
+Inter, by Rasmus Andersson and the Inter project authors (https://github.com/rsms/inter).
+Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org
+
+The files here hold the Latin letters of four weights only, cut from the fonts the package
+Avalonia.Fonts.Inter brings: the same fonts the page of Meerkat is drawn with.

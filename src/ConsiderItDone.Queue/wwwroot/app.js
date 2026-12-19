@@ -1,0 +1,232 @@
+// What the pages of the CID server move by themselves, as the page of Meerkat does: the dots behind
+// the page, which light up around the pointer (DotGrid), and the frame of a field, whose edge
+// carries a light that runs round it while something happens (GlowFrame). Both are kept in step
+// with the plugin: the numbers here are the numbers there.
+(() => {
+    'use strict';
+
+    // ---- The dots ---------------------------------------------------------------------------------
+    // The dots themselves are drawn by the stylesheet; here they only learn where the pointer is.
+    const away = '-9999px';
+    function point(event) {
+        for (const dots of document.querySelectorAll('.dots')) {
+            const box = dots.getBoundingClientRect();
+            const inside = event && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+            dots.style.setProperty('--px', inside ? `${event.clientX - box.left}px` : away);
+            dots.style.setProperty('--py', inside ? `${event.clientY - box.top}px` : away);
+        }
+    }
+
+    document.addEventListener('pointermove', point, { passive: true });
+    document.addEventListener('pointerleave', () => point(null));
+    window.addEventListener('blur', () => point(null));
+
+    // ---- The frame with the light -------------------------------------------------------------------
+    const pace = 900;        // How fast the light runs along the edge, in pixels a second.
+    const speedUp = 0.4;     // Seconds from rest to its pace.
+    const slowDown = 0.7;    // Seconds from its pace to rest.
+    const longestStep = 0.1; // A frame that comes late would make the light leap.
+    const violet = [139, 92, 246];
+    const teal = [20, 184, 166];
+    const frames = new WeakMap();
+
+    const faded = (color, alpha) => `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${Math.min(Math.max(alpha, 0), 1)})`;
+
+    function colorOf(text) {
+        const hex = /^#([0-9a-f]{6})$/i.exec(text.trim());
+        if (hex) return [0, 2, 4].map(at => parseInt(hex[1].slice(at, at + 2), 16));
+        const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(text);
+        return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : violet;
+    }
+
+    // The way the light goes: clockwise round the edge from the top left, with corners rounded so
+    // wide that it takes them in a curve.
+    function track(left, top, width, height) {
+        const right = left + width, bottom = top + height;
+        const radius = Math.min(width, height) / 2;
+        const across = width - 2 * radius, down = height - 2 * radius, corner = Math.PI * radius / 2;
+        const length = 2 * (across + down) + 4 * corner;
+        const bend = (cx, cy, from, along) => {
+            const angle = from + along / radius;
+            return { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius, dx: -Math.sin(angle), dy: Math.cos(angle) };
+        };
+        return {
+            length,
+            rest: across + corner + down + corner / 2,
+            at(distance) {
+                let along = ((distance % length) + length) % length;
+                if (along < across) return { x: left + radius + along, y: top, dx: 1, dy: 0 };
+                along -= across;
+                if (along < corner) return bend(right - radius, top + radius, -Math.PI / 2, along);
+                along -= corner;
+                if (along < down) return { x: right, y: top + radius + along, dx: 0, dy: 1 };
+                along -= down;
+                if (along < corner) return bend(right - radius, bottom - radius, 0, along);
+                along -= corner;
+                if (along < across) return { x: right - radius - along, y: bottom, dx: -1, dy: 0 };
+                along -= across;
+                if (along < corner) return bend(left + radius, bottom - radius, Math.PI / 2, along);
+                along -= corner;
+                if (along < down) return { x: left, y: bottom - radius - along, dx: 0, dy: -1 };
+                along -= down;
+                return bend(left + radius, top + radius, Math.PI, Math.min(along, corner));
+            },
+        };
+    }
+
+    // Moves the light on by one frame. While it spins it gets up to its pace; after that it keeps
+    // going until it can just slow down into its corner, and stops there. It never runs back.
+    function step(motion, spinning, seconds, round) {
+        if (!spinning && motion.still) return motion;
+        const full = 1 / round, gain = full / speedUp, loss = full / slowDown;
+        let { position, speed, rest } = motion;
+        rest = spinning ? null : rest ?? Math.ceil(position + full * full / (2 * loss));
+        speed = rest !== null && rest - position <= speed * speed / (2 * loss)
+            ? Math.sqrt(2 * loss * Math.max(rest - position, 0))
+            : Math.min(full, speed + gain * seconds);
+        position += speed * seconds;
+        return rest !== null && rest - position < 1e-4 ? { position: 0, speed: 0, rest: null, still: true } : { position, speed, rest, still: false };
+    }
+
+    function draw(canvas, state, width, height, ratio) {
+        const frame = canvas.parentElement;
+        const style = getComputedStyle(frame);
+        const radius = parseFloat(style.borderTopLeftRadius) || 16;
+        const accent = colorOf(style.getPropertyValue('--accent'));
+        const strength = state.strength;
+
+        if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+            canvas.width = Math.round(width * ratio);
+            canvas.height = Math.round(height * ratio);
+        }
+
+        const context = canvas.getContext('2d');
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        context.clearRect(0, 0, width, height);
+
+        const [left, top, w, h] = [0.5, 0.5, width - 1, height - 1];
+        const way = track(left, top, w, h);
+        const light = way.at(way.rest + (state.motion.position % 1) * way.length);
+        const reach = Math.max(h, 0.3 * w);
+        const shape = target => {
+            target.beginPath();
+            target.roundRect(left, top, w, h, Math.min(radius, w / 2, h / 2));
+        };
+
+        // The glow inside spreads from the light, wider than high, and is cut off at the frame.
+        context.save();
+        shape(context);
+        context.clip();
+        context.translate(light.x, light.y);
+        context.scale(0.6 * w, 1.4 * h);
+        const glow = context.createRadialGradient(0, 0, 0, 0, 0, 1);
+        glow.addColorStop(0, faded(violet, 0.16 * strength));
+        glow.addColorStop(0.45, faded(accent, 0.06 * strength));
+        glow.addColorStop(1, faded(accent, 0));
+        context.fillStyle = glow;
+        context.fillRect(-4, -4, 8, 8);
+        context.restore();
+
+        // Along the edge the light turns from violet behind it to teal ahead of it, and fades with
+        // the distance from it. The colours lie along the way it goes, so they swing round a corner with it.
+        const edge = state.edge ??= document.createElement('canvas');
+        if (edge.width !== canvas.width || edge.height !== canvas.height) {
+            edge.width = canvas.width;
+            edge.height = canvas.height;
+        }
+
+        const pen = edge.getContext('2d');
+        pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+        pen.globalCompositeOperation = 'source-over';
+        pen.clearRect(0, 0, width, height);
+        const colours = pen.createLinearGradient(
+            light.x - light.dx * 0.6 * reach, light.y - light.dy * 0.6 * reach,
+            light.x + light.dx * 0.6 * reach, light.y + light.dy * 0.6 * reach);
+        colours.addColorStop(0, faded(violet, 1));
+        colours.addColorStop(0.5, faded(accent, 1));
+        colours.addColorStop(1, faded(teal, 1));
+        pen.strokeStyle = colours;
+        pen.lineWidth = 1.5;
+        shape(pen);
+        pen.stroke();
+        pen.globalCompositeOperation = 'destination-in';
+        const fade = pen.createRadialGradient(light.x, light.y, 0, light.x, light.y, reach);
+        fade.addColorStop(0, faded([0, 0, 0], strength));
+        fade.addColorStop(0.5, faded([0, 0, 0], 0.7 * strength));
+        fade.addColorStop(1, faded([0, 0, 0], 0));
+        pen.fillStyle = fade;
+        pen.fillRect(0, 0, width, height);
+
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.drawImage(edge, 0, 0);
+    }
+
+    let before = null;
+    function frame(now) {
+        const seconds = before === null ? 0 : Math.min(Math.max((now - before) / 1000, 0), longestStep);
+        before = now;
+        for (const canvas of document.querySelectorAll('canvas.glow-light')) {
+            const holder = canvas.parentElement;
+            if (!holder) continue;
+            let state = frames.get(canvas);
+            if (!state) frames.set(canvas, state = { motion: { position: 0, speed: 0, rest: null, still: true }, strength: 0.7, drawn: '' });
+
+            const width = holder.clientWidth, height = holder.clientHeight;
+            if (width <= 2 || height <= 2) continue;
+            const spinning = holder.dataset.spin === 'true';
+            const aim = spinning ? 1 : holder.matches(':focus-within') ? 0.9 : 0.7;
+
+            // The light fades from one strength to the next rather than jumping: a quarter of a second, easing out.
+            state.strength += (aim - state.strength) * Math.min(1, seconds / 0.08);
+            if (Math.abs(aim - state.strength) < 0.002) state.strength = aim;
+            const way = track(0.5, 0.5, width - 1, height - 1);
+            state.motion = step(state.motion, spinning, seconds, Math.max(way.length, 1) / pace);
+
+            const ratio = window.devicePixelRatio || 1;
+            const key = `${width}x${height}@${ratio}:${state.motion.position.toFixed(4)}:${state.strength.toFixed(3)}:${document.documentElement.dataset.look ?? ''}`;
+            if (key === state.drawn) continue;
+            state.drawn = key;
+            draw(canvas, state, width, height, ratio);
+        }
+
+        requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+
+    // ---- Times of day -----------------------------------------------------------------------------
+    // The server writes a time in its own time of day; whoever reads gets it in theirs.
+    const two = number => String(number).padStart(2, '0');
+    function localise(root) {
+        for (const time of root.querySelectorAll('time[datetime]')) {
+            const when = new Date(time.getAttribute('datetime'));
+            const text = Number.isNaN(when.getTime()) ? null : `${two(when.getHours())}:${two(when.getMinutes())}`;
+            // The text node stays the one the page was drawn with: only what it says changes.
+            if (text && time.firstChild && time.firstChild.nodeValue !== text) time.firstChild.nodeValue = text;
+        }
+    }
+
+    // What is said last is in view while its reader is at the end of the conversation.
+    let atEnd = true;
+    document.addEventListener('scroll', event => {
+        const box = event.target;
+        if (box instanceof HTMLElement && box.id === 'scroll') atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    }, { capture: true, passive: true });
+
+    let shown = null;
+    new MutationObserver(() => {
+        localise(document);
+        const box = document.getElementById('scroll');
+        if (!box) { shown = null; return; }
+        if (shown !== location.pathname) { shown = location.pathname; atEnd = true; }
+        if (atEnd) box.scrollTop = box.scrollHeight;
+    }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+    // A field grows with what is typed into it, up to what its stylesheet allows.
+    document.addEventListener('input', event => {
+        const field = event.target;
+        if (!(field instanceof HTMLTextAreaElement) || !field.classList.contains('grows')) return;
+        field.style.height = 'auto';
+        field.style.height = `${field.scrollHeight}px`;
+    });
+})();

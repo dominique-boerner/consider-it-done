@@ -41,6 +41,9 @@ internal sealed class PlayedRunner(HubConnection connection)
         return connection.SendAsync(RunnerProtocol.Run, RunnerProtocol.Write(report));
     }
 
+    /// <summary>What the agents of a run wrote down on the way, all of it.</summary>
+    public Task JournalAsync(string run, params JournalEntry[] entries) => connection.SendAsync(RunnerProtocol.Journal, run, RunnerProtocol.Write(entries.ToList()));
+
     public Task ChatAsync(string run, int from, params string[] texts) => connection.SendAsync(RunnerProtocol.Chat, run, from,
         RunnerProtocol.Write(texts.Select(text => new ChatEntry { Kind = ChatKind.Said, Agent = "analyst", Text = text }).ToList()));
 

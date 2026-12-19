@@ -10,7 +10,7 @@
     <Shell Me="me" View="View" Now="Time.GetUtcNow()" Selected="@Id">
         @if (_run is not { } run)
         {
-            <div class="start">
+            <div class="none-page">
                 <h1>No such run</h1>
                 <p class="muted" id="no-run">@(View.Connected
                     ? "Your machine has no run with this name any more, or it is in a repository its runner does not serve."
@@ -21,53 +21,85 @@
         else
         {
             var state = run.State;
+            var outcome = Talk.OutcomeOf(run, _chat ?? [], _journal);
             <div class="run-page">
                 <header class="head">
                     <div class="names">
-                        <h1 id="run-title">@(RunLines.Key(state) is { Length: > 0 } key ? $"{key}: " : "")@RunLines.Title(state)</h1>
-                        <p class="where muted small">
-                            <span class="icon" aria-hidden="true">@RunLines.Branch</span>
-                            <span class="branch" title="@state.Branch">@state.Branch</span>
-                            <span>· @run.Repository · @RunLines.Lasted(state.Stages.Sum(stage => stage.Elapsed))@(state.CostUsd > 0 ? $" · ${state.CostUsd:0.00}" : "")</span>
-                        </p>
-                    </div>
-                    <div class="badges">
-                        <span class="chip @RunLines.Group(run).ToString().ToLowerInvariant() status-@state.Status.ToString().ToLowerInvariant()" id="run-state">@RunLines.Line(run)</span>
+                        <div>
+                            <h1 id="run-title" title="@RunLines.Title(state)">@RunLines.Title(state)</h1>
+                            <p class="where" title="@($"{run.Repository}{(state.CostUsd > 0 ? $" · ${state.CostUsd:0.00}" : "")}")">
+                                <span class="branch">@state.Branch</span> · @Talk.Lasted(state.Stages.Sum(stage => run.Active ? stage.Elapsed : stage.Seconds))
+                            </p>
+                            <span class="sr status-@state.Status.ToString().ToLowerInvariant()" id="run-state">@RunLines.Line(run)</span>
+                        </div>
                         @if (RunLines.Link(state.PrUrl) is { } pr)
                         {
-                            <a class="button" id="open-pr" href="@pr" target="_blank" rel="noopener noreferrer">
-                                <span class="icon" aria-hidden="true">@RunLines.PullRequest</span> Open @RunLines.PullRequestName(pr)
-                            </a>
+                            <a class="button primary" id="open-pr" href="@pr" target="_blank" rel="noopener noreferrer">Open @RunLines.PullRequestName(pr)</a>
                         }
                     </div>
                     <StageLine State="state" Still="@(!run.Active && run.Hosted)" />
                 </header>
 
-                <div class="scroll">
+                <div class="scroll" id="scroll">
                     @if (_chat is null)
                     {
                         <p class="muted" id="chat-waits">@(View.Connected ? "Fetching the conversation from your machine …" : "Your machine is not connected: the conversation shows once it is.")</p>
                     }
                     else
                     {
-                        <Conversation Entries="_chat" />
+                        <Conversation Items="@Talk.Of(_chat, _journal, Working(run), Step(run))" />
                     }
-                    @if (Elsewhere(run))
-                    {
-                        <p class="cid-note" id="elsewhere"><span class="who">cid</span> This run works at a terminal or in Meerkat. What it asks is answered there.</p>
-                    }
-                    <div class="talk below">
+                    <div class="below">
+                        @if (Elsewhere(run))
+                        {
+                            <div class="note-line" id="elsewhere"><div class="words"><p>This run works at a terminal or in Meerkat. What it asks is answered there.</p></div></div>
+                        }
                         @if (run.Prompt is { } prompt)
                         {
                             <PromptCard Prompt="prompt" Busy="_busy" OnAnswer="AnswerAsync" />
                         }
-                        else if (state.Status == RunStatus.Done && !run.Active)
+                        else if (outcome is not null)
                         {
-                            <section class="card ended" id="ended">
-                                <h2><span class="icon" aria-hidden="true">@RunLines.CheckCircle</span> Done</h2>
-                                <p class="muted">@(RunLines.PullRequestName(state.PrUrl) is { } name
-                                    ? $"{name} is open. Write below to ask something or to have something changed: the run takes it up again."
-                                    : "Kept local, on its branch. Push it, or write below to have something changed.")</p>
+                            <section class="card ended @outcome.Kind status-@state.Status.ToString().ToLowerInvariant()" id="ended">
+                                <div class="how">
+                                    <span class="icon" aria-hidden="true">@(outcome.Kind switch { "good" => RunLines.Check, "bad" => RunLines.Cross, "warned" => RunLines.Stop, _ => RunLines.Dash })</span>
+                                    <h2>@outcome.Title</h2>
+                                    <span class="facts">
+                                        @if (outcome.At is { } ended)
+                                        {
+                                            <time datetime="@ended.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")">@ended.ToLocalTime().ToString("HH:mm")</time>
+                                        }
+                                        @(outcome.Line.Length > 0 ? $" · {outcome.Line}" : "")
+                                    </span>
+                                </div>
+                                @if (outcome.Text.Length > 0)
+                                {
+                                    <div class="words" id="ended-text">@Words.Of(outcome.Text)</div>
+                                }
+                                @if (outcome.LeftOpen.Count > 0)
+                                {
+                                    <p class="left" id="left-open">@outcome.LeftHeading</p>
+                                    @foreach (var (point, number) in outcome.LeftOpen.Select((point, at) => (point, at + 1)))
+                                    {
+                                        <div class="open-point">
+                                            <div class="words">@Words.Of(point)</div>
+                                            <button type="button" class="do-it" aria-label="@($"Do follow-up {number}")" disabled="@(_busy || !CanSay(run))" @onclick="() => DoItAsync(point)">Do it</button>
+                                        </div>
+                                    }
+                                }
+                                @if (RunLines.Link(state.PrUrl) is not null || Acts(run).Any())
+                                {
+                                    <div class="acts" id="run-acts">
+                                        @if (RunLines.Link(state.PrUrl) is { } open)
+                                        {
+                                            <a class="button primary" id="ended-pr" href="@open" target="_blank" rel="noopener noreferrer">Open @(RunLines.PullRequestName(open)?.Split(' ')[0] ?? "PR")</a>
+                                        }
+                                        @foreach (var (verb, name, kind) in Acts(run))
+                                        {
+                                            <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => DoAsync(verb)">@name</button>
+                                        }
+                                    </div>
+                                }
                             </section>
                         }
                         @if (_said.Length > 0)
@@ -78,17 +110,21 @@
                 </div>
 
                 <footer class="foot">
-                    <div class="acts" id="run-acts">
-                        @foreach (var (verb, name, kind) in Acts(run))
-                        {
-                            <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => DoAsync(verb)">@name</button>
-                        }
-                    </div>
-                    <div class="compose say">
-                        <textarea id="say" rows="1" aria-label="A message to the run" disabled="@(!CanSay(run))"
+                    @if (outcome is null && Acts(run).Any())
+                    {
+                        <div class="acts" id="run-acts">
+                            @foreach (var (verb, name, kind) in Acts(run))
+                            {
+                                <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => DoAsync(verb)">@name</button>
+                            }
+                        </div>
+                    }
+                    <div class="glow say" data-spin="@(_busy ? "true" : "false")">
+                        <canvas class="glow-light" aria-hidden="true"></canvas>
+                        <textarea id="say" class="grows" rows="1" aria-label="A message to the run" disabled="@(!CanSay(run))"
                                   placeholder="@(CanSay(run) ? "Ask something or ask for a change …" : Elsewhere(run) ? "This run is answered where it works." : "Resume the run or start it anew to write to it.")"
                                   @bind="_text" @bind:event="oninput" @onkeydown="OnKey"></textarea>
-                        <button type="button" id="say-send" class="primary round" aria-label="Send the message to the run" title="Send (Ctrl+Enter)"
+                        <button type="button" id="say-send" class="send" aria-label="Send the message to the run" title="Send (Ctrl+Enter)"
                                 disabled="@(_busy || !CanSay(run) || _text.Trim().Length == 0)" @onclick="SayAsync"><span class="icon" aria-hidden="true">@RunLines.Send</span></button>
                     </div>
                 </footer>
@@ -102,6 +138,7 @@
 
     private RunReport? _run;
     private IReadOnlyList<ChatEntry>? _chat;
+    private IReadOnlyList<JournalEntry> _journal = [];
     private string? _watched;
     private string _text = "";
     private string _said = "";
@@ -141,6 +178,21 @@
             if (state.PrUrl is { Length: > 0 }) yield return (RunCommand.Update, "Resolve conflicts", "");
             else yield return (RunCommand.Publish, "Push and open pull request", "primary");
         }
+    }
+
+    /// <summary>The agent at work at this moment, by the name of its call; null while the run waits, or pushes, which no agent does.</summary>
+    private static string? Working(RunReport run) =>
+        run is { Active: true, Prompt: null, State: { Status: RunStatus.Running, Limit: null, Stages.Count: > 0 } } ? Talk.AgentOf(run.State.Current.Id) : null;
+
+    /// <summary>The step that agent is at, as far as it said one.</summary>
+    private static string Step(RunReport run) =>
+        run.State.Stages.Count > 0 ? run.State.Current.Activity.LastOrDefault(step => step.Trim().Length > 0)?.Trim() ?? "" : "";
+
+    /// <summary>A point left open is done by asking the run for it, in the words it was left open with.</summary>
+    private async Task DoItAsync(string point)
+    {
+        if (Me is null || _run is not { } run || !CanSay(run) || _busy) return;
+        await DoAsync(RunCommand.Say, point);
     }
 
     private Task OnKey(KeyboardEventArgs key) => key is { Key: "Enter", CtrlKey: true } or { Key: "Enter", MetaKey: true } ? SayAsync() : Task.CompletedTask;
@@ -197,6 +249,7 @@
         if (Me is not { } me) return;
         _run = View.Runs.FirstOrDefault(run => run.State.Id == Id);
         _chat = Runners.ChatOf(me.Id, Id);
+        _journal = Runners.JournalOf(me.Id, Id);
 
         // Asked for once per run that is looked at, and again when the machine comes back without it.
         if (_run is not null && View.Connected && (_watched != Id || _chat is null))

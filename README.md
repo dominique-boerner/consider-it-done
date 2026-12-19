@@ -447,7 +447,11 @@ icons, in the dark and in the light:
   ended, each with where it stands; a search finds one by its key, its task or its branch. The dot
   at the foot is green while one's machine is connected.
 - **A run**, at `/runs/<id>`: its head with the branch, the time and the pull request, the line
-  of its stages, and its conversation, fetched from the machine when the page is opened.
+  of its stages with how often each ran and what it found, and its conversation, fetched from the
+  machine when the page is opened. As in Meerkat, what the agents wrote down on the way stands
+  where it happened: their decisions and where they left the plan, their notes and the findings of
+  the review folded to a line. A run that ended closes with a card: what came out, and what was
+  left open, each point with **Do it**, which asks the run for it.
 
 - **Answering and steering a run**, on its page, for the runs the runner of one's machine has:
   the questions of an agent (an option, or one's own words), the plan (approve, ask for changes,

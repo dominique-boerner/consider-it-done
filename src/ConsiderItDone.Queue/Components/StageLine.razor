@@ -1,11 +1,14 @@
-@* The line of stages at the head of a run: a circle, a caption and the time each took, as in Meerkat. *@
+@* The line of stages at the head of a run, as words across the page: a mark, the stage, how often it ran and what it found. *@
 <ol class="stages" aria-label="The stages of the run">
-    @foreach (var stage in State.Stages)
+    @foreach (var (stage, at) in State.Stages.Select((stage, at) => (stage, at)))
     {
-        <li class="stage @stage.Status.ToString().ToLowerInvariant() @RunLines.Agent(stage.Id)">
-            <span class="circle icon @(stage.Status == StageStatus.Running && !Still ? "spins" : "")" aria-hidden="true">@Mark(stage)</span>
-            <span class="cap">@RunLines.StageName(stage.Id)@(stage.Round > 1 ? $" ×{stage.Round}" : "")</span>
-            <span class="detail">@Detail(stage)</span>
+        if (at > 0)
+        {
+            <li class="join" aria-hidden="true"></li>
+        }
+        <li class="stage @stage.Status.ToString().ToLowerInvariant() @RunLines.Agent(stage.Id)" title="@Tip(stage)">
+            <span class="icon" aria-hidden="true">@Mark(stage)</span>
+            <span class="cap">@Talk.Caption(stage)</span>
         </li>
     }
 </ol>
@@ -13,23 +16,22 @@
 @code {
     [Parameter, EditorRequired] public RunState State { get; set; } = default!;
 
-    /// <summary>Whether nothing works on the run at this moment, so that nothing is shown as moving.</summary>
+    /// <summary>Whether nothing works on the run at this moment, so that no stage is shown as at work.</summary>
     [Parameter] public bool Still { get; set; }
 
-    private static string Mark(StageState stage) => stage.Status switch
+    /// <summary>Done is checked, the stage at work shows its agent, one that waits a question mark, and what is ahead nothing.</summary>
+    private string Mark(StageState stage) => stage.Status switch
     {
         StageStatus.Done => RunLines.Check,
         StageStatus.Failed => RunLines.Cross,
         StageStatus.Skipped => RunLines.Dash,
         StageStatus.Waiting => RunLines.Question,
-        StageStatus.Running => RunLines.Spinner,
+        StageStatus.Running when Still => RunLines.Stop,
+        StageStatus.Running => stage.Id == StageId.Publish ? RunLines.PullRequest : Talk.MarkOf(RunLines.Agent(stage.Id)),
         _ => "",
     };
 
-    private static string Detail(StageState stage) => stage.Status switch
-    {
-        StageStatus.Pending => "",
-        StageStatus.Skipped => "skipped",
-        _ => RunLines.Lasted(stage.Elapsed),
-    };
+    /// <summary>What a stage found and the time it took, on a look.</summary>
+    private static string Tip(StageState stage) =>
+        string.Join(" · ", new[] { stage.Status == StageStatus.Skipped ? "skipped" : stage.Detail ?? "", Talk.Lasted(stage.Elapsed) }.Where(part => part.Length > 0));
 }

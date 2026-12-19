@@ -158,6 +158,16 @@ jobs:
             exit 1
           fi
 
+          # The pages answer a click only with the script of Blazor, which the image has to bring: without it
+          # they are drawn and dead. The same for the page's own script and its looks.
+          for file in _framework/blazor.web.js app.js app.css fonts/CidIcons.ttf; do
+            status=$(ask "https://localhost/$file")
+            if [ "$status" != 200 ]; then
+              echo "::error::The image does not serve /$file ($status): the pages would not work."
+              exit 1
+            fi
+          done
+
           docker compose up -d --force-recreate cid
           if ! within_a_minute answers; then
             cat "$RUNNER_TEMP/curl.err"
