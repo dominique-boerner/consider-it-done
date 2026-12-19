@@ -1893,6 +1893,42 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task What_the_user_writes_after_a_cut_off_round_was_taken_up_again_gets_an_id_of_its_own()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction" };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        using var cancel = new CancellationTokenSource();
+        var again = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), _store.Load(state.Id)!);
+        agent.During = request =>
+        {
+            if (request.Prompt.Contains("## What the user asks")) throw Killed(again, cancel);
+        };
+        again.Say("The greeting is misspelt.");
+        await again.ContinueAsync(cancel.Token);
+
+        // Taken up again, the user writes once more while the review runs: a request of its own, after U1.
+        var saved = _store.Load(state.Id)!;
+        var resumed = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved);
+        var written = false;
+        agent.During = request =>
+        {
+            if (written || request.Name != "review") return;
+            written = true;
+            resumed.Say("The farewell is missing too.");
+        };
+        await resumed.ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Contains("- U2: The farewell is missing too.", agent.Calls.Last(call => call.Prompt.Contains("## What the user asks")).Prompt);
+        var told = _store.ReadJournal(state.Id).Where(entry => entry.Kind is JournalKind.Correction or JournalKind.Wish).ToList();
+        Assert.Equal([("U1", "The greeting is misspelt."), ("U2", "The farewell is missing too.")], told.Select(entry => (entry.Ref, entry.Text)));
+        var figures = RunFigures.Read(_store, saved);
+        Assert.Equal((2, false, true), (figures.Corrections, figures.NotToldApart, figures.IsCorrected));
+    }
+
+    [Fact]
     public async Task A_request_after_the_end_left_unanswered_when_the_run_is_taken_up_again_leaves_the_run_out_of_the_share()
     {
         var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction", GoesOnWithoutAnswers = true };

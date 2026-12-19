@@ -663,6 +663,8 @@ public sealed class Pipeline
             KeepHistory();
         }
 
+        // The ids of that round are in the journal only now: what the user writes next takes the next one.
+        _requests = Math.Max(_requests, CountRequests());
         ForgetAsked();
 
         var reply = string.Join("\n\n", fix.Responses.Select(response => response.Note.Trim()).Where(note => note.Length > 0));
@@ -2333,12 +2335,16 @@ public sealed class Pipeline
             }
         }
 
-        _requests = _store.ReadJournal(_state.Id)
+        _requests = CountRequests();
+    }
+
+    /// <summary>How many requests of the user the journal has an id for, U1, U2 and so on.</summary>
+    private int CountRequests() =>
+        _store.ReadJournal(_state.Id)
             .Select(entry => entry.Ref)
             .Where(Texts.IsRequest)
             .Distinct()
             .Count();
-    }
 
     /// <summary>The faults of this run as they were first judged, for a run taken up again after its mutation testing.</summary>
     private void LoadMutants()

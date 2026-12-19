@@ -303,8 +303,8 @@ folder that were started in the last 30 days and ended done; outside a repositor
 runs. Above all it says how many needed no correction, such as "8 of 10 runs needed no
 correction in the last 30 days".
 
-What you write to a run in Meerkat after its end, also while it resolves the conflicts of its
-pull request, becomes a request to the implementer, which also says what it was: a
+What you write to a run in Meerkat after its end, while no agent of it is at work, becomes a
+request to the implementer, which also says what it was: a
 **correction**, where it fixes what the run did wrong or adds what the task, the requirements or
 the plan asked for and the run left out, or a **wish**, where it asks for more than was agreed,
 changes your mind, or asks a question that turns up nothing wrong. It decides by what the run
