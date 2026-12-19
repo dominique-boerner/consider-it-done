@@ -1,5 +1,8 @@
 {
   "mutation": "measured",
   "mutation_build": "dotnet build {module} -v q -nologo",
-  "mutation_test": "dotnet test {module} --no-build --nologo --filter FullyQualifiedName~{test} -- RunConfiguration.TreatNoTestsAsError=true"
+  "mutation_test": "dotnet test {module} --no-build --nologo --filter FullyQualifiedName~{test} -- RunConfiguration.TreatNoTestsAsError=true",
+  "security_commands": [
+    "dotnet list package --vulnerable --include-transitive"
+  ]
 }

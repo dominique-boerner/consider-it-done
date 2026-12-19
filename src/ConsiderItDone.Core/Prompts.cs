@@ -102,6 +102,13 @@ public static partial class Texts
             text.AppendLine();
         }
 
+        if (analysis.Threats.Count > 0)
+        {
+            text.AppendLine("### Threats, each with its protection and the test that shows it holds").AppendLine();
+            foreach (var threat in Threats(analysis)) text.AppendLine(threat);
+            text.AppendLine();
+        }
+
         Section(text, "How to go about it (the analyst's notes for you)", analysis.Notes);
         Section(text, "Patterns the plan follows, as the analyst judged them", analysis.Patterns);
         Section(text, "Code that has outgrown its place, and what the analyst proposes", analysis.Structure);
@@ -155,6 +162,7 @@ public static partial class Texts
         if (analysis.Plan.Count > 0) text.Append(analysis.Decisions.Count > 0 ? "\n" : "\n\n");
         for (var i = 0; i < analysis.Plan.Count; i++) text.Append(Step(i, analysis.Plan[i])).Append('\n');
         if (analysis.Acceptance.Count > 0) text.Append("\nAcceptance criteria:\n").Append(string.Join("", Criteria(analysis).Select(line => line + "\n")));
+        if (analysis.Threats.Count > 0) text.Append("\nThreats:\n").Append(string.Join("", Threats(analysis).Select(line => line + "\n")));
         foreach (var (title, items) in new[]
                  {
                      ("Follows these patterns", analysis.Patterns),
@@ -172,13 +180,27 @@ public static partial class Texts
     public static IReadOnlyList<string> Criteria(AnalysisResult analysis) =>
         analysis.Acceptance.Where(criterion => criterion.Trim().Length > 0).Select((criterion, i) => $"A{i + 1}. {criterion.Trim()}").ToList();
 
-    /// <summary>The note the journal keeps of how an acceptance criterion is proven: what the reviewer and the reporter go by.</summary>
-    public static string AcceptanceNote(AcceptanceTest test) =>
-        test.Test.Trim().Length > 0
-            ? $"{AcceptancePrefix}{test.Criterion.Trim()} is tested by {test.Test.Trim()}"
-            : $"{AcceptancePrefix}{test.Criterion.Trim()} has no test: {(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
+    /// <summary>The threats with their names, "T1. …", each with what it is against, its protection and its test.</summary>
+    public static IReadOnlyList<string> Threats(AnalysisResult analysis) =>
+        analysis.Threats
+            .Where(threat => threat.Attack.Trim().Length > 0)
+            .Select((threat, i) =>
+                $"T{i + 1}. {OneLine(threat.Attack)}, through {OneLine(threat.Entry)}, against {OneLine(threat.Asset)}. "
+                + $"Protection: {OneLine(threat.Protection)}. Test: {OneLine(threat.Test)}")
+            .ToList();
+
+    /// <summary>The note the journal keeps of how an acceptance criterion or a threat is tested: what the reviewer and the reporter go by.</summary>
+    public static string AcceptanceNote(AcceptanceTest test)
+    {
+        var name = test.Criterion.Trim();
+        var prefix = name.StartsWith('T') || name.StartsWith('t') ? ThreatPrefix : AcceptancePrefix;
+        return test.Test.Trim().Length > 0
+            ? $"{prefix}{name} is tested by {test.Test.Trim()}"
+            : $"{prefix}{name} has no test: {(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
+    }
 
     public const string AcceptancePrefix = "Acceptance criterion ";
+    public const string ThreatPrefix = "Threat ";
 
     /// <summary>
     /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
@@ -187,19 +209,60 @@ public static partial class Texts
     /// </summary>
     public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
     {
-        if (analysis is null || analysis.Acceptance.Count == 0) return "";
+        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0)) return "";
         var latest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(AcceptancePrefix, StringComparison.Ordinal)))
+        foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note))
         {
-            var rest = entry.Text[AcceptancePrefix.Length..];
-            var name = rest.Split(' ', 2)[0];
-            latest[name] = rest;
+            var prefix = entry.Text.StartsWith(AcceptancePrefix, StringComparison.Ordinal) ? AcceptancePrefix
+                : entry.Text.StartsWith(ThreatPrefix, StringComparison.Ordinal) ? ThreatPrefix
+                : null;
+            if (prefix is null) continue;
+            var rest = entry.Text[prefix.Length..];
+            latest[rest.Split(' ', 2)[0]] = rest;
         }
 
-        var text = new StringBuilder("## How the implementer says each acceptance criterion is tested\n\n");
-        for (var i = 0; i < analysis.Acceptance.Count; i++)
-            text.AppendLine(latest.TryGetValue($"A{i + 1}", out var said) ? $"- {said}" : $"- A{i + 1}: the implementer named no test, and gave no reason.");
+        var text = new StringBuilder(analysis.Threats.Count > 0
+            ? "## How the implementer says each acceptance criterion and each threat is tested\n\n"
+            : "## How the implementer says each acceptance criterion is tested\n\n");
+        var names = Enumerable.Range(1, analysis.Acceptance.Count).Select(i => $"A{i}").Concat(Enumerable.Range(1, analysis.Threats.Count).Select(i => $"T{i}"));
+        foreach (var name in names)
+            text.AppendLine(latest.TryGetValue(name, out var said) ? $"- {said}" : $"- {name}: the implementer named no test, and gave no reason.");
         return text.ToString().TrimEnd();
+    }
+
+    /// <summary>What the scanners of the repository said in a round, for the reviewer; empty where none is set.</summary>
+    public static string Scans(IReadOnlyList<(string Command, ProcResult Result)> scans)
+    {
+        if (scans.Count == 0) return "";
+        var text = new StringBuilder("## What the scanners of the repository say\n\n");
+        text.AppendLine("Weigh what they report about the code and the packages this change touches. A vulnerable package")
+            .AppendLine("this change adds or raises is a finding; one that was there before is not, as a task of its own updates it.")
+            .AppendLine();
+        foreach (var (command, result) in scans)
+        {
+            text.AppendLine($"### `{command}` (exit code {result.Code})").AppendLine();
+            var said = (result.Out + "\n" + result.Err).Trim();
+            text.AppendLine("```").AppendLine(said.Length > 0 ? Tail(said, 200) : "(nothing)").AppendLine("```").AppendLine();
+        }
+
+        return text.ToString().TrimEnd();
+    }
+
+    /// <summary>The journal's note on a scanner: what ran, how it ended, and the first lines it said.</summary>
+    public static string Scanned(string command, ProcResult result, int round)
+    {
+        var lines = (result.Out + "\n" + result.Err).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+        var first = lines.Count == 0 ? "it said nothing" : string.Join(" / ", lines.Take(5)) + (lines.Count > 5 ? $" / … ({lines.Count} lines)" : "");
+        return $"{ScanPrefix}`{command}` ran before review round {round}: exit code {result.Code}; {first}";
+    }
+
+    public const string ScanPrefix = "Security scan ";
+
+    /// <summary>The last lines of a text, with how many were left out before them.</summary>
+    private static string Tail(string text, int lines)
+    {
+        var all = text.ReplaceLineEndings("\n").Split('\n');
+        return all.Length <= lines ? string.Join('\n', all) : $"({all.Length - lines} lines before these left out)\n" + string.Join('\n', all[^lines..]);
     }
 
     /// <summary>

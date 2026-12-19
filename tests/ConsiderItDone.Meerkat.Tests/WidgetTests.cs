@@ -138,6 +138,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Contains("CODE THAT HAS OUTGROWN ITS PLACE\nREADME.md lists every file: a task of its own afterwards.", window.Texts());
         Assert.Contains("DECISIONS\nOne file for the greeting, not a line in README.md.", window.Texts());
         Assert.Contains("ACCEPTANCE CRITERIA\nA1. When the run is done, then greeting.txt says hello.", window.Texts());
+        Assert.Contains("THREATS\nT1. A greeting that runs a command, through the greeting, against the machine. Protection: written as data. Test: a hostile greeting runs nothing", window.Texts());
         Assert.DoesNotContain("implementation", _agent.Calls);
 
         // The notes for the implementer are folded away, and open on a click.

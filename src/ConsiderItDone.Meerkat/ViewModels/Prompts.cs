@@ -113,6 +113,7 @@ public sealed class PlanPrompt : Observable
         Decisions = analysis.Decisions;
         Plan = analysis.Plan.Select((step, i) => Texts.Step(i, step)).ToList();
         Acceptance = Texts.Criteria(analysis);
+        Threats = Texts.Threats(analysis);
         Notes = analysis.Notes.Select((note, i) => Texts.Step(i, note)).ToList();
         Files = analysis.Files;
         ToggleDetails = new Command(() => ShowsDetails = !ShowsDetails);
@@ -169,6 +170,10 @@ public sealed class PlanPrompt : Observable
     /// <summary>The requirements as criteria a test proves each: "A1. When …, then …".</summary>
     public IReadOnlyList<string> Acceptance { get; }
     public bool HasAcceptance => Acceptance.Count > 0;
+
+    /// <summary>What someone from outside could do with the change: "T1. …, through …, against …. Protection: …. Test: …".</summary>
+    public IReadOnlyList<string> Threats { get; }
+    public bool HasThreats => Threats.Count > 0;
 
     /// <summary>The steps as one numbered list, as the page shows it.</summary>
     public string PlanText => string.Join('\n', Plan);

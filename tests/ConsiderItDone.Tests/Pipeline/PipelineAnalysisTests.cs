@@ -374,10 +374,109 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("`acceptance_tests`: where you added or changed the test that proves an acceptance criterion", Flat("fix"));
         Assert.Contains("Such a finding is `blocking`, and names the criterion.", Flat("review"));
         var report = Flat("report");
-        Assert.Contains("`## Acceptance criteria`: only where the requirements have them", report);
+        Assert.Contains("`## Acceptance criteria`: only where the requirements have criteria or threats", report);
         Assert.Contains("Where the requirements have acceptance criteria, that is the criteria without a test, each with why it needs a person, and nothing else.", report);
         Assert.Contains("\"acceptance\"", Schemas.Analysis);
         Assert.Contains("\"acceptance_tests\"", Schemas.Implementation);
         Assert.Contains("\"acceptance_tests\"", Schemas.Fix);
+    }
+
+    private static Threat HostileGreeting => new()
+    {
+        Asset = "the machine the greeting is shown on",
+        Entry = "the text of the greeting, written by anyone",
+        Attack = "A greeting with $(rm -rf ~) runs it",
+        Protection = "the text is written to the file as data, never through a shell",
+        Test = "a greeting with $(touch pwned) leaves no file pwned",
+    };
+
+    [Fact]
+    public async Task Each_threat_goes_to_the_user_the_implementer_and_the_reviewer_with_the_test_that_tries_the_attack()
+    {
+        var agent = new FakeAgent
+        {
+            Threats = [HostileGreeting],
+            AcceptanceTests = [new AcceptanceTest { Criterion = "T1", Test = "tests/GreetingTests.cs: A_hostile_greeting_runs_nothing" }],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        const string threat = "T1. A greeting with $(rm -rf ~) runs it, through the text of the greeting, written by anyone, against the machine the greeting is shown on. "
+            + "Protection: the text is written to the file as data, never through a shell. Test: a greeting with $(touch pwned) leaves no file pwned";
+        var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
+        Assert.Contains("Threats:\n" + threat, plan);
+        var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
+        Assert.Contains("### Threats, each with its protection and the test that shows it holds\n\n" + threat, requirements);
+        var review = agent.Calls.First(call => call.Name == "review").Prompt.ReplaceLineEndings("\n");
+        Assert.Contains("## How the implementer says each acceptance criterion and each threat is tested\n\n- T1 is tested by tests/GreetingTests.cs: A_hostile_greeting_runs_nothing", review);
+        Assert.Contains("Threat T1 is tested by tests/GreetingTests.cs: A_hostile_greeting_runs_nothing", _store.ReadJournal(state.Id).Select(entry => entry.Text));
+    }
+
+    [Fact]
+    public async Task The_scanners_of_the_repository_run_in_the_worktree_before_each_review_and_their_output_reaches_the_reviewer_and_the_report()
+    {
+        var ran = new List<(string Line, string Directory)>();
+        ShellRunner shell = (line, directory, _) =>
+        {
+            ran.Add((line, directory));
+            return Task.FromResult(line.StartsWith("audit", StringComparison.Ordinal)
+                ? new ProcResult(1, "Project greeting has the following vulnerable packages\n> Json.Old 1.0.0 High https://example.invalid/advisory", "")
+                : new ProcResult(0, "", ""));
+        };
+        var config = new CidConfig { SecurityCommands = ["audit --vulnerable", " ", "secrets --scan"] };
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, shell).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+
+        // Both, in the worktree, before each of the two rounds of the whole change; the empty one is no command.
+        Assert.Equal(["audit --vulnerable", "secrets --scan", "audit --vulnerable", "secrets --scan"], ran.Select(run => run.Line));
+        Assert.All(ran, run => Assert.Equal(state.WorktreePath, run.Directory));
+        var review = agent.Calls.First(call => call.Name == "review").Prompt.ReplaceLineEndings("\n");
+        Assert.Contains("## What the scanners of the repository say", review);
+        Assert.Contains("### `audit --vulnerable` (exit code 1)\n\n```\nProject greeting has the following vulnerable packages\n> Json.Old 1.0.0 High https://example.invalid/advisory\n```", review);
+        Assert.Contains("### `secrets --scan` (exit code 0)\n\n```\n(nothing)\n```", review);
+        Assert.Contains("- Security, wherever the change takes something from outside", review);
+
+        // The journal keeps what ran, and the reporter reads it there.
+        const string note = "Security scan `audit --vulnerable` ran before review round 1: exit code 1; Project greeting has the following vulnerable packages / > Json.Old 1.0.0 High https://example.invalid/advisory";
+        Assert.Contains(note, _store.ReadJournal(state.Id).Select(entry => entry.Text));
+        Assert.Contains(note, agent.Calls.Single(call => call.Name == "report").Prompt);
+    }
+
+    [Fact]
+    public async Task Without_scanners_or_threats_the_reviewer_is_told_nothing_of_them()
+    {
+        var agent = new FakeAgent();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var review = agent.Calls.First(call => call.Name == "review").Prompt;
+        Assert.DoesNotContain("## What the scanners of the repository say", review);
+        Assert.DoesNotContain("{{security}}", review);
+        Assert.DoesNotContain("each threat is tested", review);
+        Assert.DoesNotContain("Threats", File.ReadAllText(_store.FilePath(state.Id, "requirements.md")));
+        Assert.DoesNotContain(_store.ReadJournal(state.Id), entry => entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_agents_are_asked_for_a_threat_model_a_test_per_protection_and_a_security_look()
+    {
+        static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
+        var analysis = Flat("analysis");
+        Assert.Contains("`threats`: empty as a rule. Only where the change touches a boundary of trust", analysis);
+        Assert.Contains("do not invent one", analysis);
+        Assert.Contains("For each threat of the requirements (T1, T2, …), write the test that tries the attack", Flat("implementation"));
+        var review = Flat("review");
+        Assert.Contains("injection (into a shell, SQL, a script, a page or the prompt of an agent)", review);
+        Assert.Contains("Such a finding names the concrete input that does harm, and is `blocking`.", review);
+        Assert.Contains("So is a threat of the requirements without a test that tries the attack.", review);
+        Assert.Contains("Where the journal has `Security scan` notes, the line also says which scanners ran and what they found.", Flat("report"));
+        Assert.Contains("\"threats\"", Schemas.Analysis);
     }
 }

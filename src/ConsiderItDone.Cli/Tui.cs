@@ -339,6 +339,13 @@ public static class Views
             foreach (var criterion in Texts.Criteria(analysis)) rows.Add(new Text(criterion));
         }
 
+        if (analysis.Threats.Count > 0)
+        {
+            rows.Add(Text.Empty);
+            rows.Add(new Markup("[bold]Threats[/]"));
+            foreach (var threat in Texts.Threats(analysis)) rows.Add(new Text(threat));
+        }
+
         Bullets(rows, "Patterns it follows", analysis.Patterns);
         Bullets(rows, "Code that has outgrown its place", analysis.Structure);
         Bullets(rows, "Meets other runs at work", analysis.Overlaps);

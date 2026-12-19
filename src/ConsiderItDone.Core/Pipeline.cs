@@ -1674,6 +1674,16 @@ public sealed class Pipeline
                 + Texts.Findings(unnoticed)).Trim();
         }
 
+        // What the scanners of the repository say goes to the reviewer, and what ran to the pull request.
+        var scans = new List<(string, ProcResult)>();
+        foreach (var command in _config.SecurityCommands.Select(command => command.Trim()).Where(command => command.Length > 0))
+        {
+            Activity(StageId.Review, $"running {command}");
+            var result = await ScanAsync(command, ct);
+            scans.Add((command, result));
+            Journal(StageId.Review, JournalKind.Note, Texts.Scanned(command, result, round));
+        }
+
         // The diff the reviewer reads goes up to HEAD, so the lines with the change are counted there.
         var files = (await _git.RunAsync(ct, "diff", "--name-only", "-z", "--no-renames", _state.BaseCommit, "HEAD")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
 
@@ -1684,7 +1694,8 @@ public sealed class Pipeline
             ("diff_path", _store.FilePath(_state.Id, diffName)),
             ("growth", Texts.Grown(await Growth.OfAsync(_git, _state.BaseCommit, files, ct), await Growth.LinesAsync(_git, "HEAD", files, ct))),
             ("previous", previous),
-            ("acceptance_tests", Texts.AcceptanceTests(ReadJson<AnalysisResult>("analysis.json"), _store.ReadJournal(_state.Id))));
+            ("acceptance_tests", Texts.AcceptanceTests(ReadJson<AnalysisResult>("analysis.json"), _store.ReadJournal(_state.Id))),
+            ("security", Texts.Scans(scans)));
         if (!_config.FailureReview) return await ReviewerAsync(round, prompt, ct);
 
         // Both are asked before anything of the round is kept, so that a run taken up between the
@@ -1730,6 +1741,28 @@ public sealed class Pipeline
             ("diff_path", _store.FilePath(_state.Id, diffName)),
             ("handed", handed.Trim()));
         return await ReviewerAsync(round, prompt, ct);
+    }
+
+    /// <summary>
+    /// One scanner of the repository in the worktree, for at most ten minutes. One that cannot be
+    /// started or takes longer says so in its result, and the review goes on without it.
+    /// </summary>
+    private async Task<ProcResult> ScanAsync(string command, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromMinutes(10));
+        try
+        {
+            return await _shell(command, _state.WorktreePath, limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new ProcResult(-1, "", "It ran for ten minutes and was stopped.");
+        }
+        catch (Exception e) when (e is PipelineException or System.ComponentModel.Win32Exception or IOException)
+        {
+            return new ProcResult(-1, "", $"It could not be run: {e.Message}");
+        }
     }
 
     /// <summary>A reviewer in a session of its own, kept in the files of the run, the journal and the conversation.</summary>

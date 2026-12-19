@@ -54,6 +54,13 @@ public sealed class CidConfig
     public bool FailureReview { get; set; } = true;
 
     /// <summary>
+    /// The scanners of the repository, such as <c>dotnet list package --vulnerable --include-transitive</c>
+    /// or <c>npm audit --omit=dev</c>: run in the worktree before each round of the review of the
+    /// whole change, their output goes to the reviewer and what ran to the pull request.
+    /// </summary>
+    public List<string> SecurityCommands { get; set; } = [];
+
+    /// <summary>
     /// The language the agents write in for the user: questions, the plan, what goes into the
     /// journal, and the pull request text. A name such as "German" or "Deutsch". Empty leaves it
     /// to the settings of Claude Code and, for the pull request, to the commit history. Commit
