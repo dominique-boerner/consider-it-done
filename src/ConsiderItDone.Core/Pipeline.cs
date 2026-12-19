@@ -189,9 +189,11 @@ public sealed class Pipeline
             Publish();
         }
 
-        // After the end is saved: the queue can only learn of it, never change it.
+        // After the end is saved: the queue can only learn of it, never change it. What it answered is in
+        // the conversation and the journal alone, so the run is not saved again: meanwhile, while the queue
+        // was slow, the run may have been published, and its pull request would be written over.
         QueueTold = await QueueReport.TellAsync(_store, _config, _state, _queue);
-        if (QueueTold is not null) Publish();
+        if (QueueTold is not null) Changed?.Invoke(_state);
     }
 
     /// <summary>

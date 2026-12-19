@@ -257,6 +257,35 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
+    public void A_change_that_cannot_be_written_is_not_held_either()
+    {
+        var store = new QueueStore(Path.Combine(_root, "held"));
+        var task = store.Add(Shop, "Add a dark theme", "", "", null);
+        var blocked = Path.Combine(store.Folder, task.Id + ".tmp");
+
+        // While its file cannot be written, as while a virus scanner holds it, taking it fails, and it stays open for anyone.
+        Directory.CreateDirectory(blocked);
+        Assert.True(Assert.ThrowsAny<Exception>(() => store.Take(task.Id, "Alex", null)) is IOException or UnauthorizedAccessException);
+        Assert.Equal((QueueTaskStatus.Open, (string?)null), (store.Get(task.Id)!.Status, store.Get(task.Id)!.TakenBy));
+        Assert.Equal(QueueTaskStatus.Open, new QueueStore(store.Folder).Get(task.Id)!.Status);
+
+        Directory.Delete(blocked);
+        Assert.True(store.Take(task.Id, "Kim", null)!.Accepted);
+
+        // Given back or done while it cannot be written: it stays Kim's.
+        Directory.CreateDirectory(blocked);
+        Assert.ThrowsAny<Exception>(() => store.Release(task.Id, "Kim"));
+        Assert.ThrowsAny<Exception>(() => store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1"));
+        var held = store.Get(task.Id)!;
+        Assert.Equal((QueueTaskStatus.Taken, "Kim", (string?)null), (held.Status, held.TakenBy, held.PrUrl));
+        Assert.Equal(QueueTaskStatus.Taken, new QueueStore(store.Folder).Get(task.Id)!.Status);
+
+        Directory.Delete(blocked);
+        Assert.True(store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1")!.Accepted);
+        Assert.Equal(QueueTaskStatus.Done, new QueueStore(store.Folder).Get(task.Id)!.Status);
+    }
+
+    [Fact]
     public async Task The_client_of_cid_lists_takes_gives_back_and_says_done()
     {
         var task = await AddAsync("Add a dark theme");

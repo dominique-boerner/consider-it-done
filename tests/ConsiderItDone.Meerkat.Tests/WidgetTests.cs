@@ -2598,6 +2598,51 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task Retry_right_after_an_interrupted_run_of_the_queue_is_aborted_takes_the_task_again_once_it_is_given_back() => Headless.Run(async () =>
+    {
+        SetQueue();
+        _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });
+        var queue = new FakeQueue { HoldsRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        queue.Tasks.Add(new QueueTask { Id = "t1", Key = "SHOP-17", Title = "Add a greeting", Status = QueueTaskStatus.Taken, TakenBy = "Test" });
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "# SHOP-17: Add a greeting", default);
+        state.Queue = new QueueLink { Server = QueueAddress, TaskId = "t1", Key = "SHOP-17", TakenBy = "Test" };
+        state.Status = RunStatus.Interrupted;
+        state.Stage(StageId.Analysis).Status = StageStatus.Running;
+        state.Stage(StageId.Analysis).Round = 1;
+        _store.Save(state);
+        var widget = Widget(queue);
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+
+        // Aborted, and the queue is slow to hear that the task is given back: the list still shows the run interrupted.
+        var run = await Open(page, other => other.Id == state.Id, "the interrupted run");
+        page.Attention.Single(row => row.Id == state.Id).Abort.Execute(null);
+        await Headless.Until(() => queue.Told.Contains("POST /tasks/t1/release by Test"), "the task being given back");
+        Assert.Equal(RunKind.Interrupted, run.Kind);
+
+        // Started again now, it waits until the task is given back, and takes it again then.
+        run.Retry.Execute(null);
+        for (var waited = 0; waited < 3000 && page.Runs.Count == 1; waited += 20)
+        {
+            Headless.Settle();
+            await Task.Delay(20);
+        }
+
+        Assert.Single(page.Runs);
+        queue.HoldsRelease.SetResult();
+        await Headless.Until(() => page.Runs.Count == 2 && !page.IsStarting, "the run started again", () => run.PublishError);
+        Assert.Equal(["POST /tasks/t1/release by Test", "POST /tasks/t1/take by Test"], queue.Told.Where(told => told.StartsWith("POST", StringComparison.Ordinal)));
+        Assert.Equal((QueueTaskStatus.Taken, "Test"), (queue.Tasks[0].Status, queue.Tasks[0].TakenBy));
+        var again = page.Runs.Single(other => other.Id != state.Id);
+        Assert.Equal(("t1", "Test"), (_store.Load(again.Id)!.Queue!.TaskId, _store.Load(again.Id)!.Queue!.TakenBy));
+        Assert.Null(_store.Load(state.Id)!.Queue);
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
     public Task A_run_of_a_task_of_the_queue_started_again_hands_the_task_on_to_the_new_run() => Headless.Run(async () =>
     {
         SetQueue();

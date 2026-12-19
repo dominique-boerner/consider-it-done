@@ -81,9 +81,11 @@ public sealed class QueueStore
     {
         lock (_gate)
         {
-            if (!_tasks.TryGetValue(id, out var task)) return null;
-            if (task.Status != QueueTaskStatus.Open) return new QueueAnswer(false, Copy(task));
+            if (!_tasks.TryGetValue(id, out var held)) return null;
+            if (held.Status != QueueTaskStatus.Open) return new QueueAnswer(false, Copy(held));
 
+            // Changed on a copy: one that cannot be written stays as it was, here as on the disk.
+            var task = Copy(held);
             task.Status = QueueTaskStatus.Taken;
             task.TakenBy = by.Trim();
             task.TakenAt = DateTimeOffset.UtcNow;
@@ -101,10 +103,11 @@ public sealed class QueueStore
     {
         lock (_gate)
         {
-            if (!_tasks.TryGetValue(id, out var task)) return null;
-            if (by is not null && !(task.Status == QueueTaskStatus.Taken && task.TakenBy == by.Trim()))
-                return new QueueAnswer(false, Copy(task));
+            if (!_tasks.TryGetValue(id, out var held)) return null;
+            if (by is not null && !(held.Status == QueueTaskStatus.Taken && held.TakenBy == by.Trim()))
+                return new QueueAnswer(false, Copy(held));
 
+            var task = Copy(held);
             task.Status = QueueTaskStatus.Open;
             task.TakenBy = null;
             task.TakenAt = null;
@@ -125,10 +128,11 @@ public sealed class QueueStore
     {
         lock (_gate)
         {
-            if (!_tasks.TryGetValue(id, out var task)) return null;
-            if (by is not null && !(task.Status is QueueTaskStatus.Taken or QueueTaskStatus.Done && task.TakenBy == by.Trim()))
-                return new QueueAnswer(false, Copy(task));
+            if (!_tasks.TryGetValue(id, out var held)) return null;
+            if (by is not null && !(held.Status is QueueTaskStatus.Taken or QueueTaskStatus.Done && held.TakenBy == by.Trim()))
+                return new QueueAnswer(false, Copy(held));
 
+            var task = Copy(held);
             task.Status = QueueTaskStatus.Done;
             if (runId is { Length: > 0 }) task.RunId = runId;
             task.PrUrl = prUrl is { Length: > 0 } ? prUrl : null;
@@ -137,10 +141,13 @@ public sealed class QueueStore
         }
     }
 
-    /// <summary>Writes a task through a file beside it, so that nobody ever reads half of one.</summary>
+    /// <summary>
+    /// Writes a task through a file beside it, so that nobody ever reads half of one, and only then
+    /// holds it as it is now: a task that cannot be written, such as while a virus scanner holds its
+    /// file, is not changed by the call that failed.
+    /// </summary>
     private void Save(QueueTask task)
     {
-        _tasks[task.Id] = task;
         var path = Path.Combine(Folder, task.Id + ".json");
         var temp = Path.Combine(Folder, task.Id + ".tmp");
         File.WriteAllText(temp, JsonSerializer.Serialize(task, Json.Indented));
@@ -151,6 +158,7 @@ public sealed class QueueStore
             try
             {
                 File.Move(temp, path, overwrite: true);
+                _tasks[task.Id] = task;
                 return;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException && attempt < 5)

@@ -659,12 +659,16 @@ public sealed class PageViewModel : Observable
         var asked = false;
         try
         {
-            var queue = task is null ? run.State.Queue : null;
-            if (queue is not null && run.State.Status == RunStatus.Aborted)
+            // The run may still be ending, such as one that was interrupted and is aborted, which gives its
+            // task back meanwhile while the list still shows it interrupted. Once that is through, the disk
+            // says how it ended, and with which task of the queue.
+            await _host.EndedAsync(run.Id);
+            var ended = await Task.Run(() => _store.Load(run.Id)) ?? run.State;
+            var queue = task is null ? ended.Queue : null;
+            if (queue is not null && ended.Status == RunStatus.Aborted)
             {
-                // The aborted run may still be giving the task back: it is taken again once that is through.
+                // Given back with the abort: it is taken again first.
                 asked = true;
-                await _host.EndedAsync(run.Id);
                 taken = await TakeAgainAsync(run.Id, run.State.RepoPath, queue);
                 queue = taken.Value.Link;
             }

@@ -2284,6 +2284,32 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task A_run_that_tells_the_queue_saves_nothing_over_what_was_saved_of_it_meanwhile()
+    {
+        // The queue is slow to answer; meanwhile the run, kept local, is published from the list of runs.
+        var queue = new FakeQueue { Holds = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var state = await QueuedAsync();
+        var pipeline = new Pipeline(_store, new CidConfig(), new FakeAgent(), new ScriptedUser(), state, queue: Client(queue));
+        var changed = 0;
+        pipeline.Changed += _ => Interlocked.Increment(ref changed);
+        var run = Task.Run(() => pipeline.RunAsync(_ct));
+        for (var waited = 0; waited < 10_000 && queue.Told.Count == 0; waited += 20) await Task.Delay(20);
+        Assert.Equal("/tasks/t1/done", Assert.Single(queue.Told).Path);
+
+        var published = _store.Load(state.Id)!;
+        published.PrUrl = "https://example.invalid/pull/3";
+        _store.Save(published);
+        var before = Volatile.Read(ref changed);
+        queue.Holds.SetResult();
+        await run;
+
+        // The pull request stays; whoever shows the run still hears that the conversation has more.
+        Assert.Equal("https://example.invalid/pull/3", _store.Load(state.Id)!.PrUrl);
+        Assert.Contains(_store.ReadChat(state.Id), entry => entry.Text == "Told the queue that SHOP-1 is done.");
+        Assert.True(Volatile.Read(ref changed) > before);
+    }
+
+    [Fact]
     public void A_repository_cannot_name_a_queue_or_the_token_for_it()
     {
         // The .cid.json of a repository would send the user's token where it likes.
@@ -2350,13 +2376,17 @@ public sealed class PipelineTests : IDisposable
         /// <summary>The task as it is now, no longer the run's: given back by hand, and maybe taken by someone else.</summary>
         public QueueTask? Meanwhile { get; init; }
 
+        /// <summary>Where set, it answers only once this is through, as a queue that is slow.</summary>
+        public TaskCompletionSource? Holds { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (Unreachable) throw new HttpRequestException("No such host is known.");
             Assert.Equal("Bearer s3cret", request.Headers.Authorization?.ToString());
             var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(ct)) as JsonObject;
             var path = request.RequestUri!.AbsolutePath;
-            Told.Add((request.Method.Method, path, body));
+            lock (Told) Told.Add((request.Method.Method, path, body));
+            if (Holds is { } held) await held.Task.WaitAsync(ct);
             if (Meanwhile is not null)
                 return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(JsonSerializer.Serialize(Meanwhile, Json.Line)) };
 
