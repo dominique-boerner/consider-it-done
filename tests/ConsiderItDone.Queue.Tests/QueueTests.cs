@@ -6,6 +6,7 @@ using System.Text.Json;
 using ConsiderItDone.Core;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace ConsiderItDone.Queue.Tests;
@@ -29,12 +30,13 @@ public sealed class QueueTests : IDisposable
 
     /// <summary>A queue on the folder of this test, and a client that brings the token.</summary>
     /// <param name="log">Where what the queue logs goes as well.</param>
-    private HttpClient Start(ILoggerProvider? log = null)
+    /// <param name="data">Another folder for the queue than the one of this test.</param>
+    private HttpClient Start(ILoggerProvider? log = null, string? data = null)
     {
         var server = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("CID_QUEUE_TOKEN", Token);
-            builder.UseSetting("CID_QUEUE_DATA", Data);
+            builder.UseSetting("CID_QUEUE_DATA", data ?? Data);
             if (log is not null) builder.ConfigureLogging(logging => logging.AddProvider(log));
         });
         _servers.Add(server);
@@ -253,36 +255,202 @@ public sealed class QueueTests : IDisposable
         var kept = Assert.Single(await Read<List<QueueTask>>(await again.GetAsync("/tasks")));
         Assert.Equal((task.Id, QueueTaskStatus.Taken, "Alex"), (kept.Id, kept.Status, kept.TakenBy));
         Assert.Equal(task.Id, Assert.Single(new QueueStore(Data).List(QueueTaskStatus.Taken)).Id);
-        Assert.DoesNotContain(Directory.EnumerateFiles(Data), file => !file.EndsWith(".json", StringComparison.Ordinal));
+
+        // One file is all the queue keeps, and nothing lies beside it once nobody writes.
+        Assert.Equal(Path.Combine(Data, "cid-queue.db"), Assert.Single(Directory.EnumerateFiles(Data)));
     }
 
     [Fact]
     public void A_change_that_cannot_be_written_is_not_held_either()
     {
-        var store = new QueueStore(Path.Combine(_root, "held"));
+        var store = new QueueStore(Path.Combine(_root, "held"), wait: TimeSpan.FromSeconds(1));
         var task = store.Add(Shop, "Add a dark theme", "", "", null);
-        var blocked = Path.Combine(store.Folder, task.Id + ".tmp");
 
-        // While its file cannot be written, as while a virus scanner holds it, taking it fails, and it stays open for anyone.
-        Directory.CreateDirectory(blocked);
-        Assert.True(Assert.ThrowsAny<Exception>(() => store.Take(task.Id, "Alex", null)) is IOException or UnauthorizedAccessException);
-        Assert.Equal((QueueTaskStatus.Open, (string?)null), (store.Get(task.Id)!.Status, store.Get(task.Id)!.TakenBy));
-        Assert.Equal(QueueTaskStatus.Open, new QueueStore(store.Folder).Get(task.Id)!.Status);
+        // While someone reads the file for longer than the queue waits, as a backup may, taking it is
+        // made but cannot be written at its end; it fails, and the task stays open for anyone.
+        using (Reading(store))
+        {
+            Assert.Throws<SqliteException>(() => store.Take(task.Id, "Alex", null));
+            Assert.Equal((QueueTaskStatus.Open, (string?)null), (store.Get(task.Id)!.Status, store.Get(task.Id)!.TakenBy));
+            Assert.Equal(QueueTaskStatus.Open, new QueueStore(store.Folder).Get(task.Id)!.Status);
+        }
 
-        Directory.Delete(blocked);
         Assert.True(store.Take(task.Id, "Kim", null)!.Accepted);
 
-        // Given back or done while it cannot be written: it stays Kim's.
-        Directory.CreateDirectory(blocked);
-        Assert.ThrowsAny<Exception>(() => store.Release(task.Id, "Kim"));
-        Assert.ThrowsAny<Exception>(() => store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1"));
-        var held = store.Get(task.Id)!;
-        Assert.Equal((QueueTaskStatus.Taken, "Kim", (string?)null), (held.Status, held.TakenBy, held.PrUrl));
-        Assert.Equal(QueueTaskStatus.Taken, new QueueStore(store.Folder).Get(task.Id)!.Status);
+        // Given back or done while someone else writes the file, as a second server or a person with sqlite3: it stays Kim's.
+        using (Writing(store))
+        {
+            Assert.Throws<SqliteException>(() => store.Release(task.Id, "Kim"));
+            Assert.Throws<SqliteException>(() => store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1"));
+            var held = store.Get(task.Id)!;
+            Assert.Equal((QueueTaskStatus.Taken, "Kim", (string?)null), (held.Status, held.TakenBy, held.PrUrl));
+            Assert.Equal(QueueTaskStatus.Taken, new QueueStore(store.Folder).Get(task.Id)!.Status);
+        }
 
-        Directory.Delete(blocked);
         Assert.True(store.Done(task.Id, "Kim", "20261219-shop", "https://example.invalid/pull/1")!.Accepted);
         Assert.Equal(QueueTaskStatus.Done, new QueueStore(store.Folder).Get(task.Id)!.Status);
+    }
+
+    [Fact]
+    public async Task Of_many_who_take_a_task_at_the_same_moment_on_two_servers_of_one_folder_one_gets_it()
+    {
+        // Two stores on one folder, as two servers would be: nothing in the process keeps them apart, only the file.
+        var folder = Path.Combine(_root, "shared");
+        QueueStore[] stores = [new(folder), new(folder)];
+        var task = stores[0].Add(Shop, "Add a dark theme", "", "", null);
+
+        const int takers = 8;
+        using var ready = new Barrier(takers);
+        var answers = await Task.WhenAll(Enumerable.Range(0, takers).Select(i => Task.Factory.StartNew(() =>
+        {
+            ready.SignalAndWait();
+            return stores[i % 2].Take(task.Id, $"Developer {i}", $"run-{i}")!;
+        }, TaskCreationOptions.LongRunning)));
+
+        // One got it, and everyone is told the same one has it, with that one's run, as it is kept.
+        var winner = Assert.Single(answers, answer => answer.Accepted);
+        Assert.All(answers, answer => Assert.Equal((QueueTaskStatus.Taken, winner.Task.TakenBy), (answer.Task.Status, answer.Task.TakenBy)));
+        Assert.Equal($"run-{winner.Task.TakenBy!["Developer ".Length..]}", winner.Task.RunId);
+        var kept = new QueueStore(folder).Get(task.Id)!;
+        Assert.Equal((QueueTaskStatus.Taken, winner.Task.TakenBy, winner.Task.RunId), (kept.Status, kept.TakenBy, kept.RunId));
+    }
+
+    [Fact]
+    public async Task The_tasks_of_a_folder_of_the_queue_before_are_taken_over_at_its_first_start_and_their_files_moved_aside()
+    {
+        // A folder as the queue before kept it, one JSON file per task as it wrote them: the oldest is done, then one taken, then one open.
+        var data = Path.Combine(_root, "before");
+        Directory.CreateDirectory(data);
+        File.WriteAllText(Path.Combine(data, "7c6b5a4f3e2d.json"), """
+            {
+              "id": "7c6b5a4f3e2d",
+              "repository": "https://github.com/team/shop.git",
+              "title": "Pay by invoice",
+              "text": "Customers ask for it.",
+              "key": "SHOP-123",
+              "link": "https://issues.example.com/SHOP-123",
+              "status": "open",
+              "taken_by": null,
+              "taken_at": null,
+              "run_id": null,
+              "pr_url": null,
+              "created_at": "2026-12-03T08:30:00.1234567+00:00"
+            }
+            """);
+        File.WriteAllText(Path.Combine(data, "0a1b2c3d4e5f.json"), """
+            {
+              "id": "0a1b2c3d4e5f",
+              "repository": "https://github.com/team/shop.git",
+              "title": "Add a dark theme",
+              "text": "To the settings.",
+              "key": "",
+              "link": null,
+              "status": "taken",
+              "taken_by": "Alex",
+              "taken_at": "2026-12-02T10:15:00.5+00:00",
+              "run_id": "20261202-1015-add-a-dark-theme",
+              "pr_url": null,
+              "created_at": "2026-12-01T16:00:00+00:00"
+            }
+            """);
+        File.WriteAllText(Path.Combine(data, "f1d0e2c3b4a5.json"), """
+            {
+              "id": "f1d0e2c3b4a5",
+              "repository": "https://github.com/team/shop.git",
+              "title": "Export as CSV",
+              "text": "",
+              "key": "SHOP-99",
+              "link": "https://issues.example.com/SHOP-99",
+              "status": "done",
+              "taken_by": "Kim",
+              "taken_at": "2026-11-28T09:00:00+00:00",
+              "run_id": "20261128-0900-export",
+              "pr_url": "https://github.com/team/shop/pull/5",
+              "created_at": "2026-11-27T12:00:00+00:00"
+            }
+            """);
+        File.WriteAllText(Path.Combine(data, "broken.json"), "{ this is no task");
+        var said = new Said();
+
+        var http = Start(said, data);
+
+        var tasks = await Read<List<QueueTask>>(await http.GetAsync("/tasks"));
+        Assert.Equal(["f1d0e2c3b4a5", "0a1b2c3d4e5f", "7c6b5a4f3e2d"], tasks.Select(task => task.Id));
+        var (done, taken, open) = (tasks[0], tasks[1], tasks[2]);
+        Assert.Equal(
+            (QueueTaskStatus.Done, "Kim", DateTimeOffset.Parse("2026-11-28T09:00:00+00:00"), "20261128-0900-export", "https://github.com/team/shop/pull/5", "SHOP-99", "https://issues.example.com/SHOP-99"),
+            (done.Status, done.TakenBy, done.TakenAt!.Value, done.RunId, done.PrUrl, done.Key, done.Link));
+        Assert.Equal(
+            (QueueTaskStatus.Taken, "Alex", DateTimeOffset.Parse("2026-12-02T10:15:00.5+00:00"), "20261202-1015-add-a-dark-theme", (string?)null, "", (string?)null),
+            (taken.Status, taken.TakenBy, taken.TakenAt!.Value, taken.RunId, taken.PrUrl, taken.Key, taken.Link));
+        Assert.Equal(
+            (QueueTaskStatus.Open, (string?)null, (DateTimeOffset?)null, (string?)null, (string?)null, "SHOP-123", "https://issues.example.com/SHOP-123"),
+            (open.Status, open.TakenBy, open.TakenAt, open.RunId, open.PrUrl, open.Key, open.Link));
+        Assert.Equal(
+            ("Pay by invoice", "Customers ask for it.", Shop, DateTimeOffset.Parse("2026-12-03T08:30:00.1234567+00:00")),
+            (open.Title, open.Text, open.Repository, open.CreatedAt));
+
+        // The files of the tasks are moved aside, not deleted; the one that is no task stays, and the log names it.
+        var aside = Path.Combine(data, "json-imported");
+        Assert.Equal(
+            ["0a1b2c3d4e5f.json", "7c6b5a4f3e2d.json", "f1d0e2c3b4a5.json"],
+            Directory.EnumerateFiles(aside).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["broken.json", "cid-queue.db"],
+            Directory.EnumerateFiles(data).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Contains(said.Lines, line => line.Contains("Took over 3 tasks", StringComparison.Ordinal));
+        Assert.Contains(said.Lines, line => line.Contains("broken.json", StringComparison.Ordinal));
+
+        // Kim takes the open one. Started again, even with an old copy of its file put back, the queue doubles nothing and keeps what changed since.
+        Assert.Equal(HttpStatusCode.OK, (await http.PostAsync($"/tasks/{open.Id}/take", Body("""{ "by": "Kim" }"""))).StatusCode);
+        File.Copy(Path.Combine(aside, "7c6b5a4f3e2d.json"), Path.Combine(data, "7c6b5a4f3e2d.json"));
+        foreach (var server in _servers) server.Dispose();
+        _servers.Clear();
+
+        var again = Start(data: data);
+
+        var kept = await Read<List<QueueTask>>(await again.GetAsync("/tasks"));
+        Assert.Equal(3, kept.Count);
+        Assert.Equal((QueueTaskStatus.Taken, "Kim"), (kept[2].Status, kept[2].TakenBy));
+        Assert.False(File.Exists(Path.Combine(data, "7c6b5a4f3e2d.json")));
+
+        // Alex's run, which took its task from the queue before, still says it is done.
+        var alexs = await again.PostAsync($"/tasks/{taken.Id}/done", Body("""{ "by": "Alex", "run_id": "20261202-1015-add-a-dark-theme", "pr_url": "https://github.com/team/shop/pull/6" }"""));
+        Assert.Equal(HttpStatusCode.OK, alexs.StatusCode);
+        var finished = await Read<QueueTask>(alexs);
+        Assert.Equal((QueueTaskStatus.Done, "Alex", "https://github.com/team/shop/pull/6"), (finished.Status, finished.TakenBy, finished.PrUrl));
+    }
+
+    /// <summary>Someone reading the file of a queue: no change can be written while they hold it, until disposed.</summary>
+    private static IDisposable Reading(QueueStore store)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = store.Database, Pooling = false }.ToString());
+        connection.Open();
+        var transaction = connection.BeginTransaction(deferred: true);
+        using (var read = connection.CreateCommand())
+        {
+            read.CommandText = "SELECT count(*) FROM tasks";
+            read.ExecuteScalar();
+        }
+
+        return new Held(connection, transaction);
+    }
+
+    /// <summary>Someone else writing the file of a queue: holds its lock for writing until disposed.</summary>
+    private static IDisposable Writing(QueueStore store)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = store.Database, Pooling = false }.ToString());
+        connection.Open();
+        return new Held(connection, connection.BeginTransaction(deferred: false));
+    }
+
+    private sealed class Held(SqliteConnection connection, SqliteTransaction transaction) : IDisposable
+    {
+        public void Dispose()
+        {
+            transaction.Dispose();
+            connection.Dispose();
+        }
     }
 
     [Fact]
