@@ -403,7 +403,16 @@ public sealed class RunnerHost(
 
                 case RunCommand.Retry:
                     if (active) return "This run is at work.";
-                    await StartAsync(state.RepoPath, state.Task, null, store.Attachments(state));
+                    // A run that failed or was interrupted still holds its task of the queue: the new run goes on
+                    // with it, under its key, and the old one, resumed later, tells the queue nothing.
+                    var held = state.Status == RunStatus.Aborted ? null : state.Queue;
+                    await StartAsync(state.RepoPath, state.Task, held, store.Attachments(state));
+                    if (held is not null && store.Load(state.Id) is { } old)
+                    {
+                        old.Queue = null;
+                        store.Save(old);
+                    }
+
                     return null;
 
                 case RunCommand.Update:
