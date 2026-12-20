@@ -255,8 +255,8 @@ public static partial class Texts
             _ => AcceptancePrefix,
         };
         return test.Test.Trim().Length > 0
-            ? $"{prefix}{name} is tested by {test.Test.Trim()}"
-            : $"{prefix}{name} has no test: {(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
+            ? $"{prefix}{name}{IsTestedBy}{test.Test.Trim()}"
+            : $"{prefix}{name}{HasNoTest}{(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
     }
 
     public const string AcceptancePrefix = "Acceptance criterion ";
@@ -264,14 +264,17 @@ public static partial class Texts
     public const string AccessibilityPrefix = "Accessibility criterion ";
     public const string HotPathPrefix = "Hot path ";
 
+    /// <summary>What stands after the name in a note of <see cref="AcceptanceNote"/>, before the test or the reason.</summary>
+    internal const string IsTestedBy = " is tested by ";
+
+    internal const string HasNoTest = " has no test: ";
+
     /// <summary>
-    /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
-    /// of the journal on each, as a later round may have added a test. Empty where the requirements
-    /// have no criteria.
+    /// The latest word of the journal on each criterion, threat, criterion of accessibility and hot
+    /// path, by its name, as a later round may have added a test: "A1 is tested by …", "A2 has no test: …".
     /// </summary>
-    public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
+    internal static Dictionary<string, string> LatestTestNotes(IEnumerable<JournalEntry> journal)
     {
-        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0 && analysis.Accessibility.Count == 0 && analysis.HotPaths.Count == 0)) return "";
         var latest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note))
         {
@@ -284,6 +287,18 @@ public static partial class Texts
             var rest = entry.Text[prefix.Length..];
             latest[rest.Split(' ', 2)[0]] = rest;
         }
+
+        return latest;
+    }
+
+    /// <summary>
+    /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
+    /// of the journal on each. Empty where the requirements have no criteria.
+    /// </summary>
+    public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
+    {
+        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0 && analysis.Accessibility.Count == 0 && analysis.HotPaths.Count == 0)) return "";
+        var latest = LatestTestNotes(journal);
 
         var what = new List<string> { "acceptance criterion" };
         if (analysis.Threats.Count > 0) what.Add("threat");
@@ -326,6 +341,32 @@ public static partial class Texts
     }
 
     public const string ScanPrefix = "Security scan ";
+
+    /// <summary>The exit code cid gives a scanner it stopped or could not start: it got no result.</summary>
+    public const int ScanUnfinished = -1;
+
+    /// <summary>What cid says of a scanner it stopped after ten minutes.</summary>
+    public const string ScanStopped = "It ran for ten minutes and was stopped.";
+
+    /// <summary>How cid says that a scanner could not be started, before why.</summary>
+    public const string ScanNotRun = "It could not be run: ";
+
+    /// <summary>
+    /// The command, the review round and the exit code of a note of <see cref="Scanned"/>; the code is
+    /// null where cid stopped the scanner or could not start it. Null for any other text.
+    /// </summary>
+    internal static (string Command, int Round, int? Code)? ScanOf(string note)
+    {
+        if (ScanNote().Match(note) is not { Success: true } match
+            || !int.TryParse(match.Groups[2].Value, CultureInfo.InvariantCulture, out var round)
+            || !int.TryParse(match.Groups[3].Value, CultureInfo.InvariantCulture, out var code)) return null;
+        var said = match.Groups[4].Value;
+        var unfinished = code == ScanUnfinished && (said.StartsWith(ScanStopped, StringComparison.Ordinal) || said.StartsWith(ScanNotRun, StringComparison.Ordinal));
+        return (match.Groups[1].Value, round, unfinished ? null : (int?)code);
+    }
+
+    [GeneratedRegex(@"^Security scan `(.+?)` ran before review round (\d+): exit code (-?\d+); (.*)")]
+    private static partial Regex ScanNote();
 
     /// <summary>The journal's note on a picture the implementer looked at: "Looked at the picture usage-light.png: …".</summary>
     public const string LookedAtPrefix = "Looked at the picture ";
@@ -542,7 +583,7 @@ public static partial class Texts
             ? $"{Counted(file.Before, "line")} when it was added on {added.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}; {Counted(file.Commits, "commit")} since"
             : $"{Counted(file.Before, "line")} {Growth.Days} days ago; {Counted(file.Commits, "commit")} in those {Growth.Days} days";
 
-    private static string Counted(int count, string thing) => count == 1 ? $"1 {thing}" : $"{count} {thing}s";
+    internal static string Counted(int count, string thing) => count == 1 ? $"1 {thing}" : $"{count} {thing}s";
 
     public static string Requests(IEnumerable<Finding> requests) =>
         string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));
@@ -575,6 +616,9 @@ public static partial class Texts
 
     /// <summary>What mutation testing rests on where an agent only read the tests.</summary>
     public const string MutationEstimated = "estimated by an agent that read the tests; nothing was run";
+
+    /// <summary>How the journal begins what it says of a fault the implementer fixed, where the tests notice it when it is tried again.</summary>
+    public const string NoticedNow = "Tried again after the implementer's fix: the tests notice it now.";
 
     /// <summary>
     /// Whether an entry of the journal marks the end of the run, as the pipeline has always written
@@ -708,24 +752,59 @@ public static partial class Texts
     /// <summary>The line the folded journal begins with in a pull request text; what follows it is not the report.</summary>
     public const string RunDetailsStart = "<details><summary>Details of the run</summary>";
 
-    /// <summary>The journal as the end of a pull request text, folded away, grouped by stage.</summary>
-    public static string RunDetails(IReadOnlyList<JournalEntry> entries)
-    {
-        var text = new StringBuilder(RunDetailsStart).AppendLine().AppendLine();
-        foreach (var stage in entries.Where(entry => !StaysLocal(entry)).GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
-        {
-            text.AppendLine($"**{(stage.Key == StageId.Publish ? "Pull request" : stage.Key.ToString())}**").AppendLine();
-            foreach (var entry in stage)
-            {
-                var reference = entry.Ref is null ? "" : $" {entry.Ref}";
-                text.AppendLine($"- *{entry.Kind.ToString().ToLowerInvariant()}{reference}:* {entry.Text.ReplaceLineEndings(" ")}");
-            }
+    /// <summary>The most characters the folded journal of a pull request has, from its first line to its last.</summary>
+    public const int MostRunDetails = 20_000;
 
-            text.AppendLine();
+    /// <summary>The most characters of an entry's first sentence the folded journal shows.</summary>
+    private const int MostFirstSentence = 300;
+
+    /// <summary>
+    /// The journal as the end of a pull request text, folded away and grouped by stage: each entry on
+    /// one line, as its first sentence, and as many as fit in <see cref="MostRunDetails"/> characters.
+    /// Its last sentence says where the whole journal is.
+    /// </summary>
+    /// <param name="runId">The run, which <c>cid show</c> is given to show the whole journal.</param>
+    public static string RunDetails(IReadOnlyList<JournalEntry> entries, string runId)
+    {
+        var told = entries.Where(entry => !StaysLocal(entry)).GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key).SelectMany(stage => stage).ToList();
+        string End(int left) => $"\n{WholeJournal(runId, left)}\n\n</details>\n";
+        var room = MostRunDetails - Math.Max(End(0).Length, End(told.Count).Length);
+
+        var text = new StringBuilder(RunDetailsStart).Append("\n\n");
+        var shown = 0;
+        foreach (var entry in told)
+        {
+            var heading = shown > 0 && told[shown - 1].Stage == entry.Stage
+                ? ""
+                : $"{(shown > 0 ? "\n" : "")}**{(entry.Stage == StageId.Publish ? "Pull request" : entry.Stage.ToString())}**\n\n";
+            var reference = entry.Ref is null ? "" : $" {entry.Ref}";
+            var line = $"{heading}- *{entry.Kind.ToString().ToLowerInvariant()}{reference}:* {FirstSentence(entry.Text)}\n";
+            if (text.Length + line.Length > room) break;
+            text.Append(line);
+            shown++;
         }
 
-        return text.Append("</details>").AppendLine().ToString();
+        return text.Append(End(told.Count - shown)).ToString();
     }
+
+    /// <summary>The last sentence of the folded journal: that it shows first sentences, what it leaves out, and where all of it is.</summary>
+    private static string WholeJournal(string runId, int left) =>
+        "*Each entry stands here with its first sentence"
+        + (left switch { 0 => "", 1 => ", and the last one is left out to keep this short", _ => $", and the last {left} are left out to keep this short" })
+        + $". The whole journal is in `cid show {runId}` and in journal.jsonl in the folder of the run.*";
+
+    /// <summary>The first sentence of a text, on one line: up to the first stop with a space after it.</summary>
+    internal static string FirstSentence(string text)
+    {
+        var line = OneLine(text);
+        var first = SentenceEnd().Match(line) is { Success: true } stop ? line[..(stop.Index + 1)] : line;
+        if (first.Length <= MostFirstSentence) return first;
+        var end = char.IsHighSurrogate(first[MostFirstSentence - 1]) ? MostFirstSentence - 1 : MostFirstSentence;
+        return first[..end] + "…";
+    }
+
+    [GeneratedRegex(@"[.!?](?=\s)")]
+    private static partial Regex SentenceEnd();
 
     private static void Section(StringBuilder text, string title, IReadOnlyList<string> items)
     {

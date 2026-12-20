@@ -343,9 +343,12 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
                 : "Tried again after the implementer's fix: the tests still do not notice it. greeting.cs:2, `Trim()` changed to `TrimEnd()`. Passed with it in place: GreetingTests.",
             said.Text);
         Assert.EndsWith(" Placed anew where the fix moved its code: greeting.cs:4, `Trim(Blank)` changed to `TrimEnd(Blank)`.", said.Text);
+        // The pull request folds the first sentence of it away; where it was placed anew is in the journal, as above.
         var pr = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
-        Assert.Contains($"- *{(noticed ? "note" : "open")} M2:* Tried again after the implementer's fix", pr);
-        Assert.Contains("Placed anew where the fix moved its code: greeting.cs:4", pr);
+        Assert.Contains(
+            $"- *{(noticed ? "note" : "open")} M2:* Tried again after the implementer's fix: the tests {(noticed ? "notice it now." : "still do not notice it.")}\n",
+            pr);
+        Assert.DoesNotContain("Placed anew where the fix moved its code", pr);
 
         // The call is counted in the cost of the run, as every call is.
         Assert.Equal(0.01 * agent.Calls.Count, state.CostUsd, 6);

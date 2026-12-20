@@ -94,22 +94,31 @@ public static class Pictures
     }
 
     /// <summary>
-    /// The section of the pull request on what the agents looked at: each picture with its caption,
-    /// shown where it has an address, else named.
+    /// The fold of the pull request on what the agents looked at, which says how many pictures it
+    /// holds: each picture with its caption, shown where it has an address, else named.
     /// </summary>
     public static string Section(IReadOnlyList<KeptPicture> pictures, IReadOnlyDictionary<string, string>? addresses = null)
     {
         if (pictures.Count == 0) return "";
-        var text = new StringBuilder("## What the agents looked at\n\n");
+        var text = new StringBuilder();
         foreach (var picture in pictures)
         {
+            // What the agent wrote of it stands as text, so that it opens and closes none of cid's folds.
+            var caption = PullRequestText.Inert(picture.Caption);
             text.Append(addresses is not null && addresses.TryGetValue(picture.Name, out var address)
-                ? $"**{picture.Name}**: {picture.Caption}\n\n![{picture.Name}]({address})\n\n"
-                : $"- `{picture.Name}`: {picture.Caption}\n");
+                ? $"**{picture.Name}**: {caption}\n\n![{picture.Name}]({address})\n\n"
+                : $"- `{picture.Name}`: {caption}\n");
         }
 
-        return text.ToString().TrimEnd();
+        return PullRequestText.Fold($"What the agents looked at: {Texts.Counted(pictures.Count, "picture")}", text.ToString());
     }
+
+    /// <summary>
+    /// The section as cid wrote it before the pictures were folded, under a heading of its own: a pull
+    /// request text kept from then still names them so.
+    /// </summary>
+    internal static string Unfolded(IReadOnlyList<KeptPicture> pictures) =>
+        pictures.Count == 0 ? "" : ("## What the agents looked at\n\n" + string.Concat(pictures.Select(picture => $"- `{picture.Name}`: {picture.Caption}\n"))).TrimEnd();
 
     /// <summary>
     /// "owner/name" where the remote is on GitHub, by its address as git uses it or as it was set,

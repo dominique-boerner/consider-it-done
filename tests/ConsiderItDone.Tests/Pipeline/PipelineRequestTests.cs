@@ -131,7 +131,7 @@ public sealed class PipelineRequestTests : PipelineTestBase
     [Fact]
     public async Task What_the_user_asks_after_the_end_is_done_reviewed_and_written_up()
     {
-        // A reporter that miscounts below nothing leaves nothing for a person, not less.
+        // A reporter that leaves no step leaves nothing for a person.
         var agent = new FakeAgent { PassesAtOnce = true, RetestSteps = -1 };
         var ui = new ScriptedUser();
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);

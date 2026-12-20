@@ -312,6 +312,30 @@ public abstract class PipelineTestBase : IDisposable
 
     protected const string OnePixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
+    // ---- The pictures the agents looked at ------------------------------------------------------
+
+    protected const string Light = "The pill in the light look. Checked: the percentage is readable.";
+
+    /// <summary>The implementer, as it saves what it looked at: two pictures, and some that cannot be kept.</summary>
+    protected void LooksAtThePill(AgentRequest request)
+    {
+        if (request.Name != "implementation") return;
+        var folder = request.ExtraDirectories.Last();
+        File.Copy(Image("pill-light.png"), Path.Combine(folder, "pill-light.png"), overwrite: true);
+        File.Copy(Image("pill-dark.png", mark: 1), Path.Combine(folder, "pill-dark.png"), overwrite: true);
+        File.WriteAllText(Path.Combine(folder, "notes.txt"), "not a picture");
+        File.WriteAllText(
+            Path.Combine(folder, Pictures.ListName),
+            JsonSerializer.Serialize(new object[]
+            {
+                new { file = "pill-light.png", shows = "The pill in the light look", @checked = "the percentage is readable" },
+                new { file = "pill-dark.png", shows = "The pill in the dark look.", @checked = "" },
+                new { file = "notes.txt", shows = "Notes", @checked = "" },
+                new { file = "../escape.png", shows = "Elsewhere", @checked = "" },
+                new { file = "missing.png", shows = "Nothing", @checked = "" },
+            }));
+    }
+
     protected sealed class ScriptedUser : IRunInteraction
     {
         public List<string> Asked { get; } = [];
@@ -626,8 +650,11 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The rule the first review finds the change to break; that finding blocks.</summary>
         public string? BreaksRule { get; init; }
 
-        /// <summary>How many steps the reporter says it left for a person; set between runs to have a report written again count otherwise.</summary>
+        /// <summary>How many steps the reporter leaves for a person, none below one; set between runs to have a report written again count otherwise.</summary>
         public int RetestSteps { get; set; } = 1;
+
+        /// <summary>What the reporter returns, where a test needs particular parts; without it, one change and <see cref="RetestSteps"/> steps.</summary>
+        public ReportResult? Report { get; set; }
 
         public Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
         {
@@ -837,7 +864,14 @@ public abstract class PipelineTestBase : IDisposable
                     };
                     break;
                 case "report":
-                    result = new PrDraft { Title = " Add greeting ", Body = "## Summary\n\nAdds a greeting.", RetestSteps = RetestSteps };
+                    result = Report ?? new ReportResult
+                    {
+                        Title = " Add greeting ",
+                        Changes = ["Adds a greeting."],
+                        Retest = Enumerable.Range(1, Math.Max(0, RetestSteps)).Select(i => $"Open greeting.txt in the editor you use, {i}: it says hello.").ToList(),
+                        Tests = "",
+                        Checked = "Read the file.",
+                    };
                     break;
                 default:
                     throw new InvalidOperationException(request.Name);

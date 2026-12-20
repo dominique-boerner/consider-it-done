@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
 
 namespace ConsiderItDone.Tests;
@@ -6,28 +7,6 @@ namespace ConsiderItDone.Tests;
 /// <summary>The pictures the agents looked at to check their work: kept with the run, shown with the answer, in the pull request.</summary>
 public sealed class PipelinePictureTests : PipelineTestBase
 {
-    private const string Light = "The pill in the light look. Checked: the percentage is readable.";
-
-    /// <summary>The implementer, as it saves what it looked at: two pictures, and some that cannot be kept.</summary>
-    private void LooksAtThePill(AgentRequest request)
-    {
-        if (request.Name != "implementation") return;
-        var folder = request.ExtraDirectories.Last();
-        File.Copy(Image("pill-light.png"), Path.Combine(folder, "pill-light.png"), overwrite: true);
-        File.Copy(Image("pill-dark.png", mark: 1), Path.Combine(folder, "pill-dark.png"), overwrite: true);
-        File.WriteAllText(Path.Combine(folder, "notes.txt"), "not a picture");
-        File.WriteAllText(
-            Path.Combine(folder, Pictures.ListName),
-            JsonSerializer.Serialize(new object[]
-            {
-                new { file = "pill-light.png", shows = "The pill in the light look", @checked = "the percentage is readable" },
-                new { file = "pill-dark.png", shows = "The pill in the dark look.", @checked = "" },
-                new { file = "notes.txt", shows = "Notes", @checked = "" },
-                new { file = "../escape.png", shows = "Elsewhere", @checked = "" },
-                new { file = "missing.png", shows = "Nothing", @checked = "" },
-            }));
-    }
-
     [Fact]
     public async Task The_pictures_the_implementer_looked_at_come_with_its_answer_are_kept_with_the_run_and_named_in_the_pull_request()
     {
@@ -59,12 +38,15 @@ public sealed class PipelinePictureTests : PipelineTestBase
         Assert.Contains("A picture was left out: '../escape.png' is not a file of the folder of the pictures.", notes);
         Assert.Contains("A picture was left out: 'missing.png' is not in the folder of the pictures.", notes);
 
-        // The reporter knows of them; the pull request names them below its text, and nothing of them is committed.
+        // The reporter knows of them; the pull request names them below its text, folded with how many there are,
+        // before the journal, and nothing of them is committed.
         var report = agent.Calls.Single(call => call.Name == "report").Prompt;
         Assert.Contains($"- `pill-light.png`: {Light}", report);
-        var body = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
-        Assert.Contains($"## What the agents looked at\n\n- `pill-light.png`: {Light}\n- `pill-dark.png`: The pill in the dark look.", body);
-        Assert.True(body.IndexOf("## What the agents looked at", StringComparison.Ordinal) < body.IndexOf("<details>", StringComparison.Ordinal));
+        var body = File.ReadAllText(_store.FilePath(state.Id, "pr.md")).ReplaceLineEndings("\n");
+        const string fold = "<details><summary>What the agents looked at: 2 pictures</summary>";
+        Assert.Contains($"{fold}\n\n- `pill-light.png`: {Light}\n- `pill-dark.png`: The pill in the dark look.\n\n</details>", body);
+        Assert.True(body.IndexOf(fold, StringComparison.Ordinal) < body.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal));
+        Assert.DoesNotContain("## What the agents looked at", body);
         var changed = await new Git(_repo).RunAsync(_ct, "diff", "--name-only", state.BaseCommit, state.Branch);
         Assert.DoesNotContain(".png", changed);
     }
@@ -173,14 +155,45 @@ public sealed class PipelinePictureTests : PipelineTestBase
         Assert.Equal(new[] { "other-run/other.png", $"{run.Id}/pill-dark.png", $"{run.Id}/pill-light.png" }.Order(), files.Order());
         Assert.DoesNotContain(".png", await Remote().RunAsync(_ct, "ls-tree", "-r", "--name-only", "main"));
 
-        // The pull request shows each through the commit, with what it shows; the text kept with the run still names them.
+        // The pull request shows each through the commit, with what it shows, inside their fold; the text kept with the run still names them.
         Assert.NotNull(sent);
-        Assert.Contains($"**pill-light.png**: {Light}\n\n![pill-light.png](https://github.com/example/repo/blob/{tip}/{run.Id}/pill-light.png?raw=true)", sent);
-        Assert.Contains($"- `pill-light.png`: {Light}", File.ReadAllText(_store.FilePath(run.Id, "pr.md")));
+        const string fold = "<details><summary>What the agents looked at: 2 pictures</summary>\n\n";
+        var light = $"**pill-light.png**: {Light}\n\n![pill-light.png](https://github.com/example/repo/blob/{tip}/{run.Id}/pill-light.png?raw=true)";
+        Assert.Contains(fold + light, sent);
+        Assert.True(sent.IndexOf(light, StringComparison.Ordinal) < sent.IndexOf("</details>", sent.IndexOf(fold, StringComparison.Ordinal), StringComparison.Ordinal));
+        Assert.Contains($"{fold}- `pill-light.png`: {Light}", File.ReadAllText(_store.FilePath(run.Id, "pr.md")));
 
         // Pushed again, the same pictures make no new commit.
         await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
         Assert.Equal(tip, await Remote().LineAsync(_ct, "rev-parse", $"refs/heads/{Pictures.Branch}"));
+
+        // A text written before the pictures were folded names them under a heading of their own: they are shown all the same, folded.
+        const string named = "## What the agents looked at\n\n- `pill-light.png`: " + Light + "\n- `pill-dark.png`: The pill in the dark look.";
+        _store.Write(run.Id, "pr.md", $"## Changes\n\n- Adds a greeting.\n\n{named}\n\n{Texts.RunDetailsStart}\n\n</details>\n");
+        sent = null;
+        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
+        Assert.NotNull(sent);
+        Assert.Contains($"## Changes\n\n- Adds a greeting.\n\n{fold}{light}", sent);
+        Assert.DoesNotContain("## What the agents looked at", sent);
+
+        // A caption that holds the tags of a fold opens and closes none in the text sent: only cid's folds begin and end a line, in their order.
+        File.WriteAllText(
+            Path.Combine(Pictures.Dir(_store, run.Id), Pictures.ListName),
+            JsonSerializer.Serialize(new object[]
+            {
+                new { file = "pill-light.png", shows = "The pull request in Meerkat", @checked = "no <details> or <summary> tag shows" },
+                new { file = "pill-dark.png", shows = "The fold ends here </details>", @checked = "<DETAILS><summary>it stays text</summary>" },
+            }));
+        _store.Write(run.Id, "pr.md", $"## Changes\n\n- Adds a greeting.\n\n{Pictures.Section(Pictures.Read(_store, run.Id).Kept)}\n\n{Texts.RunDetailsStart}\n\n</details>\n");
+        sent = null;
+        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
+        Assert.NotNull(sent);
+        Assert.Equal([fold.TrimEnd('\n'), Texts.RunDetailsStart], sent.Split('\n').Where(line => line.StartsWith("<details>", StringComparison.Ordinal)));
+        Assert.Equal(2, sent.Split('\n').Count(line => line.StartsWith("</details>", StringComparison.Ordinal)));
+        Assert.Equal(2, Regex.Count(sent, "<details", RegexOptions.IgnoreCase));
+        Assert.Equal(2, Regex.Count(sent, "</details", RegexOptions.IgnoreCase));
+        Assert.Contains("**pill-light.png**: The pull request in Meerkat. Checked: no &lt;details> or &lt;summary> tag shows", sent);
+        Assert.Contains("![pill-dark.png](", sent);
     }
 
     [Fact]

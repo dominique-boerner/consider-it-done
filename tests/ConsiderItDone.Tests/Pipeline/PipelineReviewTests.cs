@@ -92,17 +92,17 @@ public sealed class PipelineReviewTests : PipelineTestBase
         Assert.Contains("Implementation / Note: Tried in the worktree: Ran greeting.txt through cat: it says helo.", report.Prompt);
         Assert.Contains("Implementation / Note: Tried in the worktree: Ran wc -l on greeting.txt: 1 line.", report.Prompt);
 
-        // The implementer has to say what it tried, and the reporter how many steps it left: a result
+        // The implementer has to say what it tried, and the reporter what it left for a person: a result
         // without them is refused, and not read as nothing tried or nothing left.
         Assert.Contains("tried", Required(implementation.JsonSchema, "implementation"));
-        Assert.Contains("retest_steps", Required(report.JsonSchema, null));
+        Assert.Contains("retest", Required(report.JsonSchema, null));
 
         // The steps for a retest come from the one who built it, and only those it could not try
         // itself. The report itself stays short: the pipeline folds the journal in below it, word for word.
         Assert.Contains("1. Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display.", report.Prompt);
         Assert.Contains("only a person can try", report.Prompt);
         var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
-        Assert.StartsWith("## Summary", text);
+        Assert.StartsWith("## Changes\n\n- Adds a greeting.\n\n## Retest required\n\n1. ", text);
         Assert.Contains(Texts.RunDetailsStart, text);
         Assert.Contains("- *fixed R1-1:* Spelled it right.", text);
         Assert.EndsWith("</details>\n", text.ReplaceLineEndings("\n"));
