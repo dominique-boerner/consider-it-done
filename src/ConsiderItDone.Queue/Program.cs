@@ -37,6 +37,7 @@ builder.Services.AddOptions<Microsoft.AspNetCore.DataProtection.KeyManagement.Ke
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Machines>();
 builder.Services.AddSingleton<Projects>();
+builder.Services.AddSingleton<Statistics>();
 builder.Services.AddSingleton<Runners>();
 // What a runner says of a run, with its plan and its findings, is larger than the 32 KB a message may have by default.
 builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 4 * 1024 * 1024);
