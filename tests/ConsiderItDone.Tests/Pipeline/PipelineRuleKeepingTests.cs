@@ -172,7 +172,7 @@ public sealed class PipelineRuleKeepingTests : PipelineTestBase
         var gh = new FakeGh();
         var run = _store.Load(published.Id)!;
         var ui = new ScriptedUser { Rule = _ => new RuleDecision(true) };
-        pipeline = new Pipeline(_store, new CidConfig(), agent, ui, run, gh: gh.RunAsync);
+        pipeline = new Pipeline(_store, new CidConfig(), agent, ui, run, forges: new Forges(gh.RunAsync));
 
         await pipeline.UpdateAsync(_ct);
 

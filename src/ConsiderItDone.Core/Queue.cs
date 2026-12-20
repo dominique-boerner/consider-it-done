@@ -112,8 +112,18 @@ public static class Remotes
     /// </summary>
     public static string Normal(string url)
     {
+        var (host, path) = Parse(url);
+        return (host.Length > 0 ? $"{host}/{path}" : path).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// The host and the path of a clone address as they are written, without user, port and ".git".
+    /// A folder on this machine has no host, and its path with forward slashes.
+    /// </summary>
+    public static (string Host, string Path) Parse(string url)
+    {
         var text = url.Trim();
-        if (text.Length == 0) return "";
+        if (text.Length == 0) return ("", "");
 
         var host = "";
         string path;
@@ -147,7 +157,7 @@ public static class Remotes
 
         path = path.Replace('\\', '/').Trim('/');
         if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) path = path[..^4].TrimEnd('/');
-        return (host.Length > 0 ? $"{host}/{path}" : path).ToLowerInvariant();
+        return (host, path);
     }
 
     /// <summary>The normal address of the remote of a repository; null where it has no such remote.</summary>

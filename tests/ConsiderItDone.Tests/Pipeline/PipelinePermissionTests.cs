@@ -31,6 +31,8 @@ public sealed class PipelinePermissionTests : PipelineTestBase
         });
         var implementer = agent.Calls.First(call => call.Name == "implementation");
         Assert.NotEmpty(implementer.DeniedTools);
+        Assert.Contains("Bash(glab *)", implementer.DeniedTools);
+        Assert.Contains("PowerShell(glab *)", implementer.DeniedTools);
         Assert.All(agent.Calls.Where(call => call.DeniedTools.Length == 0), call => Assert.DoesNotContain("Edit", call.Tools!));
 
         var asked = Assert.Single(user.Permissions);

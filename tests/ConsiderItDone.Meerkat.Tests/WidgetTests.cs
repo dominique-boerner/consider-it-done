@@ -34,6 +34,7 @@ public sealed class WidgetTests : IDisposable
     private readonly FakeSettingsStore _settings = new();
     private readonly FakeOverlayState _overlay = new();
     private readonly FakeGh _gh = new();
+    private readonly FakeGlab _glab = new();
 
     public WidgetTests()
     {
@@ -1276,6 +1277,15 @@ public sealed class WidgetTests : IDisposable
         page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(-5));
         Assert.False(run.ShowsConflicts);
 
+        // On GitHub, conflicts go once GitHub says it does not know yet, as they always did there.
+        page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(1));
+        Assert.True(run.ShowsConflicts);
+        _gh.MergeableOnceEdited = null;
+        _gh.Mergeable = "UNKNOWN";
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
+        _gh.Mergeable = "MERGEABLE";
+
         // A pull request that was merged meanwhile is not brought up to date: the run says why and stays as it was.
         page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(1));
         Assert.True(run.CanCatchUp);
@@ -1291,6 +1301,282 @@ public sealed class WidgetTests : IDisposable
         Assert.False(run.ShowsConflicts);
 
         window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_merge_request_on_GitLab_is_called_one_and_with_conflicts_puts_its_run_at_the_top() => Headless.Run(async () =>
+    {
+        // A clone from a GitLab of one's own, which the user's configuration names; git is told where it really is.
+        const string address = "https://gitlab.example.com/team/repo.git";
+        CidConfig.SetForUser(_store, "gitlab_hosts", new System.Text.Json.Nodes.JsonArray("gitlab.example.com"));
+        var git = new Git(_repo);
+        var bare = Path.Combine(_root, "remote.git");
+        var remote = new Git(bare);
+        await git.RunAsync(default, "clone", "-q", "--bare", _repo, bare);
+        await git.RunAsync(default, "remote", "add", "origin", address);
+        await git.RunAsync(default, "config", $"url.{bare.Replace('\\', '/')}.insteadOf", address);
+        await git.RunAsync(default, "fetch", "-q", "origin");
+
+        // Three runs that are done with their request open: two merge requests, and one whose address is a pull request on GitHub.
+        async Task<RunState> DoneAsync(string task, string file, string url)
+        {
+            var made = await Pipeline.CreateRunAsync(_store, CidConfig.Load(_store, _repo), _repo, task, default);
+            File.WriteAllText(Path.Combine(made.WorktreePath, file), "hello\n");
+            await new Git(made.WorktreePath).CommitAllAsync(task, default);
+            await git.RunAsync(default, "push", "-q", "origin", made.Branch);
+            await Worktrees.RemoveAsync(made, default);
+            foreach (var stage in made.Stages) stage.Status = StageStatus.Done;
+            made.Status = RunStatus.Done;
+            made.PrUrl = url;
+            made.PrTitle = task;
+            made.Stage(StageId.Publish).Detail = url;
+            _store.Write(made.Id, "pr.md", $"## Summary\n\n{task}.\n");
+            _store.Save(made);
+            return made;
+        }
+
+        var state = await DoneAsync("Add greeting", "greeting.txt", FakeGlab.Url);
+        var second = await DoneAsync("Add farewell", "farewell.txt", "https://gitlab.example.com/team/repo/-/merge_requests/2");
+        var third = await DoneAsync("Add thanks", "thanks.txt", FakeGh.Url);
+        File.WriteAllText(Path.Combine(_repo, "other.txt"), "other\n");
+        await git.CommitAllAsync("Add another file", default);
+        await git.RunAsync(default, "push", "-q", "origin", "main");
+        var tip = await git.LineAsync(default, "rev-parse", "HEAD");
+
+        _glab.HasConflicts = true;
+        _glab.DetailedStatus = "conflict";
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 3, "the runs on disk");
+        var run = page.Runs.Single(one => one.Id == state.Id);
+        var other = page.Runs.Single(one => one.Id == second.Id);
+        var onGitHub = page.Runs.Single(one => one.Id == third.Id);
+
+        // GitLab says that the merge request has conflicts: the run is at the top, and it is called a merge request there.
+        await widget.CheckPullRequestsAsync();
+        await Headless.Until(() => run.ShowsConflicts, "GitLab to say that the merge request has conflicts");
+        Assert.Same(run, Assert.Single(page.Attention));
+        Assert.True(run.RowAsks);
+        Assert.Equal(("Merge request", "MR !1 has conflicts with main · Resolve conflicts brings it up to date"), (run.Speaker, run.Preview));
+        Assert.Equal(WidgetSeverity.Warning, widget.Status!.Severity);
+        Assert.Contains(widget.Alerts, alert => alert.Title == "A merge request has conflicts: Add greeting");
+        Headless.Settle();
+        Assert.Contains("MR !1 has conflicts with main · Resolve conflicts brings it up to date", window.Texts());
+
+        // The others have none; each is called by what its address is.
+        Assert.False(other.ShowsConflicts);
+        Assert.StartsWith("MR !2 open", other.Preview);
+        Assert.StartsWith("PR #1 open", onGitHub.Preview);
+        Headless.Picture(window, "gitlab-conflicts-list");
+
+        // Every call went to the host of the remote, and gh was not asked about a repository on GitLab.
+        Assert.All(_glab.Calls, call => Assert.Equal("gitlab.example.com", call.Hostname));
+        Assert.Empty(_gh.Calls);
+
+        // Opened: "MR !1" in its chip and its outcome, and both buttons that open it say "Open MR" and open its address.
+        IReadOnlyList<Button> Openers() => window.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.IsEffectivelyVisible && button.Command == page.Selected!.OpenPr).ToList();
+        run.Select.Execute(null);
+        Headless.Settle();
+        Assert.Equal("MR !1 · conflicts", run.Chip);
+        Assert.Equal("Merge request open", run.StatusLabel);
+        Assert.StartsWith("MR !1 open", run.OutcomeMeta);
+        Assert.StartsWith("MR !1 has conflicts with main: what was merged there since it was opened changes the same lines", run.OutcomeText);
+        Assert.Contains("and the merge request gets the new commits.", run.OutcomeText);
+        Assert.EndsWith("Merge request !1 is open.", run.OutcomeText);
+        Assert.Equal(2, Openers().Count);
+        Assert.All(Openers(), button => Assert.Equal("Open MR", button.Content));
+        Assert.All(Openers(), button => Assert.Equal("Open MR", Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(button).GetName()));
+        Assert.Contains(Openers(), button => button.Name == "OpenPrButton");
+        Assert.Empty(Accessibility.Unnamed(window));
+        Assert.DoesNotContain("Open PR", window.Texts());
+        Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible && button.Content as string == "Resolve conflicts"));
+        foreach (var button in Openers()) button.Command!.Execute(button.CommandParameter);
+        Assert.Equal([new Uri(FakeGlab.Url), new Uri(FakeGlab.Url)], _commands.Opened);
+        Headless.Picture(window, "gitlab-conflicts");
+
+        // While GitLab is still checking, as it does once the branch it goes to moved, nothing changes.
+        _glab.DetailedStatus = "checking";
+        _glab.HasConflicts = false;
+        await widget.CheckPullRequestsAsync();
+        Assert.True(run.ShowsConflicts);
+        _glab.DetailedStatus = "conflict";
+        _glab.HasConflicts = true;
+
+        // Resolve conflicts brings it up to date here: the merge is pushed, and the merge request gets
+        // its title and text once, also where the button is clicked twice.
+        _glab.ConflictsOnceUpdated = false;
+        run.CatchUp.Execute(null);
+        run.CatchUp.Execute(null);
+        await Headless.Until(
+            () => _glab.Updates > 0 && run.Kind == RunKind.Done,
+            "the merge request brought up to date",
+            () => $"{run.State.Status}: {run.State.Error} {run.PublishError}");
+        _glab.DetailedStatus = "mergeable";
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
+        Assert.Equal(1, _glab.Updates);
+        Assert.Equal(0, (await remote.TryRunAsync(default, "merge-base", "--is-ancestor", tip, state.Branch)).Code);
+        Assert.False(run.CanCatchUp);
+        Assert.Equal("Done · MR !1", run.Chip);
+        await Headless.Until(
+            () => run.Conversation.Items.OfType<NoteMessage>().Any(note => note.Text == "Pushed the new commits to the merge request and updated its text."),
+            "the note that the merge request has the new commits");
+        Headless.Picture(window, "gitlab-open-mr");
+
+        // A run whose pull request is on GitHub keeps its words, in the same page.
+        onGitHub.Select.Execute(null);
+        Headless.Settle();
+        Assert.Equal(("Done · PR #1", "Pull request open"), (onGitHub.Chip, onGitHub.StatusLabel));
+        Assert.StartsWith("PR #1 open", onGitHub.OutcomeMeta);
+        Assert.EndsWith("Pull request #1 is open.", onGitHub.OutcomeText);
+        Assert.Equal(2, Openers().Count);
+        Assert.All(Openers(), button => Assert.Equal("Open PR", button.Content));
+        Assert.DoesNotContain("Open MR", window.Texts());
+        run.Select.Execute(null);
+        Headless.Settle();
+
+        // A merge request that was merged meanwhile is not brought up to date: the run says why and stays as it was.
+        var conflicting = new Dictionary<string, IReadOnlyDictionary<string, Mergeable>>
+        {
+            [run.State.RepoPath] = new Dictionary<string, Mergeable> { [FakeGlab.Url] = Mergeable.Conflicting },
+        };
+        page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(1));
+        Assert.True(run.CanCatchUp);
+        _glab.State = "merged";
+        var agents = _agent.Calls.Count;
+        run.CatchUp.Execute(null);
+        await Headless.Until(() => run.PublishError.Length > 0, "the reason");
+        Assert.Equal("The merge request was merged: there is nothing to bring up to date.", run.PublishError);
+        Assert.Equal(agents, _agent.Calls.Count);
+        Assert.Equal(1, _glab.Updates);
+        Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
+
+        // GitLab no longer lists it among the open ones, so the next question takes the conflicts away.
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
+
+        window.Close();
+        await widget.StopAsync(default);
+
+        // With the widget's own round stopped, one check counts: three runs of one repository with a
+        // request open are one question to GitLab, and none to GitHub.
+        var (lists, calls) = (_glab.Lists, _glab.Calls.Count);
+        await widget.CheckPullRequestsAsync();
+        Assert.Equal((lists + 1, calls + 1), (_glab.Lists, _glab.Calls.Count));
+        await widget.CheckPullRequestsAsync();
+        Assert.Equal((lists + 2, calls + 2), (_glab.Lists, _glab.Calls.Count));
+        Assert.Empty(_gh.Calls);
+
+        // What a run is called takes nothing but its address: with a configuration that cannot be
+        // read and no remote, a hundred refreshes of each run say the same, and ask nobody.
+        File.WriteAllText(_store.ConfigPath, "{ not json");
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), "{ not json");
+        await git.RunAsync(default, "remote", "remove", "origin");
+        calls = _glab.Calls.Count;
+        for (var again = 0; again < 100; again++)
+        {
+            foreach (var one in page.Runs) one.Update(one.State, hosted: false, prompt: null);
+        }
+
+        Assert.Equal(("Done · MR !1", "Open MR", "Merge request open"), (run.Chip, run.OpenPrLabel, run.StatusLabel));
+        Assert.Equal(("Done · MR !2", "Open MR"), (other.Chip, other.OpenPrLabel));
+        Assert.Equal(("Done · PR #1", "Open PR"), (onGitHub.Chip, onGitHub.OpenPrLabel));
+        Assert.Equal(calls, _glab.Calls.Count);
+        Assert.Empty(_gh.Calls);
+    });
+
+    [Fact]
+    public Task A_run_kept_local_in_a_GitLab_clone_is_published_from_the_page_as_a_merge_request() => Headless.Run(async () =>
+    {
+        const string address = "https://gitlab.example.com/team/repo.git";
+        CidConfig.SetForUser(_store, "gitlab_hosts", new System.Text.Json.Nodes.JsonArray("gitlab.example.com"));
+        var git = new Git(_repo);
+        var bare = Path.Combine(_root, "remote.git");
+        await git.RunAsync(default, "clone", "-q", "--bare", _repo, bare);
+        await git.RunAsync(default, "remote", "add", "origin", address);
+        await git.RunAsync(default, "config", $"url.{bare.Replace('\\', '/')}.insteadOf", address);
+        await git.RunAsync(default, "fetch", "-q", "origin");
+        var state = await Pipeline.CreateRunAsync(_store, CidConfig.Load(_store, _repo), _repo, "Add greeting", default);
+        File.WriteAllText(Path.Combine(state.WorktreePath, "greeting.txt"), "hello\n");
+        await new Git(state.WorktreePath).CommitAllAsync("Add greeting", default);
+        foreach (var stage in state.Stages) stage.Status = StageStatus.Done;
+        state.Stage(StageId.Publish).Status = StageStatus.Skipped;
+        state.Status = RunStatus.Done;
+        state.PrTitle = "Add greeting";
+        _store.Write(state.Id, "pr.md", "## Summary\n\nAdds a greeting.\n");
+        _store.Save(state);
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 1, "the run on disk");
+        var run = page.Runs.Single();
+        run.Select.Execute(null);
+        Headless.Settle();
+        IReadOnlyList<Button> Openers() => window.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.IsEffectivelyVisible && button.Command == run.OpenPr).ToList();
+        Assert.True(run.CanPublish);
+        Assert.Empty(Openers());
+
+        // Published while it is in view: the played glab opens the merge request, and gh has no part in it.
+        run.Publish.Execute(null);
+        await Headless.Until(() => run.HasPrUrl, "the merge request", () => run.PublishError);
+        Headless.Settle();
+        Assert.Equal(FakeGlab.Url, run.PrUrl);
+        Assert.Equal(["POST projects/team%2Frepo/merge_requests"], _glab.Calls.Where(call => call.Method != "GET").Select(call => $"{call.Method} {call.Endpoint}"));
+        Assert.All(_glab.Calls, call => Assert.Equal("gitlab.example.com", call.Hostname));
+        Assert.Empty(_gh.Calls);
+        Assert.NotEqual("", await new Git(bare).LineAsync(default, "rev-parse", state.Branch));
+
+        // The buttons that came with the address say what it is, at once.
+        Assert.Equal("Done · MR !1", run.Chip);
+        Assert.Equal(2, Openers().Count);
+        Assert.All(Openers(), button => Assert.Equal("Open MR", button.Content));
+        Assert.DoesNotContain("Open PR", window.Texts());
+        Headless.Picture(window, "gitlab-published-from-the-page");
+
+        window.Close();
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
+    public Task A_configuration_with_a_value_of_the_wrong_type_in_one_repository_leaves_the_others_asked() => Headless.Run(async () =>
+    {
+        // Two repositories with a run each whose pull request is open; one names its GitLab as a text where a list belongs.
+        var broken = Path.Combine(_root, "broken");
+        TestRepository.CopyTo(broken);
+        File.WriteAllText(Path.Combine(broken, ".cid.json"), """{"gitlab_hosts": "gitlab.example.com"}""");
+        async Task<RunState> DoneAsync(string repository, string url)
+        {
+            var made = await Pipeline.CreateRunAsync(_store, new CidConfig(), repository, "Add greeting", default);
+            foreach (var stage in made.Stages) stage.Status = StageStatus.Done;
+            made.Status = RunStatus.Done;
+            made.PrUrl = url;
+            made.PrTitle = "Add greeting";
+            _store.Save(made);
+            return made;
+        }
+
+        var state = await DoneAsync(_repo, FakeGh.Url);
+        await DoneAsync(broken, "https://github.com/example/other/pull/7");
+        _gh.Mergeable = "CONFLICTING";
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 2, "the runs on disk");
+        var run = page.Runs.Single(one => one.Id == state.Id);
+
+        // The one that can be read is asked about, and its conflicts are shown.
+        await widget.CheckPullRequestsAsync();
+        await Headless.Until(() => run.ShowsConflicts, "GitHub to say that the pull request has conflicts");
+        Assert.Contains("pr list", _gh.Calls);
+        Assert.Empty(_glab.Calls);
+
         await widget.StopAsync(default);
     });
 
@@ -3120,7 +3406,7 @@ public sealed class WidgetTests : IDisposable
     private CidWidget Widget(FakeQueue? queue = null, bool claudeCode = false)
     {
         // It reads the disk every third tick: a test need not wait seconds for what it wrote there.
-        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, claudeCode ? null : _ => _agent, _gh.RunAsync, queue is null ? null : new HttpClient(queue))
+        var widget = new CidWidget(_overlay, _settings, _commands, _app, _store, claudeCode ? null : _ => _agent, new Forges(_gh.RunAsync, _glab.RunAsync), queue is null ? null : new HttpClient(queue))
         {
             Tick = TimeSpan.FromMilliseconds(100),
         };

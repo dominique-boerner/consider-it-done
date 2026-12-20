@@ -192,6 +192,71 @@ internal sealed class FakeGh
     }
 }
 
+/// <summary>
+/// Plays glab for the merge requests of one project on GitLab, team/repo on gitlab.example.com:
+/// whether they are open and have conflicts, and their new text.
+/// </summary>
+internal sealed class FakeGlab
+{
+    public const string Url = "https://gitlab.example.com/team/repo/-/merge_requests/1";
+
+    /// <summary>opened, merged or closed.</summary>
+    public string State { get; set; } = "opened";
+
+    public bool HasConflicts { get; set; }
+
+    /// <summary>What GitLab says of its check, such as mergeable, conflict or checking.</summary>
+    public string DetailedStatus { get; set; } = "mergeable";
+
+    /// <summary>
+    /// Where set, what <see cref="HasConflicts"/> becomes once the merge request is updated, which
+    /// cid does right after it pushed new commits to it: GitLab checks anew then.
+    /// </summary>
+    public bool? ConflictsOnceUpdated { get; set; }
+
+    /// <summary>Each call: its method, where it went, and the host it named.</summary>
+    public List<(string Method, string Endpoint, string Hostname)> Calls { get; } = [];
+
+    /// <summary>How often the open merge requests of the project were asked for.</summary>
+    public int Lists
+    {
+        get
+        {
+            lock (Calls) return Calls.Count(call => call.Endpoint.StartsWith("projects/team%2Frepo/merge_requests?", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>How often a merge request was given a new title and text.</summary>
+    public int Updates
+    {
+        get
+        {
+            lock (Calls) return Calls.Count(call => call.Method == "PUT");
+        }
+    }
+
+    public Task<ProcResult> RunAsync(IReadOnlyList<string> args, string directory, CancellationToken ct)
+    {
+        if (args is not ["api", var endpoint, "--hostname", var hostname, ..])
+            return Task.FromResult(new ProcResult(1, "", $"unexpected: glab {string.Join(' ', args)}"));
+
+        var method = args.ToList().IndexOf("--method") is >= 0 and var at ? args[at + 1] : "GET";
+        lock (Calls) Calls.Add((method, endpoint, hostname));
+        if (method == "PUT" && ConflictsOnceUpdated is { } computed) HasConflicts = computed;
+        var request = $$"""{"iid":1,"web_url":"{{Url}}","state":"{{State}}","has_conflicts":{{(HasConflicts ? "true" : "false")}},"detailed_merge_status":"{{DetailedStatus}}"}""";
+        return Task.FromResult((method, endpoint) switch
+        {
+            ("GET", "projects/team%2Frepo") => new ProcResult(0, """{"default_branch":"main"}""", ""),
+            ("POST", "projects/team%2Frepo/merge_requests") => new ProcResult(0, request, ""),
+            ("PUT", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, "{}", ""),
+            ("GET", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, request, ""),
+            ("GET", "projects/team%2Frepo/merge_requests?state=opened&per_page=100&with_merge_status_recheck=true") =>
+                new ProcResult(0, State == "opened" ? $"[{request}]" : "[]", ""),
+            _ => new ProcResult(1, "", $"unexpected: glab {string.Join(' ', args)}"),
+        });
+    }
+}
+
 /// <summary>Plays all four agents: asks one question, writes a file, finds nothing, writes a pull request.</summary>
 internal sealed class FakeAgent : IAgentRunner
 {

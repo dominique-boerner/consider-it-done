@@ -165,7 +165,7 @@ public sealed class PipelinePictureTests : PipelineTestBase
         };
 
         var run = _store.Load(published.Id)!;
-        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, gh);
+        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
 
         // Both folders are on the branch of the pictures, and nothing of it reached the main branch.
         var tip = await Remote().LineAsync(_ct, "rev-parse", $"refs/heads/{Pictures.Branch}");
@@ -179,7 +179,7 @@ public sealed class PipelinePictureTests : PipelineTestBase
         Assert.Contains($"- `pill-light.png`: {Light}", File.ReadAllText(_store.FilePath(run.Id, "pr.md")));
 
         // Pushed again, the same pictures make no new commit.
-        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, gh);
+        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
         Assert.Equal(tip, await Remote().LineAsync(_ct, "rev-parse", $"refs/heads/{Pictures.Branch}"));
     }
 

@@ -28,8 +28,8 @@ public sealed class CidWidget : IOverlayWidget
     private readonly Dictionary<string, DateTimeOffset> _waitingSince = [];
     private readonly Dictionary<string, DateTimeOffset> _failedSince = [];
     private readonly Dictionary<string, DateTimeOffset> _conflictsSince = [];
-    private readonly GhRunner? _gh;
-    /// <summary>The question to GitHub asked last; the next one is asked once it is answered.</summary>
+    private readonly Forges? _forges;
+    /// <summary>The question to the hosts of the pull requests asked last; the next one is asked once it is answered.</summary>
     private Task _checking = Task.CompletedTask;
     private readonly List<IDisposable> _noteMenu = [];
     private CidSettings _settings = new();
@@ -47,7 +47,7 @@ public sealed class CidWidget : IOverlayWidget
     /// Makes the runner of the agents of a run. Where none is given, Claude Code, which keeps what it
     /// reports of the limits of the user's plan in the store, for the page to show.
     /// </param>
-    /// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
+    /// <param name="forges">The tools that speak to the hosts of the pull requests of the runs; those installed where none are given.</param>
     /// <param name="http">What speaks to the queue: a played one in tests, the client of the process otherwise.</param>
     internal CidWidget(
         IOverlayState overlayState,
@@ -56,7 +56,7 @@ public sealed class CidWidget : IOverlayWidget
         IMeerkatApp app,
         RunStore store,
         Func<CidConfig, IAgentRunner>? agents,
-        GhRunner? gh = null,
+        Forges? forges = null,
         HttpClient? http = null)
     {
         _overlayState = overlayState;
@@ -64,9 +64,9 @@ public sealed class CidWidget : IOverlayWidget
         _commands = commands;
         _app = app;
         _store = store;
-        _gh = gh;
+        _forges = forges;
         agents ??= config => new ClaudeCodeRunner(config, store.SaveUsage);
-        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action), gh, http);
+        _host = new RunHost(store, agents, action => Dispatcher.UIThread.Post(action), forges, http);
         _page = new PageViewModel(store, _host, commands.OpenUrl, http);
         _page.RunsChanged += UpdateStatus;
         _page.RepositoryChosen += RememberRepository;
@@ -150,13 +150,13 @@ public sealed class CidWidget : IOverlayWidget
         if (_ticks % PullRequestTicks == 2 && _checking.IsCompleted) _ = CheckPullRequestsAsync();
     }
 
-    /// <summary>Every how many ticks GitHub is asked how the pull requests of the runs stand: once a minute.</summary>
+    /// <summary>Every how many ticks GitHub or GitLab is asked how the pull requests of the runs stand: once a minute.</summary>
     private const int PullRequestTicks = 60;
 
     /// <summary>
-    /// Asks GitHub how the open pull requests of the runs that are done stand: once another pull
+    /// Asks GitHub or GitLab how the open pull requests of the runs that are done stand: once another pull
     /// request is merged, one of them can have conflicts, and the page and the status bar say so,
-    /// with the way to resolve them. One question for each repository; where gh cannot tell, as
+    /// with the way to resolve them. One question for each repository; where its tool cannot tell, as
     /// without it or a network, nothing changes.
     /// </summary>
     /// <remarks>
@@ -175,7 +175,21 @@ public sealed class CidWidget : IOverlayWidget
         {
             var found = new Dictionary<string, IReadOnlyDictionary<string, Mergeable>>();
             foreach (var repository in repositories)
-                if (await PullRequests.OpenAsync(repository, CancellationToken.None, _gh) is { } pulls) found[repository] = pulls;
+            {
+                CidConfig config;
+                try
+                {
+                    config = CidConfig.Load(_store, repository);
+                }
+                catch (Exception e) when (e is PipelineException or System.Text.Json.JsonException)
+                {
+                    // A configuration that cannot be read does not say where the repository is hosted.
+                    continue;
+                }
+
+                if (await PullRequests.OpenAsync(repository, config, CancellationToken.None, _forges) is { } pulls) found[repository] = pulls;
+            }
+
             return found;
         });
         _page.ApplyPullRequests(open, asked);
@@ -234,7 +248,7 @@ public sealed class CidWidget : IOverlayWidget
         {
             alerts.Add(new WidgetAlert(
                 WidgetSeverity.Warning,
-                $"A pull request has conflicts: {Short(run.Heading)}",
+                $"A {PullRequests.Noun(run.PrUrl)} has conflicts: {Short(run.Heading)}",
                 $"What was merged into {run.State.BaseBranch} since changes the same lines. Resolve conflicts in its run brings it up to date.",
                 _conflictsSince[run.Id]));
         }
@@ -266,7 +280,7 @@ public sealed class CidWidget : IOverlayWidget
             lines.Add(new WidgetStatusCardLine(text, stage.IsDone));
         }
 
-        if (run.IsDone) lines.Add(new WidgetStatusCardLine(run.HasPrUrl ? "The pull request is open" : "Done; nothing was pushed"));
+        if (run.IsDone) lines.Add(new WidgetStatusCardLine(run.HasPrUrl ? $"The {PullRequests.Noun(run.PrUrl)} is open" : "Done; nothing was pushed"));
         var title = run.IsDone ? $"Done: {Short(run.Title)}" : Short(run.Title);
         return new WidgetStatusCard(others > 0 ? $"{title} (+{others} more)" : title, lines);
     }

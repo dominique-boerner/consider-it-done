@@ -87,6 +87,69 @@ public sealed class CommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task Update_all_asks_glab_about_a_repository_on_a_GitLab_of_ones_own_and_says_why_where_it_cannot_tell_the_project()
+    {
+        const string url = "https://gitlab.example.com/team/repo/-/merge_requests/1";
+        CidConfig.SetForUser(_store, "gitlab_hosts", new JsonArray("gitlab.example.com"));
+        var git = new Git(_repo);
+        await git.RunAsync(_ct, "remote", "add", "origin", "https://gitlab.example.com/team/repo.git");
+        var run = await Pipeline.CreateRunAsync(_store, CidConfig.Load(_store, _repo), _repo, "Add a greeting", _ct);
+        run.Status = RunStatus.Done;
+        run.PrUrl = url;
+        _store.Save(run);
+        var (gh, glab) = (new List<string>(), new List<string>());
+        var (console, output, directory) = (AnsiConsole.Console, Console.Out, Directory.GetCurrentDirectory());
+        var said = new StringWriter();
+        var saidUnknown = new StringWriter();
+        AnsiConsole.Console = new Answering(said, "");
+        Console.SetOut(said);
+        Directory.SetCurrentDirectory(_repo);
+        Commands.Forges = new Forges(
+            (args, _, _) =>
+            {
+                gh.Add(string.Join(' ', args));
+                return Task.FromResult(new ProcResult(1, "", "not a repository on GitHub"));
+            },
+            (args, _, _) =>
+            {
+                glab.Add(string.Join(' ', args));
+                return Task.FromResult(new ProcResult(0, $$"""[{"web_url":"{{url}}","has_conflicts":false,"detailed_merge_status":"mergeable"}]""", ""));
+            });
+        int code, unknown;
+        try
+        {
+            code = await Commands.RunAsync(["update", "--all"]);
+
+            // Set to GitLab, with a remote that is a folder: no project to ask about.
+            File.WriteAllText(Path.Combine(_repo, ".cid.json"), """{"forge":"gitlab"}""");
+            await git.RunAsync(_ct, "remote", "set-url", "origin", Path.Combine(_root, "elsewhere.git"));
+            AnsiConsole.Console = new Answering(saidUnknown, "");
+            Console.SetOut(saidUnknown);
+            unknown = await Commands.RunAsync(["update", "--all"]);
+        }
+        finally
+        {
+            Commands.Forges = Forges.Installed;
+            Directory.SetCurrentDirectory(directory);
+            Console.SetOut(output);
+            AnsiConsole.Console = console;
+        }
+
+        // glab is asked once, for the project of the remote on its host, and gh not at all.
+        Assert.Equal(0, code);
+        Assert.Contains("No merge request of a run here has conflicts.", said.ToString());
+        Assert.Equal(["api projects/team%2Frepo/merge_requests?state=opened&per_page=100&with_merge_status_recheck=true --hostname gitlab.example.com"], glab);
+        Assert.Empty(gh);
+
+        // The reason is said, and no tool is blamed that was never asked.
+        Assert.NotEqual(0, unknown);
+        Assert.Contains("origin has no address on a server", saidUnknown.ToString());
+        Assert.DoesNotContain("could not say", saidUnknown.ToString());
+        Assert.Single(glab);
+        Assert.Empty(gh);
+    }
+
+    [Fact]
     public async Task Without_a_queue_nothing_is_taken_and_it_is_said_where_to_name_one()
     {
         var said = new StringWriter();

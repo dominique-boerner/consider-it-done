@@ -8,11 +8,14 @@ namespace ConsiderItDone.Meerkat;
 /// and the points where a run needs its user as prompts the page shows. Everything public is
 /// called on the UI thread, and everything it raises is raised there.
 /// </summary>
-/// <param name="gh">Runs gh for the pull requests of the runs; gh as it is installed where none is given.</param>
+/// <param name="forges">The tools that speak to the hosts of the pull requests of the runs; those installed where none are given.</param>
 /// <param name="http">For tests: what speaks to the queue a run of one of its tasks tells how it ended. The client of the process otherwise.</param>
-public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, GhRunner? gh = null, HttpClient? http = null)
+public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents, Action<Action> post, Forges? forges = null, HttpClient? http = null)
 {
     private readonly Dictionary<string, Hosted> _runs = [];
+
+    /// <summary>The tools that speak to the hosts of the pull requests, for what the page publishes itself.</summary>
+    public Forges Forges { get; } = forges ?? Forges.Installed;
 
     /// <summary>Raised when a run of this host changed, or what it asks of the user.</summary>
     public event Action? Changed;
@@ -133,7 +136,7 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
             var current = store.Load(done.Id) ?? done;
 
             // What stands in the way is said before the run is shown at work.
-            await Pipeline.CheckUpdateAsync(current, CancellationToken.None, gh);
+            await Pipeline.CheckUpdateAsync(current, CancellationToken.None, Forges);
             return (loaded, current);
         });
         if (_runs.TryGetValue(state.Id, out var hosted) && !hosted.Work.IsCompleted)
@@ -148,7 +151,7 @@ public sealed class RunHost(RunStore store, Func<CidConfig, IAgentRunner> agents
     private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
     {
         var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, http) : null;
-        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, gh: gh, queue: queue);
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, state.Id, post), state, forges: Forges, queue: queue);
         pipeline.Changed += _ => post(() => Changed?.Invoke());
         var hosted = new Hosted(state, new CancellationTokenSource()) { Pipeline = pipeline };
         _runs[state.Id] = hosted;

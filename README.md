@@ -119,7 +119,8 @@ the next is a document, never a memory.
    looked at" names each picture with what it shows and what was checked on it.
 
 Then you are shown the pull request and asked. Only on your word is the branch pushed and the
-pull request opened (with `gh`). The implementer itself is denied `git push` and `gh`. Where
+pull request opened (with `gh`, or `glab` on GitLab). The implementer itself is denied `git push`,
+`gh` and `glab`. Where
 the remote is on GitHub, cid pushes the pictures to the branch `cid/pictures` as well, in a
 folder of the run, and the pull request shows them through that commit. That branch is never
 merged; only cid pushes there. In a private repository the pictures show to whoever can read it.
@@ -145,7 +146,7 @@ request of a run is left with conflicts, and cannot be merged as it stands any m
 brings it up to date the same way: what came in is merged, the implementer resolves the
 conflicts, builds and runs the tests, and where that changed the change, the review and the report
 follow again. Then the new commits go to the pull request without asking, as it was opened on your
-word. Where what came in fits without a conflict, only the merge is pushed. Meerkat asks GitHub
+word. Where what came in fits without a conflict, only the merge is pushed. Meerkat asks GitHub or GitLab
 once a minute how the pull requests of its runs stand, and puts one with conflicts at the top of
 its list, with "Resolve conflicts". A pull request that was merged or closed is left as it is.
 
@@ -638,8 +639,10 @@ is sent anywhere.
 ## Install
 
 Needs the [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer, git, Claude Code
-(signed in), and `gh` for opening pull requests. Without `gh`, or where the remote is not
-GitHub, keep a run local when it asks at the end and push its branch yourself; `cid show`
+(signed in), and `gh` for opening pull requests, or `glab` for merge requests on GitLab. For a
+GitLab server of your own, sign `glab` in for it (`glab auth login --hostname gitlab.example.com`)
+and name the server in `gitlab_hosts` (see [Configuration](#configuration)). Without them, or where the remote is neither on
+GitHub nor on GitLab, keep a run local when it asks at the end and push its branch yourself; `cid show`
 prints the text for the pull request.
 
 ```
@@ -722,6 +725,7 @@ into `.cid/rules.md`.
                               review of the fixes after the review holds only those fixes
     history.md                what later reviewers are told of the earlier rounds
     pr.md                     the pull request text
+    mr.json                   on GitLab, what was last sent to open or update the merge request
     logs/                     the raw event stream of every agent
 ```
 
@@ -756,7 +760,9 @@ runs older than that field. `CID_HOME` moves the folder.
   "agent_connectors": false,
   "implementer_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
   "implementer_allowed_tools": [],
-  "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"],
+  "implementer_denied_tools": ["Bash(git push *)", "Bash(gh *)", "Bash(glab *)", "PowerShell(git push *)", "PowerShell(gh *)", "PowerShell(glab *)"],
+  "gitlab_hosts": [],
+  "forge": "",
   "approve_all": false,
   "queue_url": "",
   "queue_token": ""
@@ -816,6 +822,35 @@ not asked for. The one thing every agent may do unasked is to search, for files 
 (Glob and Grep), also outside the worktree, such as in the package cache or a project beside it;
 Claude Code would ask for each of those searches, and an agent that looks around searches a lot.
 Reading a file outside the worktree is still asked for.
+
+### GitLab
+
+Where a repository is hosted follows from the address of its remote: on `github.com` cid opens
+pull requests with `gh`, on `gitlab.com` merge requests with `glab`. A GitLab server of your own
+has an address cid cannot tell from any other, so name it:
+
+```json
+{ "gitlab_hosts": ["gitlab.example.com"] }
+```
+
+in `~/.consider-it-done/config.json`, for every repository cloned from it, or
+`"forge": "gitlab"` in the `.cid.json` of one repository (`"forge": "github"` says the opposite).
+Both only choose the tool.
+The server `glab` is sent to is always the one in the address of the remote, never one a
+configuration names, so a repository cannot have your sign-in sent elsewhere. A remote on any
+other server stays with `gh`, as before. A GitLab reached over http or https on a port of its own
+(`https://gitlab.example.com:8443/…`) is not supported yet: cid says so and asks nobody, where it
+would otherwise send `glab` to another port of that machine. An SSH remote on a port of its own is fine.
+
+`glab` has to be signed in for the server: `glab auth login`, or
+`glab auth login --hostname gitlab.example.com` for your own. cid keeps no token itself, and
+speaks to GitLab through `glab api`.
+
+Everything said here of pull requests holds for merge requests on GitLab: opened on your word,
+brought up to date by `cid update` and by what you ask after the end, watched by Meerkat for
+conflicts once a minute. Meerkat calls them "MR !12" and offers "Open MR". Two things differ:
+the pictures the agents looked at are named in a merge request and not shown, and Meerkat looks
+at the 100 newest open merge requests of a project.
 
 ### Mutation testing
 
