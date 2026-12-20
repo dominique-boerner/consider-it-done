@@ -38,6 +38,10 @@ public sealed partial class Prompts(RunStore store, string repoRoot)
         return Placeholder().Replace(template, match => lookup.TryGetValue(match.Groups[1].Value, out var value) ? value : match.Value).Trim();
     }
 
+    /// <summary>Whether the instruction as it is loaded has text between a line <c>{{#key}}</c> and a line <c>{{/key}}</c>: a text of the user's own may have none.</summary>
+    public bool HasSection(string name, string key) =>
+        Section().Matches(Load(name)).Any(match => match.Groups[1].Value == key && match.Groups[2].Value.Trim().Length > 0);
+
     [GeneratedRegex(@"\{\{(\w+)\}\}")]
     private static partial Regex Placeholder();
 

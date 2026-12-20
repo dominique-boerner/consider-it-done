@@ -1123,11 +1123,10 @@ public sealed class Pipeline
         }
         else
         {
-            _state.ImplementerSession = Guid.NewGuid().ToString();
-            Publish();
+            var prompt = NewImplementerSession(requirements);
             result = await CallAsync<ImplementationResult>(
                 StageId.Implementation,
-                Writing("implementation", ImplementationPrompt(requirements), "implementation", _state.ImplementerSession),
+                Writing("implementation", prompt, "implementation", _state.ImplementerSession),
                 ct);
         }
 
@@ -1169,12 +1168,13 @@ public sealed class Pipeline
             JournalKind.Note,
             result.Tried.Where(tried => tried.Trim().Length > 0).Select(tried => $"Tried in the worktree: {tried.Trim()}"));
 
-        // The lines of a user interface it broke by hand reach the folded details of the pull request;
-        // where it was asked to and names none, they say so instead of nothing.
-        var broken = result.BrokenByHand.Where(line => line is not null && line.Trim().Length > 0).Select(line => $"Broken by hand: {line.Trim()}").ToList();
-        JournalAll(StageId.Implementation, JournalKind.Note, broken);
-        if (broken.Count == 0 && UserInterface.Touched(ReadJson<AnalysisResult>("analysis.json")))
-            Journal(StageId.Implementation, JournalKind.Note, "The implementer was asked to break three lines of the new interface code by hand, and named none.");
+        // The lines of a user interface it broke by hand reach the folded details of the pull request, each
+        // once: a run taken up again after a failure below passes here again.
+        var journaled = _store.ReadJournal(_state.Id).Select(entry => entry.Text).ToHashSet(StringComparer.Ordinal);
+        JournalAll(
+            StageId.Implementation,
+            JournalKind.Note,
+            result.BrokenByHand.Where(line => line is not null && line.Trim().Length > 0).Select(line => BrokenByHandPrefix + line.Trim()).Distinct().Where(note => !journaled.Contains(note)));
 
         await _git.CommitAllAsync(Message(result.CommitMessage, "Implement the task"), ct);
         await MeasureAsync(ct);
@@ -1210,9 +1210,7 @@ public sealed class Pipeline
             }
         }
 
-        _state.ImplementerSession = Guid.NewGuid().ToString();
-        Publish();
-        var prompt = ImplementationPrompt(requirements)
+        var prompt = NewImplementerSession(requirements)
                      + "\n\n## An earlier attempt\n\nAn earlier session worked on this task and stopped before it was done. "
                      + "The worktree may hold what it changed, uncommitted: `git status` and `git diff` show it. "
                      + "Build on what is sound in it.";
@@ -2092,13 +2090,39 @@ public sealed class Pipeline
         return rules.Length == 0 || prompt.Contains(rules, StringComparison.Ordinal) ? prompt : prompt + "\n\n" + rules;
     }
 
-    /// <summary>What a new session of the implementer is told first, with the part on tests of a user interface where the analysis names one.</summary>
-    private string ImplementationPrompt(string requirements) => WithRules(
-        "implementation",
-        ("requirements", requirements),
-        ("pictures", PicturesDir()),
-        ("base", _state.BaseCommit),
-        ("interface", UserInterface.Touched(ReadJson<AnalysisResult>("analysis.json"))));
+    /// <summary>
+    /// Begins a new session of the implementer and returns what it is told first, with the part on tests of
+    /// a user interface where the analysis names one. Whether the prompt held that part is kept with the run.
+    /// </summary>
+    private string NewImplementerSession(string requirements)
+    {
+        var userInterface = UserInterface.Touched(ReadJson<AnalysisResult>("analysis.json"));
+        _state.ImplementerSession = Guid.NewGuid().ToString();
+        _state.InterfacePartGiven = userInterface && _prompts.HasSection("implementation", "interface");
+        Publish();
+        return WithRules(
+            "implementation",
+            ("requirements", requirements),
+            ("pictures", PicturesDir()),
+            ("base", _state.BaseCommit),
+            ("interface", userInterface));
+    }
+
+    private const string BrokenByHandPrefix = "Broken by hand: ";
+    private const string NoneBrokenByHand = "The implementer was asked to break three lines of the new interface code by hand, and named none.";
+
+    /// <summary>
+    /// Says in the journal, once, that the implementer named no line it broke by hand where its prompt asked
+    /// for them. Decided before the report, when no pass of the implementation can name one any more.
+    /// </summary>
+    private void NoteNoneBrokenByHand()
+    {
+        if (!_state.InterfacePartGiven) return;
+        if (_store.ReadJournal(_state.Id).Any(entry => entry.Stage == StageId.Implementation
+                && (entry.Text.StartsWith(BrokenByHandPrefix, StringComparison.Ordinal) || entry.Text == NoneBrokenByHand)))
+            return;
+        Journal(StageId.Implementation, JournalKind.Note, NoneBrokenByHand);
+    }
 
     private Task<FixResult> ImplementerCallAsync(string prompt, CancellationToken ct) => ImplementerCallAsync(_ => prompt, ct);
 
@@ -2349,6 +2373,7 @@ public sealed class Pipeline
     private async Task<PrDraft> ReportAsync(string requirements, CancellationToken ct)
     {
         Begin(StageId.Report);
+        NoteNoneBrokenByHand();
         var prompt = _prompts.Fill(
             "report",
             ("task", _state.Task),

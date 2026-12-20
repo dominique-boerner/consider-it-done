@@ -185,6 +185,104 @@ public sealed class PipelineUserInterfaceTests : PipelineTestBase
         Assert.Single(_store.ReadJournal(state.Id), entry => entry is { Stage: StageId.Implementation, Kind: JournalKind.Note, Text: NamedNone });
     }
 
+    [Fact]
+    public async Task An_implementer_that_names_one_line_it_broke_by_hand_is_not_said_to_have_named_none()
+    {
+        const string line = "src/Web/Components/Bell.razor:12, `> 99` to `>= 99`: noticed by BellTests.Shows_99_plus_above_99";
+        var agent = new FakeAgent { Files = ["src/Web/Components/Bell.razor: the bell"], BrokenByHand = [line] };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a bell", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        var details = Details(state);
+        Assert.Contains($"- *note:* Broken by hand: {line}", details);
+        Assert.DoesNotContain(NamedNone, details);
+    }
+
+    [Fact]
+    public async Task A_run_whose_own_text_for_the_implementer_has_no_part_is_not_said_to_have_asked_for_lines_broken_by_hand()
+    {
+        // A copy of one's own made before the part, or with its lines taken out, as the README says one may.
+        var own = Prompts.HomePath(_store, "implementation");
+        Directory.CreateDirectory(Path.GetDirectoryName(own)!);
+        File.WriteAllText(own, Regex.Replace(Prompts.BuiltIn("implementation"), @"\{\{#interface\}\}.*?\{\{/interface\}\}\r?\n", "", RegexOptions.Singleline));
+        var agent = new FakeAgent { Files = ["src/Web/Components/Bell.razor: the bell"] };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a bell", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.DoesNotContain(Opening, Flat(FirstImplementation(agent)));
+        Assert.False(_store.Load(state.Id)!.InterfacePartGiven);
+        Assert.DoesNotContain(NamedNone, Details(state));
+    }
+
+    [Fact]
+    public async Task An_implementation_begun_without_the_part_and_taken_up_in_its_session_is_not_said_to_have_asked_for_lines_broken_by_hand()
+    {
+        var agent = new FakeAgent { Files = ["src/App/Views/Bell.axaml: the bell"] };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a bell", _ct);
+        using var cancel = new CancellationTokenSource();
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state);
+        agent.During = request =>
+        {
+            if (request.Name == "implementation") throw Killed(pipeline, cancel);
+        };
+
+        await pipeline.RunAsync(cancel.Token);
+
+        // Its session began under a version of cid that had no part, which kept nothing of it with the run.
+        var saved = _store.Load(state.Id)!;
+        saved.InterfacePartGiven = false;
+        _store.Save(saved);
+        agent.During = null;
+        var before = agent.Calls.Count;
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        // The session goes on where it was, and what it was told first decides, not the analysis.
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(("implementation", true), (agent.Calls[before].Name, agent.Calls[before].Resume));
+        Assert.DoesNotContain(NamedNone, Details(saved));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_first_implementation_taken_up_again_after_its_commit_failed_names_each_line_broken_by_hand_once_and_not_that_it_named_none(bool namesFirst, bool namesAgain)
+    {
+        string[] broken =
+        [
+            "src/Web/Components/Bell.razor:12, `> 99` to `>= 99`: noticed by BellTests.Shows_99_plus_above_99",
+            "src/Web/Components/Bell.razor:30, `if (open)` to `if (!open)`: noticed by BellTests.A_second_panel_closes_the_first",
+        ];
+        var agent = new FakeAgent { Files = ["src/Web/Components/Bell.razor: the bell"], BrokenByHand = namesFirst ? [.. broken] : [] };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a bell", _ct);
+
+        // A hook of the repository refuses the commit, after the implementer's result is in the journal.
+        var hook = Path.Combine(_repo, ".git", "hooks", "pre-commit");
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllText(hook, "#!/bin/sh\necho 'the linter found a fault' >&2\nexit 1\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal(RunStatus.Failed, saved.Status);
+        Assert.Equal(StageStatus.Failed, saved.Stage(StageId.Implementation).Status);
+
+        // Taken up again in the same session, the implementer names the lines again, names them now, or names none this time.
+        File.Delete(hook);
+        agent.BrokenByHand = namesAgain ? [.. broken] : [];
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        var details = Details(saved);
+        foreach (var line in broken) Assert.Single(Regex.Matches(details, Regex.Escape($"- *note:* Broken by hand: {line}")));
+        Assert.DoesNotContain(NamedNone, details);
+    }
+
     [Theory]
     [InlineData("\n")]
     [InlineData("\r\n")]
@@ -200,9 +298,16 @@ public sealed class PipelineUserInterfaceTests : PipelineTestBase
         Assert.Equal(string.Join(end, "- Build it.", "- Run the tests."), prompts.Fill("implementation", ("base", "abc"), ("interface", false)));
         Assert.Equal(string.Join(end, "- Build it.", "- Run the tests."), prompts.Fill("implementation", ("base", "abc")));
 
+        // A text that ends with the closing marker, with no line break after it.
+        File.WriteAllText(Path.Combine(_repo, ".cid", "prompts", "implementation.md"), string.Join(end, "- Build it.", "{{#interface}}", "- Test it as a user.", "{{/interface}}"));
+        Assert.Equal(string.Join(end, "- Build it.", "- Test it as a user."), prompts.Fill("implementation", ("interface", true)));
+        Assert.Equal("- Build it.", prompts.Fill("implementation", ("interface", false)));
+        Assert.True(prompts.HasSection("implementation", "interface"));
+
         // A text without the markers has no part to keep.
         File.WriteAllText(Path.Combine(_repo, ".cid", "prompts", "implementation.md"), string.Join(end, "- Build it.", "- Run the tests.", ""));
         Assert.Equal(string.Join(end, "- Build it.", "- Run the tests."), prompts.Fill("implementation", ("interface", true)));
+        Assert.False(prompts.HasSection("implementation", "interface"));
     }
 
     [Fact]
@@ -239,6 +344,8 @@ public sealed class PipelineUserInterfaceTests : PipelineTestBase
     [InlineData("src/Core/Bell.cs: counts what the bell shows", false)]
     [InlineData("tools/html5lib.py: parses pages", false)]
     [InlineData("docs/*.razor: none there yet", false)]
+    [InlineData("src/Payments/Gateway.Razorpay.cs: pays the bill", false)]
+    [InlineData("docs/.vuepress/config.js: the site of the docs", false)]
     public void A_file_of_the_analysis_is_one_of_a_user_interface_by_its_type(string file, bool touched) =>
         Assert.Equal(touched, UserInterface.Touched(new AnalysisResult { Files = [file] }));
 

@@ -588,8 +588,8 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The files the analyst names for the implementer, each with what is found there.</summary>
         public List<string> Files { get; init; } = ["README.md: says where such files go"];
 
-        /// <summary>The lines of a user interface the implementer says it broke by hand, and what noticed each.</summary>
-        public List<string> BrokenByHand { get; init; } = [];
+        /// <summary>The lines of a user interface the implementer says it broke by hand, and what noticed each; set between runs to have a later answer name others.</summary>
+        public List<string> BrokenByHand { get; set; } = [];
 
         /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
         public HashSet<string> Rejects { get; init; } = [];
