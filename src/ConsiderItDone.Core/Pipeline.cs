@@ -1916,15 +1916,20 @@ public sealed class Pipeline
 
         // Both are asked before anything of the round is kept, so that a run taken up between the
         // two asks both again rather than keeping the findings of the first twice.
-        var review = await AskReviewerAsync("review", round, prompt, Schemas.Review, ct);
-        _state.Stage(StageId.Review).Detail = "reviewing failure paths, races and stale state";
+        // Side by side: both only read, neither needs what the other finds, and the round takes as long
+        // as the slower of the two. Where one fails or runs into the limit, the round is asked again as a whole.
+        _state.Stage(StageId.Review).Detail = "reviewing, and failure paths, races and stale state beside it";
         Publish();
-        var failures = await AskReviewerAsync(
+        var asked = AskReviewerAsync("review", round, prompt, Schemas.Review, ct);
+        var beside = AskReviewerAsync(
             "review-failures",
             round,
             _prompts.Fill("review-failures", ("requirements", requirements), ("diff_path", _store.FilePath(_state.Id, diffName)), ("previous", previous)),
             Schemas.FailureReview,
             ct);
+        await Task.WhenAll(asked, beside);
+        var review = await asked;
+        var failures = await beside;
 
         // A finding without the scenario that proves it is a guess, and raises no work.
         var guesses = failures.Findings.RemoveAll(finding => finding.Scenario.Trim().Length == 0);
@@ -3089,7 +3094,7 @@ public sealed class Pipeline
         }
 
         var result = Picked(await _agent.RunAsync(request, line => Activity(stage, line), ct), request);
-        _state.CostUsd += result.CostUsd;
+        AddCost(result.CostUsd);
         if (result.Limit is { } hit) throw new LimitReachedException(Known(hit));
 
         if (result is { Ok: true, Structured: null })
@@ -3104,7 +3109,7 @@ public sealed class Pipeline
                     : "You ended without the structured result. Return it now; do no further work.",
             };
             result = Picked(await _agent.RunAsync(again, line => Activity(stage, line), ct), request);
-            _state.CostUsd += result.CostUsd;
+            AddCost(result.CostUsd);
             if (result.Limit is { } refused) throw new LimitReachedException(Known(refused));
         }
 
@@ -3119,6 +3124,14 @@ public sealed class Pipeline
         {
             throw new PipelineException($"The result of the {request.Name} agent could not be read: {e.Message}");
         }
+    }
+
+    private readonly Lock _costs = new();
+
+    /// <summary>What a call cost, added under a lock: two reviewers end side by side.</summary>
+    private void AddCost(double cost)
+    {
+        lock (_costs) _state.CostUsd += cost;
     }
 
     // ---- State ------------------------------------------------------------------------------
