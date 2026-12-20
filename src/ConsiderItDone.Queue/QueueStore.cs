@@ -264,11 +264,22 @@ public sealed class QueueStore
         var version = Version(connection); // Another server on the same folder may have been faster.
         if (version < 1) CreateTasks(connection);
         if (version < 2) CreatePeople(connection);
+        if (version < 3) CreateProjects(connection);
         transaction.Commit();
     }
 
     /// <summary>The user_version of a file that has every table this server knows.</summary>
-    internal const long Newest = 2;
+    internal const long Newest = 3;
+
+    /// <summary>
+    /// Version 3: the projects of the team, each with the address its repository is cloned from, so
+    /// that a sender names a project, or a key of one, instead of the address.
+    /// </summary>
+    private static void CreateProjects(SqliteConnection connection)
+    {
+        Execute(connection, "CREATE TABLE projects (name TEXT PRIMARY KEY COLLATE NOCASE, repository TEXT NOT NULL)");
+        Execute(connection, "PRAGMA user_version = 3");
+    }
 
     /// <summary>
     /// Version 2: the machines of the developers with the tokens of their own, and the logins that
