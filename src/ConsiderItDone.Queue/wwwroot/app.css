@@ -173,7 +173,7 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .avatar { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--hover); border: 1px solid var(--border); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
 
 /* ---- The frame of every page ------------------------------------------------------------------- */
-.shell { display: grid; grid-template-columns: 257px minmax(0, 1fr); height: 100vh; height: 100dvh; }
+.shell { display: grid; grid-template-columns: 320px minmax(0, 1fr); height: 100vh; height: 100dvh; }
 /* What only a narrow screen shows: the bar above the page, and what opens from it. */
 .topbar, .backdrop, .popover, #runs-close { display: none; }
 
@@ -192,6 +192,14 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .group + .group { margin-top: 14px; }
 .group h2 { display: flex; justify-content: space-between; align-items: center; margin: 0; padding: 8px 10px 9px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--soft); }
 .group h2 .count { font-weight: 600; letter-spacing: 0; color: var(--muted); padding-right: 4px; }
+/* "Working" and "Done" fold: their heading is a button over the whole row. */
+.group h2.folds { padding: 0; }
+.group h2.folds button { width: 100%; justify-content: flex-start; gap: 7px; padding: 8px 10px 9px 8px; border: none; border-radius: 7px; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; }
+.group h2.folds button:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); }
+.group h2.folds .count { margin-left: auto; }
+.group h2 .chevron::before { content: "\E013"; font: 9px/1 CidIcons; color: var(--muted); display: inline-block; transition: transform 0.12s; }
+.group h2 [aria-expanded="true"] .chevron::before { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .group h2 .chevron::before { transition: none; } }
 
 .run { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 9px 8px 10px 9px; border-radius: 7px; text-decoration: none; color: inherit; transition: background-color 0.12s; }
 .run:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); }
@@ -226,13 +234,26 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .gear { color: var(--muted); display: grid; place-items: center; padding: 4px; border-radius: 6px; }
 .gear:hover { color: var(--text); background: var(--hover); }
 
-/* Folding the list is for a wide screen: on a narrow one the list is a panel, and opens whole. */
+/* Folding the list is for a wide screen: on a narrow one the list is a panel, and opens whole.
+   The list moves to its width in 200 ms. What is in it keeps the layout of the open list and is cut
+   off by the moving edge; it fades out in the first half and in again in the second, and once
+   folded it is out of sight and out of reach of Tab and of a screen reader. */
 @media (min-width: 861px) {
+    .shell { transition: grid-template-columns 0.2s ease-out; }
     .shell.folded { grid-template-columns: 53px minmax(0, 1fr); }
-    .shell.folded .side .brand, .shell.folded .search, .shell.folded .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { display: none; }
-    .shell.folded .side .top { justify-content: center; padding-left: 0; padding-right: 0; }
-    .shell.folded .side { justify-content: space-between; }
-    .shell.folded .me { justify-content: center; padding-left: 0; padding-right: 0; }
+    .side { overflow: hidden; }
+    .side .top { position: relative; justify-content: flex-end; min-height: 62px; }
+    .side .top .brand { position: absolute; left: 16px; top: 22px; }
+    .side .search { width: 305px; flex: none; }
+    .side .runs, .side .me { width: 319px; }
+    .side .me { transition: padding 0.2s ease-out; }
+    .side .brand, .side .search, .side .runs, .me .name, .me .dot, .me .gear { transition: opacity 0.1s ease-out 0.1s, visibility 0s; }
+    .shell.folded .side .brand, .shell.folded .side .search, .shell.folded .side .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { opacity: 0; visibility: hidden; transition: opacity 0.1s ease-out, visibility 0s 0.2s; }
+    .shell.folded .side .me { padding-left: 13px; }
+}
+@media (min-width: 861px) and (prefers-reduced-motion: reduce) {
+    .shell, .side .me, .side .brand, .side .search, .side .runs, .me .name, .me .dot, .me .gear,
+    .shell.folded .side .brand, .shell.folded .side .search, .shell.folded .side .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { transition: none; }
 }
 
 /* The page beside the list, with the dots behind it. */
@@ -491,6 +512,15 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .none-page { flex: 1; padding: 52px 32px; display: grid; gap: 12px; align-content: start; justify-items: start; }
 .none-page > * { max-width: 843px; }
 .none-page h1 { font-size: 30px; font-weight: 700; }
+
+/* Beside the list of runs a window of middling width leaves the page little room: the figures stand two and three in a row, and the line below its rows. */
+@media (min-width: 861px) and (max-width: 1200px) {
+    .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 861px) and (max-width: 1100px) {
+    .split { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* ---- Narrow, such as a phone: a bar above the page, and the list behind its button ------------------ */
 @media (max-width: 860px) {

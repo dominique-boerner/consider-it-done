@@ -863,6 +863,94 @@ public sealed class PagesTests : IDisposable
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    /// <summary>A frame with one run that waits, two at work and twelve that ended.</summary>
+    private static RunnerView Listed() => new(true, "alex-laptop", "1.2.3", [],
+    [
+        Report("asks", RunStatus.Waiting, "Add a greeting"),
+        Report("works-1", RunStatus.Running, "Pay by invoice"),
+        Report("works-2", RunStatus.Running, "Offer pickup at a store"),
+        .. Enumerable.Range(0, 12).Select(number => Report($"done-{number}", RunStatus.Done, $"Trim line {number}")),
+    ]);
+
+    [Fact]
+    public void The_heading_of_Done_folds_its_rows_away_and_keeps_its_count_and_what_needs_one_cannot_be_folded()
+    {
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+        var frame = pages.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, Listed()));
+        var done = frame.Find("#fold-done");
+        Assert.Equal(("true", "rows-done", "Done, 12 runs"), (done.GetAttribute("aria-expanded"), done.GetAttribute("aria-controls"), done.GetAttribute("aria-label")));
+        Assert.Equal(8, frame.FindAll("#rows-done .run").Count);
+        Assert.Equal("Show all 12", frame.Find("#rows-done .more").TextContent);
+
+        frame.Find("#fold-done").Click();
+
+        // Its rows and "Show all" are gone, its heading and its count stay; the other groups are as they were.
+        Assert.Equal("false", frame.Find("#fold-done").GetAttribute("aria-expanded"));
+        Assert.Empty(frame.FindAll("#group-done .run"));
+        Assert.Empty(frame.FindAll("#group-done .more"));
+        Assert.True(frame.Find("#rows-done").HasAttribute("hidden"));
+        Assert.Equal("12", frame.Find("#group-done .count").TextContent);
+        Assert.Equal(2, frame.FindAll("#group-working .run").Count);
+        // The browser is told, so that it holds on the next page.
+        Assert.Equal("done", pages.JSInterop.Invocations.Last(call => call.Identifier == "cid.keepGroups").Arguments[0]);
+
+        frame.Find("#fold-working").Click();
+        Assert.Empty(frame.FindAll("#group-working .run"));
+        Assert.Equal("working,done", pages.JSInterop.Invocations.Last(call => call.Identifier == "cid.keepGroups").Arguments[0]);
+
+        frame.Find("#fold-done").Click();
+        Assert.Equal("true", frame.Find("#fold-done").GetAttribute("aria-expanded"));
+        Assert.Equal(8, frame.FindAll("#rows-done .run").Count);
+        Assert.False(frame.Find("#rows-done").HasAttribute("hidden"));
+
+        // What waits for its user is never hidden: its heading is no button.
+        Assert.Empty(frame.FindAll("#group-needsyou button"));
+        Assert.Single(frame.FindAll("#group-needsyou .run"));
+        Assert.Equal("Working, 2 runs", frame.Find("#fold-working").GetAttribute("aria-label"));
+    }
+
+    [Fact]
+    public void A_search_shows_what_it_finds_in_a_folded_group_and_the_group_is_folded_again_once_the_field_is_empty()
+    {
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+        var frame = pages.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, Listed()));
+        frame.Find("#fold-done").Click();
+        Assert.Empty(frame.FindAll("#group-done .run"));
+
+        frame.Find(".search input").Input("line 7");
+
+        Assert.Equal("Trim line 7", Assert.Single(frame.FindAll("#group-done .run .title")).TextContent);
+        Assert.Equal(("true", "Done, 1 run"), (frame.Find("#fold-done").GetAttribute("aria-expanded"), frame.Find("#fold-done").GetAttribute("aria-label")));
+
+        frame.Find(".search input").Input("");
+
+        Assert.Empty(frame.FindAll("#group-done .run"));
+        Assert.Equal(("false", "12"), (frame.Find("#fold-done").GetAttribute("aria-expanded"), frame.Find("#group-done .count").TextContent));
+    }
+
+    [Fact]
+    public void What_the_browser_kept_as_folded_is_folded_when_the_frame_is_drawn_anew()
+    {
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+        // A note that names what cannot be folded, or something else, folds nothing more.
+        pages.JSInterop.Setup<string?>("cid.groups").SetResult("done, needsyou, 7, elsewhere");
+
+        var frame = pages.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, Listed()).Add(shell => shell.Selected, "works-1"));
+
+        frame.WaitForAssertion(() => Assert.Equal("false", frame.Find("#fold-done").GetAttribute("aria-expanded")));
+        Assert.Empty(frame.FindAll("#group-done .run"));
+        Assert.Equal("true", frame.Find("#fold-working").GetAttribute("aria-expanded"));
+        Assert.Single(frame.FindAll("#group-needsyou .run"));
+
+        // The page of another run keeps what is folded.
+        frame.Render(parameters => parameters.Add(shell => shell.Selected, "works-2"));
+        Assert.Empty(frame.FindAll("#group-done .run"));
+        Assert.Contains("selected", frame.Find("#group-working a[href='/runs/works-2']").ClassList);
+    }
+
     [Fact]
     public void A_drawing_of_the_frame_goes_over_the_runs_of_ones_machine_once_for_the_list_and_the_bell_together()
     {

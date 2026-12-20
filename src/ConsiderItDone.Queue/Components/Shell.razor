@@ -92,16 +92,39 @@
             {
                 var runs = groups[group].Where(Found).ToList();
                 if (runs.Count == 0) continue;
-                <section class="group" id="@($"group-{group.ToString().ToLowerInvariant()}")">
-                    <h2>@RunLines.Name(group) <span class="count">@runs.Count</span></h2>
-                    @foreach (var run in runs.Take(group == RunGroup.Done && !_all ? MostDone : int.MaxValue))
+                var name = group.ToString().ToLowerInvariant();
+                // What waits for its user is never hidden, and neither is what a search found.
+                var folds = group != RunGroup.NeedsYou;
+                var open = !folds || Searching || !_away.Contains(group);
+                <section class="group" id="@($"group-{name}")">
+                    @if (folds)
                     {
-                        <RunRow @key="run.State.Id" Run="run" Selected="@(run.State.Id == Selected)" Needs="@(group == RunGroup.NeedsYou)" Now="Now" OnPick="Close" />
+                        <h2 class="folds">
+                            <button type="button" id="@($"fold-{name}")" aria-expanded="@(open ? "true" : "false")" aria-controls="@($"rows-{name}")"
+                                    aria-label="@($"{RunLines.Name(group)}, {(runs.Count == 1 ? "1 run" : $"{runs.Count} runs")}")" @onclick="() => Fold(group)">
+                                <span class="chevron" aria-hidden="true"></span>
+                                <span>@RunLines.Name(group)</span>
+                                <span class="count">@runs.Count</span>
+                            </button>
+                        </h2>
                     }
-                    @if (group == RunGroup.Done && runs.Count > MostDone)
+                    else
                     {
-                        <button type="button" class="quiet more" @onclick="() => _all = !_all">@(_all ? "Show fewer" : $"Show all {runs.Count}")</button>
+                        <h2>@RunLines.Name(group) <span class="count">@runs.Count</span></h2>
                     }
+                    <div class="members" id="@($"rows-{name}")" hidden="@(!open)">
+                        @if (open)
+                        {
+                            @foreach (var run in runs.Take(group == RunGroup.Done && !_all ? MostDone : int.MaxValue))
+                            {
+                                <RunRow @key="run.State.Id" Run="run" Selected="@(run.State.Id == Selected)" Needs="@(group == RunGroup.NeedsYou)" Now="Now" OnPick="Close" />
+                            }
+                            @if (group == RunGroup.Done && runs.Count > MostDone)
+                            {
+                                <button type="button" class="quiet more" @onclick="() => _all = !_all">@(_all ? "Show fewer" : $"Show all {runs.Count}")</button>
+                            }
+                        }
+                    </div>
                 </section>
             }
             @if (View.Runs.Count == 0)
@@ -149,6 +172,9 @@
     private bool _folded;
     private Panel _open;
     private string? _shown;
+
+    /// <summary>The groups whose rows are folded away. Kept by the browser, so that it holds from page to page and over a reload.</summary>
+    private readonly HashSet<RunGroup> _away = [];
     private ElementReference _runsOpen, _runsClose, _bell, _meOpen;
 
     /// <summary>What gets the focus once the frame is drawn: the way out of the list when it opens, or the button of a panel that was closed.</summary>
@@ -160,6 +186,21 @@
     /// <summary>Whether the search finds a run: by its key, its task, its repository or its branch.</summary>
     private bool Found(RunReport run) => _search.Trim() is not { Length: > 0 } words
         || $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase);
+
+    private bool Searching => _search.Trim().Length > 0;
+
+    private async Task Fold(RunGroup group)
+    {
+        if (!_away.Remove(group)) _away.Add(group);
+        try
+        {
+            await Script.InvokeVoidAsync("cid.keepGroups", string.Join(',', _away.Order().Select(away => away.ToString().ToLowerInvariant())));
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // The page was left meanwhile: the group is folded here all the same.
+        }
+    }
 
     private string MachineSays => View switch
     {
@@ -214,6 +255,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender) await Recall();
         if (_focus is not { } element) return;
         _focus = null;
         try
@@ -224,6 +266,25 @@
         catch (Exception gone) when (gone is JSException or InvalidOperationException)
         {
             // The page was left meanwhile.
+        }
+    }
+
+    /// <summary>Folds the groups the browser kept as folded, once the frame stands in it.</summary>
+    private async Task Recall()
+    {
+        try
+        {
+            var kept = await Script.InvokeAsync<string?>("cid.groups") ?? "";
+            foreach (var name in kept.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (Enum.TryParse<RunGroup>(name, ignoreCase: true, out var group) && Enum.IsDefined(group) && group != RunGroup.NeedsYou) _away.Add(group);
+            }
+
+            if (_away.Count > 0) StateHasChanged();
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // Without the browser's note every group is open.
         }
     }
 }

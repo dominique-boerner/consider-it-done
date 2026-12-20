@@ -60,6 +60,34 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
+    public async Task The_list_of_runs_is_320_wide_moves_to_its_folded_width_in_200_ms_and_is_then_out_of_reach()
+    {
+        var sheet = await _server.CreateClient().GetStringAsync("/app.css");
+        string Block(string start) => sheet.IndexOf(start, StringComparison.Ordinal) is >= 0 and var at
+            ? sheet[at..sheet.IndexOf("\n}", at, StringComparison.Ordinal)]
+            : throw new InvalidOperationException($"The style sheet has no '{start}'.");
+        var wide = Block("@media (min-width: 861px) {");
+        var still = Block("@media (min-width: 861px) and (prefers-reduced-motion: reduce) {");
+
+        Assert.Matches(@"(?m)^\.shell \{[^}]*grid-template-columns: 320px minmax\(0, 1fr\)", sheet);
+        Assert.Matches(@"\.shell \{ transition: grid-template-columns 0\.2s ease-out; \}", wide);
+        Assert.Matches(@"\.shell\.folded \{ grid-template-columns: 53px minmax\(0, 1fr\); \}", wide);
+        // Nothing in it is squeezed while it moves: it keeps its width and is cut off by the edge.
+        Assert.Matches(@"\.side \{ overflow: hidden; \}", wide);
+        Assert.Matches(@"\.side \.runs, \.side \.me \{ width: 319px; \}", wide);
+        // Folded, the rows and the search are out of sight, and with that out of reach of Tab and of a screen reader, once the move ended.
+        var folded = Regex.Match(wide, @"(?m)^\s*(?<for>\.shell\.folded [^{]*)\{(?<in>[^}]*visibility: hidden[^}]*)\}");
+        Assert.True(folded.Success, "The folded list hides nothing.");
+        Assert.Contains(".shell.folded .side .runs", folded.Groups["for"].Value);
+        Assert.Contains(".shell.folded .side .search", folded.Groups["for"].Value);
+        Assert.Contains("visibility 0s 0.2s", folded.Groups["in"].Value);
+        Assert.DoesNotContain("display: none", wide);
+        // Who asked for less motion gets the change at once.
+        Assert.Matches(@"\.shell, [^{]*\.shell\.folded \.side \.runs[^{]*\{ transition: none; \}", still);
+        Assert.Matches(@"@media \(prefers-reduced-motion: reduce\) \{ \.group h2 \.chevron::before \{ transition: none; \} \}", sheet);
+    }
+
+    [Fact]
     public async Task The_dot_of_the_machine_stays_in_its_row_and_only_the_dots_of_the_statistics_are_placed_by_hand()
     {
         var sheet = await _server.CreateClient().GetStringAsync("/app.css");
