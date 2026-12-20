@@ -585,6 +585,12 @@ public abstract class PipelineTestBase : IDisposable
         public List<AcceptanceTest> AcceptanceTests { get; init; } = [];
         public List<AcceptanceTest> FixedAcceptanceTests { get; init; } = [];
 
+        /// <summary>The files the analyst names for the implementer, each with what is found there.</summary>
+        public List<string> Files { get; init; } = ["README.md: says where such files go"];
+
+        /// <summary>The lines of a user interface the implementer says it broke by hand, and what noticed each.</summary>
+        public List<string> BrokenByHand { get; init; } = [];
+
         /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
         public HashSet<string> Rejects { get; init; } = [];
 
@@ -650,7 +656,7 @@ public abstract class PipelineTestBase : IDisposable
                         Threats = Threats,
                         Accessibility = Accessibility,
                         HotPaths = HotPaths,
-                        Files = ["README.md: says where such files go"],
+                        Files = Files,
                         Overlaps = Overlaps,
                         Patterns = Patterns,
                         Structure = Structure,
@@ -690,6 +696,7 @@ public abstract class PipelineTestBase : IDisposable
                         HowToTest = ["Open greeting.txt in the editor you use: it says hello. Needs a person: an app on a display."],
                         AcceptanceTests = AcceptanceTests,
                         Measurements = Measurements,
+                        BrokenByHand = BrokenByHand,
                     };
                     break;
                 case "review" when BreaksRule is not null && _reviews == 0:

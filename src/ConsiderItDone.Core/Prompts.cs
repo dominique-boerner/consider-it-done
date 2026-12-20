@@ -14,16 +14,35 @@ public sealed partial class Prompts(RunStore store, string repoRoot)
     /// The instruction with each <c>{{key}}</c> given replaced by its value, all in one pass: what is
     /// filled in is never searched again, so requirements or a history that quote a placeholder,
     /// as tasks on cid itself do, come through as they were written. A placeholder without a value stays.
+    /// The lines between a line <c>{{#key}}</c> and a line <c>{{/key}}</c> stay, without those two, only
+    /// where <c>key</c> is given the value <c>true</c>; otherwise they go with them.
     /// </summary>
     public string Fill(string name, params (string Key, object Value)[] values)
     {
         var lookup = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (key, value) in values) lookup.TryAdd(key, value.ToString() ?? "");
-        return Placeholder().Replace(Load(name), match => lookup.TryGetValue(match.Groups[1].Value, out var value) ? value : match.Value).Trim();
+        var kept = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (key, value) in values)
+        {
+            if (value is bool keep)
+            {
+                if (keep) kept.Add(key);
+            }
+            else
+            {
+                lookup.TryAdd(key, value.ToString() ?? "");
+            }
+        }
+
+        // Sections first, on the text as it was loaded, so that a value quoting their markers is never searched.
+        var template = Section().Replace(Load(name), match => kept.Contains(match.Groups[1].Value) ? match.Groups[2].Value : "");
+        return Placeholder().Replace(template, match => lookup.TryGetValue(match.Groups[1].Value, out var value) ? value : match.Value).Trim();
     }
 
     [GeneratedRegex(@"\{\{(\w+)\}\}")]
     private static partial Regex Placeholder();
+
+    [GeneratedRegex(@"^\{\{#(\w+)\}\}[ \t]*\r?\n(.*?)^\{\{/\1\}\}[ \t]*(?:\r?\n|\z)", RegexOptions.Multiline | RegexOptions.Singleline)]
+    private static partial Regex Section();
 
     /// <summary>Every instruction there is, by the name of its file, in the order the pipeline uses them.</summary>
     public static IReadOnlyList<string> Names { get; } = ["analysis", "implementation", "mutation", "review", "review-failures", "review-previous", "fix", "review-fixes", "requests", "catch-up", "report"];

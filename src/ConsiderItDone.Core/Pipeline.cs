@@ -1127,7 +1127,7 @@ public sealed class Pipeline
             Publish();
             result = await CallAsync<ImplementationResult>(
                 StageId.Implementation,
-                Writing("implementation", WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir()), ("base", _state.BaseCommit)), "implementation", _state.ImplementerSession),
+                Writing("implementation", ImplementationPrompt(requirements), "implementation", _state.ImplementerSession),
                 ct);
         }
 
@@ -1169,6 +1169,13 @@ public sealed class Pipeline
             JournalKind.Note,
             result.Tried.Where(tried => tried.Trim().Length > 0).Select(tried => $"Tried in the worktree: {tried.Trim()}"));
 
+        // The lines of a user interface it broke by hand reach the folded details of the pull request;
+        // where it was asked to and names none, they say so instead of nothing.
+        var broken = result.BrokenByHand.Where(line => line is not null && line.Trim().Length > 0).Select(line => $"Broken by hand: {line.Trim()}").ToList();
+        JournalAll(StageId.Implementation, JournalKind.Note, broken);
+        if (broken.Count == 0 && UserInterface.Touched(ReadJson<AnalysisResult>("analysis.json")))
+            Journal(StageId.Implementation, JournalKind.Note, "The implementer was asked to break three lines of the new interface code by hand, and named none.");
+
         await _git.CommitAllAsync(Message(result.CommitMessage, "Implement the task"), ct);
         await MeasureAsync(ct);
         if (await _git.LineAsync(ct, "rev-parse", "HEAD") == _state.BaseCommit)
@@ -1205,7 +1212,7 @@ public sealed class Pipeline
 
         _state.ImplementerSession = Guid.NewGuid().ToString();
         Publish();
-        var prompt = WithRules("implementation", ("requirements", requirements), ("pictures", PicturesDir()), ("base", _state.BaseCommit))
+        var prompt = ImplementationPrompt(requirements)
                      + "\n\n## An earlier attempt\n\nAn earlier session worked on this task and stopped before it was done. "
                      + "The worktree may hold what it changed, uncommitted: `git status` and `git diff` show it. "
                      + "Build on what is sound in it.";
@@ -2084,6 +2091,14 @@ public sealed class Pipeline
         var prompt = _prompts.Fill(name, [.. values, ("rules", rules)]);
         return rules.Length == 0 || prompt.Contains(rules, StringComparison.Ordinal) ? prompt : prompt + "\n\n" + rules;
     }
+
+    /// <summary>What a new session of the implementer is told first, with the part on tests of a user interface where the analysis names one.</summary>
+    private string ImplementationPrompt(string requirements) => WithRules(
+        "implementation",
+        ("requirements", requirements),
+        ("pictures", PicturesDir()),
+        ("base", _state.BaseCommit),
+        ("interface", UserInterface.Touched(ReadJson<AnalysisResult>("analysis.json"))));
 
     private Task<FixResult> ImplementerCallAsync(string prompt, CancellationToken ct) => ImplementerCallAsync(_ => prompt, ct);
 

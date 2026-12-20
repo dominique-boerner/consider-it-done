@@ -232,6 +232,24 @@ public sealed class PipelineRuleTests : PipelineTestBase
         Assert.Single(Regex.Matches(fresh, "## The lesson in it"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Requirements_that_quote_the_markers_of_a_part_reach_the_implementer_as_they_were_written(bool userInterface)
+    {
+        // A task on cid itself quotes the markers, each on a line of its own as in the prompt; they are not taken for a part.
+        const string task = "Put the part between {{#interface}} and {{/interface}} in the prompt, like this:\n\n{{#interface}}\n- Test it as a user.\n{{/interface}}";
+        var agent = new FakeAgent { Files = userInterface ? ["src/Web/Components/Bell.razor: the bell"] : ["README.md: says where such files go"] };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, task, _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        var prompt = agent.Calls.Single(c => c.Name == "implementation").Prompt.ReplaceLineEndings("\n");
+        Assert.Contains(task, prompt);
+        Assert.Equal(userInterface, prompt.Contains("- This change touches a user interface", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_finding_that_breaks_a_rule_names_it()
     {

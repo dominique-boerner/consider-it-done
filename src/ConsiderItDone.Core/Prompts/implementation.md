@@ -64,6 +64,24 @@ checkout is elsewhere and must not be touched.
   property that must always hold, and let the library make the cases, such as "whatever
   sequence of take and release, a task never has two owners". In .NET use CsCheck, or FsCheck
   where the repository has it, and add the package to the test project where it is missing.
+{{#interface}}
+- This change touches a user interface: a page, a component, a window or view of a desktop
+  app, a terminal screen. The first tests of such code tend to notice little, so for its new
+  code:
+  1. A test acts as a user does (a click, a key, typed text) and then checks what the user
+     gets: the text, the state, where the focus is, and what a screen reader is told. A test
+     that only checks that an element exists is not enough.
+  2. For each control the change adds: what it shows at its boundaries (0, 1, many, and the
+     largest number it words differently), what opens it and what closes it, and what else
+     closes when it opens.
+  3. For each state shown by its look alone (open, selected, needs you): the attribute or name
+     that says it, such as `aria-expanded` or `AutomationProperties.Name`, checked by a test.
+  4. Before you run the whole test suite at the end, break three lines of the new interface
+     code by hand, one at a time: a boundary (such as `>= 99` for `> 99`), a condition, and a
+     target of focus. After each, run the tests near it and put the line back; `git diff`
+     shows that none is left. A fault no test notices gets a test. Say in `broken_by_hand`
+     which three you tried.
+{{/interface}}
 - While you work, build and run only the tests near your change, with the filter of the test
   runner (such as `dotnet test --filter`) or what the repository uses. Make every edit first,
   to texts and the README too; then run the whole test suite once, as the last thing before
@@ -139,6 +157,9 @@ service, or an app on a display.
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that
   way.
+- `broken_by_hand`: where the rules above ask you to break lines of a user interface by hand,
+  one entry for each: the file and line, what you changed it to, and the test that failed with
+  it, or the test you added because none did. Empty otherwise.
 - `how_to_test`: only the steps you could not try yourself, as steps in order: where to go,
   what to do, what they should see, and why it needs a person. You built it, so you know the
   way; the pull request hands these steps to the user for a retest. Only what this change
