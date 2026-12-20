@@ -240,6 +240,7 @@ public sealed class LoginTests : IDisposable
     private BunitContext Pages(Person person)
     {
         var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
         pages.Services.AddSingleton(Machines);
         var signedIn = SignIn.Principal(person).Claims.ToArray();
         pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(signedIn);
@@ -280,6 +281,36 @@ public sealed class LoginTests : IDisposable
 
         Assert.Contains("No login waits under that code", page.Find("#unknown").TextContent);
         Assert.Empty(page.FindAll("#confirm"));
+    }
+
+    [Fact]
+    public void The_look_of_the_pages_is_chosen_from_three_on_the_page_of_ones_machine_and_kept_by_the_browser()
+    {
+        using var pages = Pages(Kim);
+        var page = pages.Render<MachinePage>();
+
+        // One group with a name, three choices with theirs, and the system's look at first.
+        Assert.Equal(("FIELDSET", "Appearance"), (page.Find("#appearance").TagName, page.Find("#appearance legend").TextContent));
+        Assert.Equal(["System", "Light", "Dark"], page.FindAll("#appearance label").Select(choice => choice.TextContent.Trim()));
+        Assert.All(page.FindAll("#appearance input"), choice => Assert.Equal(("radio", "theme"), (choice.GetAttribute("type"), choice.GetAttribute("name"))));
+        Assert.Equal("theme-system", Assert.Single(page.FindAll("#appearance input"), choice => choice.HasAttribute("checked")).Id);
+
+        page.Find("#theme-dark").Change("dark");
+
+        // The browser is told, and the page says what is chosen.
+        Assert.Equal("dark", pages.JSInterop.Invocations.Last(call => call.Identifier == "cid.setTheme").Arguments[0]);
+        Assert.Equal("theme-dark", Assert.Single(page.FindAll("#appearance input"), choice => choice.HasAttribute("checked")).Id);
+        page.Find("#theme-system").Change("system");
+        Assert.Equal("system", pages.JSInterop.Invocations.Last(call => call.Identifier == "cid.setTheme").Arguments[0]);
+
+        // A browser that kept a choice: the page shows it. Something that is none of the three counts as the system.
+        using var chosen = Pages(Kim);
+        chosen.JSInterop.Setup<string?>("cid.theme").SetResult("light");
+        var again = chosen.Render<MachinePage>();
+        again.WaitForAssertion(() => Assert.Equal("theme-light", Assert.Single(again.FindAll("#appearance input"), choice => choice.HasAttribute("checked")).Id));
+        using var odd = Pages(Kim);
+        odd.JSInterop.Setup<string?>("cid.theme").SetResult("sepia");
+        Assert.Equal("theme-system", Assert.Single(odd.Render<MachinePage>().FindAll("#appearance input"), choice => choice.HasAttribute("checked")).Id);
     }
 
     [Fact]
