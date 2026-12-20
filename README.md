@@ -40,9 +40,11 @@ the next is a document, never a memory.
    what is worth protecting, where untrusted input comes in, what someone could do with it,
    the protection, and the test that shows it holds. Where the change touches a user interface,
    it names the criteria of WCAG 2.1 level AA it affects (W1, W2, …), such as contrast, the
-   keyboard and names for screen readers, each with how it will be checked. Where it touches
-   code that runs often or on much data (per tick, per request, per item of a list that grows),
-   it names these hot paths (H1, H2, …) with how often or on how much. The implementer's is as detailed as the task needs:
+   keyboard and names for screen readers, each with how it will be checked. Where the work of
+   the code grows with the amount of data (rows, runs, files, requests at once), or it runs
+   per item inside a loop or per request of many, it names these hot paths (H1, H2, …) with
+   what their work grows with. Code that runs once per action of a user, or once a minute over
+   a handful of items, is not one; most changes have none. The implementer's is as detailed as the task needs:
    files, types and how to go about each step. It is folded away under "Details for the
    implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
    implemented before you approve the plan; you can also send it back with what should change,
@@ -69,8 +71,10 @@ the next is a document, never a memory.
    tests that every control has a name, that Tab reaches everything, and that the colours keep
    their contrast in both looks, computed from the colours. For each hot path it writes a test
    that counts the work (queries, files read, items touched), which is the same on any machine,
-   and measures the time before the change, on the base commit checked out beside the worktree,
-   and after it. Where the
+   through what is there already (a played runner, a wrapped connection, a handler that counts
+   calls) and without a counter added to the product for the test. It measures the time before
+   the change, on the base commit checked out beside the worktree, and after it only where the
+   analyst asked for that or the count went up. Where the
    change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
    that tries many sequences and shrinks a failing one to the shortest. Where the analysis
    names a file of a user interface (a `.razor`, `.axaml`, `.cshtml`, `.xaml`, `.html`, `.tsx`,
@@ -87,7 +91,10 @@ the next is a document, never a memory.
    ask leave like any other. Every picture it looks at to check its work goes into the folder
    of the run, never into the repository, listed with what it shows and what it checked: at
    most 20, of at most 2 MB each. They come with its answer, and in Meerkat a picture can be
-   answered to; what you write then goes to the implementer with the picture.
+   answered to; what you write then goes to the implementer with the picture. What it leaves
+   open says why: `[outside the task]`, `[needs a decision]` or `[could not be done]`. A point
+   left open without one of these it is asked once to fix before the review, so that a known
+   issue is what the run could not settle, not what it chose not to.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
    one is a blocking finding that names the rule. So is an acceptance criterion without a test
@@ -118,8 +125,9 @@ the next is a document, never a memory.
    then checks only what the implementer changed for them: whether each change does what its
    finding asked, and whether it breaks anything around it or one of the rules. Its blocking
    findings go back to the implementer as in any round, and count against `max_review_rounds`;
-   its minor ones go to the pull request. Where the implementer changes nothing for them, there
-   is nothing to review again.
+   its minor ones go to the pull request; a crash, an unhandled exception or lost data is
+   never minor there. Where the implementer changes nothing for them, there is nothing to
+   review again.
 4. **Report.** Writes the pull request from the journal of the run. Only three sections are
    visible, in this order: Changes, at most six bullets of one sentence, what the change does
    for its user first; Retest required, only the steps that need a person, such as the
@@ -130,7 +138,7 @@ the next is a document, never a memory.
    the tests still do not notice. Every item is one line, and there is no table. Below them
    cid folds what it counts itself, each fold with its result on its summary line, so that a
    bad result shows without opening it: "Acceptance criteria: 7 of 8 tested", with the test
-   of each; "Performance: 1 hot path, counted by a test", with the times before and after;
+   of each; "Performance: 1 hot path, counted by a test", with a time only where one was measured;
    "Checked automatically: 415 tests passed, 7 of 10 faults noticed, 1 of 2 scanners reported
    something", with what was built, tried and run (a scanner cid stopped after ten minutes or
    could not start counts as one that "did not finish", and the scanners count as the last review

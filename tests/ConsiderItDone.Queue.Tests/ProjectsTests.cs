@@ -427,35 +427,38 @@ public sealed class ProjectsTests : IDisposable
     }
 
     [Fact]
-    public async Task A_task_without_a_repository_asks_the_projects_once_and_one_with_a_repository_not_at_all()
+    public async Task A_task_with_a_repository_and_one_refused_for_its_form_do_not_read_the_projects()
+    {
+        await ShopAndWebAsync();
+
+        // Without the table, whatever reads it fails. So what these two read of it is counted as
+        // nothing, on any machine, through the table itself and without a counter in the product.
+        using (var connection = Running.Services.GetRequiredService<QueueStore>().Open())
+        using (var drop = QueueStore.Command(connection, "DROP TABLE projects"))
+        {
+            drop.ExecuteNonQuery();
+        }
+
+        Assert.Throws<SqliteException>(() => Running.Services.GetRequiredService<Projects>().Find("SHOP"));
+
+        // With a repository, as every sender of before.
+        var explicitly = await _http.PostAsync("/tasks", Body($$"""{ "repository": "{{Shop}}", "key": "SHOP-1", "title": "With the address" }"""));
+        Assert.Equal(HttpStatusCode.Created, explicitly.StatusCode);
+
+        // What is refused for its form.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PostAsync("/tasks", Body("""{ "key": "misc", "title": "No project" }"""))).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_task_finds_its_project_among_many_by_its_key_and_by_its_name()
     {
         for (var i = 0; i < 50; i++) await PutAsync($"P{i}", $"https://github.com/team/p{i}.git");
         await ShopAndWebAsync();
-        var projects = Running.Services.GetRequiredService<Projects>();
 
-        // With a repository, as every sender of before: the table is not read.
-        var start = projects.Statements;
-        var explicitly = await _http.PostAsync("/tasks", Body($$"""{ "repository": "{{Shop}}", "key": "SHOP-1", "title": "With the address" }"""));
-        Assert.Equal(HttpStatusCode.Created, explicitly.StatusCode);
-        Assert.Equal(0, projects.Statements - start);
-
-        // By its project or by its key: one lookup by the name, however many projects there are.
-        start = projects.Statements;
+        // One lookup by the name, which the test below shows goes by the index.
         Assert.Equal(HttpStatusCode.Created, (await _http.PostAsync("/tasks", Body("""{ "key": "SHOP-2", "title": "By its key" }"""))).StatusCode);
-        Assert.Equal(1, projects.Statements - start);
-        start = projects.Statements;
         Assert.Equal(HttpStatusCode.Created, (await _http.PostAsync("/tasks", Body("""{ "project": "WEB", "title": "By its project" }"""))).StatusCode);
-        Assert.Equal(1, projects.Statements - start);
-
-        // The whole table is read only to say what the server knows.
-        start = projects.Statements;
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _http.PostAsync("/tasks", Body("""{ "key": "CRM-1", "title": "Unknown" }"""))).StatusCode);
-        Assert.Equal(2, projects.Statements - start);
-
-        // What is refused for its form reads nothing.
-        start = projects.Statements;
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PostAsync("/tasks", Body("""{ "key": "misc", "title": "No project" }"""))).StatusCode);
-        Assert.Equal(0, projects.Statements - start);
     }
 
     [Fact]

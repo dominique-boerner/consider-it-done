@@ -134,7 +134,7 @@ public static partial class Texts
 
         if (HotPaths(analysis) is { Count: > 0 } hot)
         {
-            text.AppendLine("### Hot paths, each with how often or on how much it runs").AppendLine();
+            text.AppendLine("### Hot paths, each with what its work grows with").AppendLine();
             foreach (var path in hot) text.AppendLine(path);
             text.AppendLine();
         }
@@ -228,7 +228,7 @@ public static partial class Texts
                 + $"Protection: {OneLine(threat.Protection)}. Test: {OneLine(threat.Test)}")
             .ToList();
 
-    /// <summary>The hot paths with their names, "H1. …", each with how often or on how much it runs.</summary>
+    /// <summary>The hot paths with their names, "H1. …", each with what its work grows with.</summary>
     public static IReadOnlyList<string> HotPaths(AnalysisResult analysis) =>
         analysis.HotPaths.Where(path => path.Trim().Length > 0).Select((path, i) => $"H{i + 1}. {OneLine(path)}").ToList();
 
@@ -462,6 +462,26 @@ public static partial class Texts
                 : "Your work stopped before you returned your result: the program that ran you ended.")
         + "\n\nThe run has been taken up again where it stopped. What you changed so far is still in the worktree, "
         + "uncommitted; `git status` and `git diff` show it. Go on from where you stopped, and return your result when you are done.";
+
+    /// <summary>
+    /// The reasons a point the implementer leaves open may have, each at the start of its entry and in
+    /// English whatever language it writes in: what has none of them, it could have settled itself.
+    /// </summary>
+    public static readonly string[] OpenReasons = ["[outside the task]", "[needs a decision]", "[could not be done]"];
+
+    /// <summary>The points left open that begin with none of <see cref="OpenReasons"/>.</summary>
+    public static List<string> WithoutReason(IEnumerable<string> open) =>
+        [.. open.Where(point => point.Trim().Length > 0)
+            .Where(point => !OpenReasons.Any(reason => point.TrimStart(' ', '-', '*').StartsWith(reason, StringComparison.OrdinalIgnoreCase)))];
+
+    /// <summary>What the implementer is told of the points it left open without a reason, once.</summary>
+    public static string LeftOpenWithoutReason(IReadOnlyList<string> points) =>
+        "You left these points open without saying why:\n\n"
+        + string.Join('\n', points.Select(point => $"- {OneLine(point)}"))
+        + "\n\nWhat of them is inside the task and can be fixed, fix and test now, as you would have before answering. "
+        + "Leave open only what is outside the task, needs a decision of the user, or could not be done, and begin each such entry with "
+        + string.Join(", ", OpenReasons.Select(reason => $"`{reason}`"))
+        + ". Then return your whole result again: what you did before and what you did now, with `open_issues` as it stands now.";
 
     /// <summary>What the user asked for after the implementation, as the implementer reads it.</summary>
     public static string Conflicts(string target, IReadOnlyList<string> files) =>

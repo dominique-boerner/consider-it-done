@@ -1148,6 +1148,20 @@ public sealed class Pipeline
                 ct);
         }
 
+        // What it leaves open without saying why it could not settle it, it is asked once to settle:
+        // a known issue should be what the run could not do, not what it chose not to.
+        // One that changed nothing has said why in its summary; there is nothing to settle.
+        if (result.Question is not { Question.Length: > 0 }
+            && Texts.WithoutReason(result.OpenIssues) is { Count: > 0 } unsettled
+            && (await _git.LineAsync(ct, "status", "--porcelain")).Length > 0)
+        {
+            var again = await CallAsync<ImplementationResult>(
+                StageId.Implementation,
+                Writing("implementation", Texts.LeftOpenWithoutReason(unsettled), "implementation", session, resume: true),
+                ct);
+            result = Settled(result, again);
+        }
+
         _implementationSummary = result.Summary.Trim();
         _howToTest = result.HowToTest;
         _store.Write(_state.Id, "implementation.json", JsonSerializer.Serialize(result, Json.Indented));
@@ -1188,6 +1202,31 @@ public sealed class Pipeline
         }
 
         End(StageId.Implementation, StageStatus.Done);
+    }
+
+    /// <summary>
+    /// The result of the implementer after it was asked to settle what it left open: what it says now,
+    /// on top of what it said before, which it may leave out of its second answer.
+    /// </summary>
+    private static ImplementationResult Settled(ImplementationResult before, ImplementationResult now)
+    {
+        static List<string> Both(List<string> first, List<string> then) => [.. first.Concat(then).Where(line => line.Trim().Length > 0).Distinct()];
+        static string Newer(string first, string then) => then.Trim().Length > 0 ? then : first;
+        return new ImplementationResult
+        {
+            Summary = Newer(before.Summary, now.Summary),
+            CommitMessage = Newer(before.CommitMessage, now.CommitMessage),
+            Assumptions = Both(before.Assumptions, now.Assumptions),
+            Decisions = Both(before.Decisions, now.Decisions),
+            Deviations = Both(before.Deviations, now.Deviations),
+            Verification = Newer(before.Verification, now.Verification),
+            AcceptanceTests = [.. before.AcceptanceTests.Where(test => now.AcceptanceTests.All(other => other.Criterion != test.Criterion)), .. now.AcceptanceTests],
+            Measurements = now.Measurements.Count > 0 ? now.Measurements : before.Measurements,
+            Tried = Both(before.Tried, now.Tried),
+            BrokenByHand = Both(before.BrokenByHand, now.BrokenByHand),
+            HowToTest = now.HowToTest.Count > 0 ? now.HowToTest : before.HowToTest,
+            OpenIssues = now.OpenIssues,
+        };
     }
 
     /// <summary>

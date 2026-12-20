@@ -91,8 +91,11 @@ or because it could not be tried again; a fault whose code the fix removed, writ
 could not be tried again; a finding of the reviewer that was not fixed or that the
 implementer refused; a finding of the review of the fixes after the review, which was left for
 the pull request; a fix nobody reviewed; something that was meant to be done and is not. Not the
-criteria without a test: the pipeline names those. Empty where there is nothing; most runs have
-nothing.
+criteria without a test: the pipeline names those. Each item also says why it was not fixed: outside
+the task, needs a decision, or could not be done. A point the implementer left open begins with
+that reason in brackets; keep it. Where a known issue names its own fix and none of the three
+reasons, say plainly that it could have been fixed in this change. Empty where there is nothing;
+most runs have nothing.
 
 `tests`: the result of the last run of the whole suite, as the journal's `Verification` notes
 give it, in numbers and a few words, such as "415 tests passed" or "2 of 415 tests failed". It
