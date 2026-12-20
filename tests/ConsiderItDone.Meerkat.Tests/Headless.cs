@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -60,10 +61,16 @@ internal static class Headless
         Dispatcher.UIThread.RunJobs();
     }
 
+    /// <summary>
+    /// How long <see cref="Until"/> waits for what does happen, only later where the machine is busy, as a
+    /// shared runner of CI is. A longer time costs nothing where it happens.
+    /// </summary>
+    private static readonly TimeSpan AtMost = TimeSpan.FromSeconds(60);
+
     /// <summary>Waits for something the background work brings about, such as the next prompt of a run.</summary>
     public static async Task Until(Func<bool> condition, string what, Func<string?>? state = null)
     {
-        for (var waited = 0; waited < 15000; waited += 20)
+        for (var waiting = Stopwatch.StartNew(); waiting.Elapsed < AtMost;)
         {
             Settle();
             if (condition()) return;

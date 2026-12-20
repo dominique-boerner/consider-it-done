@@ -193,7 +193,7 @@ public sealed class PipelineQueueTests : PipelineTestBase
         var changed = 0;
         pipeline.Changed += _ => Interlocked.Increment(ref changed);
         var run = Task.Run(() => pipeline.RunAsync(_ct));
-        for (var waited = 0; waited < 10_000 && queue.Told.Count == 0; waited += 20) await Task.Delay(20);
+        await Waiting.UntilAsync(() => queue.Told.Count > 0, "the queue to be told");
         Assert.Equal("/tasks/t1/done", Assert.Single(queue.Told).Path);
 
         var published = _store.Load(state.Id)!;

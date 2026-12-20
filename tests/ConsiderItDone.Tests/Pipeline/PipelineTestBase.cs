@@ -596,7 +596,8 @@ public abstract class PipelineTestBase : IDisposable
 
         public Task<AgentResult> RunAsync(AgentRequest request, Action<string> onActivity, CancellationToken ct)
         {
-            Calls.Add(request);
+            // Under the lock a test takes that counts the calls while the run goes on, on a thread of its own.
+            lock (Calls) Calls.Add(request);
             onActivity($"working on {request.Name}");
             request.Said?.Invoke($"Looking at {request.Name}.");
             During?.Invoke(request);

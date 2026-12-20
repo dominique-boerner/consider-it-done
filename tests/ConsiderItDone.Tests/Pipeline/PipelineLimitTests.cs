@@ -1,5 +1,6 @@
 using ConsiderItDone.Core;
 using Microsoft.Extensions.Time.Testing;
+using static ConsiderItDone.Tests.Waiting;
 
 namespace ConsiderItDone.Tests;
 
@@ -15,7 +16,10 @@ public sealed class PipelineLimitTests : PipelineTestBase
         var resets = Start.AddHours(3);
         var agent = new FakeAgent { LimitOn = "implementation", LimitHit = new UsageLimit("session", resets) };
         var asked = new List<(string Name, DateTimeOffset At)>();
-        agent.During = request => asked.Add((request.Name, time.GetUtcNow()));
+        agent.During = request =>
+        {
+            lock (asked) asked.Add((request.Name, time.GetUtcNow()));
+        };
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
         var run = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state, time: time).RunAsync(_ct);
 
@@ -34,7 +38,10 @@ public sealed class PipelineLimitTests : PipelineTestBase
         // Other runs learn of it, and do not run into it again.
         Assert.Equal(("session", resets), _store.LoadUsage()!.ReachedAt(Start));
 
-        await AdvanceUntilAsync(time, () => asked.Count(call => call.Name == "implementation") == 2);
+        await AdvanceUntilAsync(time, () =>
+        {
+            lock (asked) return asked.Count(call => call.Name == "implementation") == 2;
+        });
         await run;
 
         // Nothing was asked of the implementer before the limit had started anew. It went on in its session, told why it stopped.
@@ -149,10 +156,10 @@ public sealed class PipelineLimitTests : PipelineTestBase
 
         // Continued too early: the implementer is refused once more, and the run waits again.
         pipeline.ContinueNow();
-        await UntilAsync(() => agent.Calls.Count(call => call.Name == "implementation") == 2, "the implementer to be asked again");
+        await UntilAsync(() => Asked(agent, "implementation") == 2, "the implementer to be asked again");
         await UntilAsync(() => state.Limit is not null, "the run to wait again");
         await Task.Delay(200);
-        Assert.Equal(2, agent.Calls.Count(call => call.Name == "implementation"));
+        Assert.Equal(2, Asked(agent, "implementation"));
         Assert.Equal(RunStatus.Running, state.Status);
 
         await AdvanceUntilAsync(time, () => run.IsCompleted);
@@ -179,14 +186,10 @@ public sealed class PipelineLimitTests : PipelineTestBase
         Assert.Null(_store.Load(state.Id)!.Limit);
     }
 
-    private static async Task UntilAsync(Func<bool> condition, string what)
+    /// <summary>How often the agent was asked for this, counted under the lock it adds a call under: the run asks it on a thread of its own.</summary>
+    private static int Asked(FakeAgent agent, string name)
     {
-        var waiting = System.Diagnostics.Stopwatch.StartNew();
-        while (!condition())
-        {
-            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(20), $"Waited in vain for {what}.");
-            await Task.Delay(10);
-        }
+        lock (agent.Calls) return agent.Calls.Count(call => call.Name == name);
     }
 
     /// <summary>
@@ -198,7 +201,7 @@ public sealed class PipelineLimitTests : PipelineTestBase
         var waiting = System.Diagnostics.Stopwatch.StartNew();
         while (!happened())
         {
-            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(20), "The run did not go on.");
+            Assert.True(waiting.Elapsed < Waiting.AtMost, "The run did not go on.");
             time.Advance(TimeSpan.FromMinutes(5));
             await Task.Delay(10);
         }

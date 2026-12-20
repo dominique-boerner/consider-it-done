@@ -683,6 +683,9 @@ public sealed class PagesTests : IDisposable
     public void Whatever_is_pressed_in_whatever_order_at_most_one_panel_is_open_and_each_button_says_whether_its_own_is()
     {
         FourRuns();
+        // Only the presses draw this page: an element missing after one is a fault, and each sample CsCheck
+        // tries for the smallest that fails finds it in the time Act took before, not after a minute.
+        var briefly = TimeSpan.FromSeconds(2);
         Gen.Enum<Press>().Array[1, 16].Sample(presses =>
         {
             using var pages = Pages(Alex);
@@ -693,28 +696,28 @@ public sealed class PagesTests : IDisposable
                 switch (press)
                 {
                     case Press.Runs:
-                        Act(() => page.Find("#runs-open").Click());
+                        Act(() => page.Find("#runs-open").Click(), briefly);
                         open = open == "runs" ? "" : "runs";
                         break;
                     case Press.Bell:
-                        Act(() => page.Find("#bell").Click());
+                        Act(() => page.Find("#bell").Click(), briefly);
                         open = open == "bell" ? "" : "bell";
                         break;
                     case Press.Me:
-                        Act(() => page.Find("#me-open").Click());
+                        Act(() => page.Find("#me-open").Click(), briefly);
                         open = open == "me" ? "" : "me";
                         break;
                     case Press.Escape:
-                        Act(() => page.Find(open == "runs" ? "#runs-close" : "#bell").KeyDown(Escape));
+                        Act(() => page.Find(open == "runs" ? "#runs-close" : "#bell").KeyDown(Escape), briefly);
                         open = "";
                         break;
                     // Beside a panel there is something to tap only while one is open.
                     case Press.Beside when open.Length > 0:
-                        Act(() => page.Find(".backdrop").Click());
+                        Act(() => page.Find(".backdrop").Click(), briefly);
                         open = "";
                         break;
                     case Press.Pick when open is "runs" or "bell":
-                        Act(() => page.Find(open == "runs" ? "#side .run" : "#notifications .run").Click());
+                        Act(() => page.Find(open == "runs" ? "#side .run" : "#notifications .run").Click(), briefly);
                         open = "";
                         break;
                 }
