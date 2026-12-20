@@ -4,6 +4,7 @@
 @inherits LivePage
 @inject Statistics Kept
 @inject IJSRuntime Script
+@inject TaskImages Images
 
 <PageTitle>cid</PageTitle>
 
@@ -33,13 +34,36 @@
 
             <h2 class="ask">What should be done?</h2>
 
-            <div class="glow compose" data-spin="@(_sending ? "true" : "false")">
+            <div class="glow compose" data-images="images" data-spin="@(_sending ? "true" : "false")">
                 <canvas class="glow-light" aria-hidden="true"></canvas>
                 <textarea id="task" class="grows" rows="4" placeholder="Describe a change, or paste an issue." aria-label="The task"
                           @bind="_text" @bind:event="oninput" @onkeydown="OnKey"></textarea>
+                @if (_draft is { Images.Count: > 0 } draft)
+                {
+                    <ul class="attached" id="attached" aria-label="Attached images">
+                        @foreach (var image in draft.Images)
+                        {
+                            <li @key="image">
+                                @if (_previews.GetValueOrDefault(image) is { } preview)
+                                {
+                                    <img src="@preview" alt="" />
+                                }
+                                else
+                                {
+                                    <span class="icon" aria-hidden="true">@RunLines.Attach</span>
+                                }
+                                <span class="name">@image.Name</span>
+                                <span class="size">@Weight(image.Size)</span>
+                                <button type="button" class="bare" aria-label="@($"Remove {image.Name}")" title="@($"Remove {image.Name}")" @onclick="() => Detach(image)"><span class="icon" aria-hidden="true">@RunLines.Cross</span></button>
+                            </li>
+                        }
+                    </ul>
+                }
                 <div class="bar">
-                    <button type="button" class="bare clip" id="attach" disabled aria-label="Attach an image: not possible for a task written here yet"
-                            title="Images cannot be attached to a task written here yet"><span class="icon" aria-hidden="true">@RunLines.Attach</span></button>
+                    @* The file field is the one way an image comes in: the paperclip presses it, and what is pasted or dropped is handed to it by the script. *@
+                    <InputFile id="images" class="sr" multiple accept="image/png,image/jpeg,image/gif,image/webp" tabindex="-1" aria-hidden="true" OnChange="AttachAsync" />
+                    <button type="button" class="bare clip" id="attach" aria-label="Attach images" title="@($"Attach images: {Attachments.Kinds}, up to 10 MB each. Or paste one, or drop it here.")"
+                            onclick="document.getElementById('images').click()"><span class="icon" aria-hidden="true">@RunLines.Attach</span></button>
                     <Choice Id="repository" Class="pick" Label="The repository the task is for" Icon="@RunLines.Folder" Empty="No repository" NoneFound="No repository matches."
                             Options="Repositories" Searchable="@(View.Repositories.Count > 8)" @bind-Value="_repository" />
                     <span class="muted hint">Ctrl+Enter sends</span>
@@ -47,6 +71,11 @@
                             disabled="@(!CanSend)" @onclick="SendAsync"><span class="icon" aria-hidden="true">@RunLines.Send</span></button>
                 </div>
             </div>
+
+            @if (_refused.Count > 0)
+            {
+                <p id="refused" class="said-line bad" role="alert">@string.Join(" ", _refused)</p>
+            }
 
             @if (_said.Length > 0)
             {
@@ -92,6 +121,10 @@ cid runner</code></pre>
                                     <span class="meta">
                                         <span>@Repository(task)</span>
                                         <span>@RunLines.Ago(task.CreatedAt, Time.GetUtcNow()) in queue</span>
+                                        @if (task.Images.Count > 0)
+                                        {
+                                            <span class="images" title="@(task.Images.Count == 1 ? "1 image" : $"{task.Images.Count} images")"><span class="icon" aria-hidden="true">@RunLines.Attach</span><span class="sr">Images: </span>@task.Images.Count</span>
+                                        }
                                         @if (RunLines.Link(task.Link) is { } link)
                                         {
                                             <a href="@link" target="_blank" rel="noopener noreferrer">Open link</a>
@@ -245,6 +278,26 @@ cid runner</code></pre>
         if (title.Length > 120) (title, rest) = (title[..117] + "…", text);
 
         var added = Store.Add(_repository, title, rest, "", null);
+        if (_draft is { Images.Count: > 0 } draft)
+        {
+            try
+            {
+                // Before it is anyone's: the machine that takes it finds its images there.
+                Images.Keep(added.Task.Id, draft);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Store.Remove(added.Task.Id, force: false);
+                Say($"The images could not be kept with the task, so it was not sent: {e.Message}", bad: true);
+                Read();
+                return Task.CompletedTask;
+            }
+        }
+
+        _draft?.Dispose();
+        _draft = null;
+        _previews.Clear();
+        _refused = [];
         var assigned = Store.Assign(added.Task.Id, me);
         if (assigned is not { Accepted: true })
         {
@@ -260,6 +313,82 @@ cid runner</code></pre>
 
         Read();
         return Task.CompletedTask;
+    }
+
+    /// <summary>The images of the task that is being written, kept on the server until it is sent or the page is left.</summary>
+    private TaskImages.Draft? _draft;
+
+    /// <summary>Where the browser shows each of them from, for the small picture beside its name.</summary>
+    private readonly Dictionary<QueueImage, string> _previews = [];
+
+    /// <summary>Why files were not attached, a sentence each.</summary>
+    private List<string> _refused = [];
+
+    /// <summary>Files chosen with the paperclip, pasted or dropped: each is checked here, whatever the browser says it is.</summary>
+    private async Task AttachAsync(InputFileChangeEventArgs chosen)
+    {
+        _refused = [];
+        IReadOnlyList<IBrowserFile> files;
+        try
+        {
+            files = chosen.GetMultipleFiles(100);
+        }
+        catch (InvalidOperationException)
+        {
+            _refused = [TaskImages.TooMany];
+            return;
+        }
+
+        string?[] previews = [];
+        try
+        {
+            previews = await Script.InvokeAsync<string?[]?>("cid.previews", "images") ?? [];
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // Without them an image shows by its name alone.
+        }
+
+        _draft ??= Images.Begin();
+        for (var index = 0; index < files.Count; index++)
+        {
+            var file = files[index];
+            var refused = await Images.AddAsync(_draft, file.Name, file.Size, () => file.OpenReadStream(TaskImages.Largest + 1));
+            if (refused is not null)
+            {
+                if (!_refused.Contains(refused)) _refused.Add(refused);
+            }
+            else if (index < previews.Length && previews[index] is { } preview && preview.StartsWith("blob:", StringComparison.Ordinal))
+            {
+                _previews[_draft.Images[^1]] = preview;
+            }
+        }
+
+        try
+        {
+            // So that the same file can be chosen again after it was removed.
+            await Script.InvokeVoidAsync("cid.chosen", "images");
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+        }
+    }
+
+    private void Detach(QueueImage image)
+    {
+        _draft?.Remove(image);
+        _previews.Remove(image);
+        _refused = [];
+    }
+
+    private static string Weight(long bytes) => bytes >= 1024 * 1024
+        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / (1024.0 * 1024.0):0.#} MB")
+        : $"{Math.Max(1, (bytes + 512) / 1024)} KB";
+
+    public override void Dispose()
+    {
+        _draft?.Dispose();
+        base.Dispose();
     }
 
     private async Task SpinAsync()

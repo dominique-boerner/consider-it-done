@@ -37,6 +37,7 @@ builder.Services.AddOptions<Microsoft.AspNetCore.DataProtection.KeyManagement.Ke
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Machines>();
 builder.Services.AddSingleton<Projects>();
+builder.Services.AddSingleton<TaskImages>();
 builder.Services.AddSingleton<Statistics>();
 builder.Services.AddSingleton<Runners>();
 // What a runner says of a run, with its plan and its findings, is larger than the 32 KB a message may have by default.
@@ -82,6 +83,7 @@ foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", p
 var machines = app.Services.GetRequiredService<Machines>();
 var runners = app.Services.GetRequiredService<Runners>();
 var projects = app.Services.GetRequiredService<Projects>();
+var images = app.Services.GetRequiredService<TaskImages>();
 
 // Every request to the API brings a token: as a header, or in the address, for a tool that cannot
 // set headers. It is the token of the team, or the one a developer's machine got with cid login:
@@ -135,6 +137,21 @@ app.MapGet("/tasks", (HttpRequest request) =>
 });
 
 app.MapGet("/tasks/{id}", (string id) => store.Get(id) is { } task ? Program.Json(task) : Program.NotFound(id));
+
+// One image of a task, for whoever may work it: the token of the team, or the machine of the
+// developer it is assigned to or taken by, and any machine while it is nobody's. It is served as
+// the kind of image its name says, which was checked against its bytes when it came, and never as
+// anything a browser would run.
+app.MapGet("/tasks/{id}/images/{name}", (string id, string name, HttpRequest request) =>
+{
+    if (store.Get(id) is not { } task) return Program.NotFound(id);
+    var theirs = Program.Person(request) is not { } person || task.Person is not { } whose || whose == person.Id;
+    if (!theirs || images.PathOf(task, name) is not { } path)
+        return Program.Json(Program.Error($"The task {id} has no such image."), StatusCodes.Status404NotFound);
+
+    request.HttpContext.Response.Headers.XContentTypeOptions = "nosniff";
+    return Results.File(path, TaskImages.ContentType(name));
+});
 
 // The one way a task comes in: by hand, or from any tool that can send a request. One task per key:
 // while a task of the repository has the key and is open or taken, a POST of it is answered with that one.

@@ -204,6 +204,16 @@
             const hour = new Date().getHours();
             element.textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
         },
+        // Where the browser shows the files last chosen in a file field from, for their small pictures, in the order of the files.
+        previews(id) {
+            const field = document.getElementById(id);
+            return field && field.cidPreviews ? field.cidPreviews : [];
+        },
+        // The page has read what was chosen: the field is emptied, so that the same file can be chosen again.
+        chosen(id) {
+            const field = document.getElementById(id);
+            if (field) field.value = '';
+        },
         // The title of the tab, which carries the number of runs that need their user.
         title(text) {
             if (typeof text === 'string' && document.title !== text) document.title = text;
@@ -291,6 +301,45 @@
             if (button && lost) button.focus();
         },
     };
+
+    // Images for a text field: chosen with its paperclip, pasted into it or dropped onto it. All three
+    // go through the file field its frame names, so that the page gets them in one way. What is an
+    // image is decided by the server; here only the small pictures are made.
+    const pictures = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+    const hand = (frame, files, pasted) => {
+        const field = frame && document.getElementById(frame.dataset.images);
+        if (!(field instanceof HTMLInputElement) || files.length === 0) return false;
+        const given = new DataTransfer();
+        for (const file of files) {
+            // An image from the clipboard has no name of its own: the server numbers it.
+            const nameless = pasted && (!file.name || /^image\.\w+$/i.test(file.name));
+            given.items.add(nameless ? new File([file], `pasted.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: file.type }) : file);
+        }
+        field.files = given.files;
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+    };
+    document.addEventListener('change', event => {
+        const field = event.target;
+        if (!(field instanceof HTMLInputElement) || field.type !== 'file' || !field.id || !document.querySelector(`[data-images="${CSS.escape(field.id)}"]`)) return;
+        field.cidPreviews = [...field.files].map(file => pictures.includes(file.type) ? URL.createObjectURL(file) : null);
+    }, true);
+    document.addEventListener('paste', event => {
+        const frame = event.target instanceof Element ? event.target.closest('[data-images]') : null;
+        const files = [...(event.clipboardData ? event.clipboardData.files : [])];
+        if (frame && files.length > 0 && hand(frame, files, true)) event.preventDefault();
+    });
+    document.addEventListener('dragover', event => {
+        const frame = event.target instanceof Element ? event.target.closest('[data-images]') : null;
+        if (frame && event.dataTransfer && [...event.dataTransfer.types].includes('Files')) event.preventDefault();
+    });
+    document.addEventListener('drop', event => {
+        const frame = event.target instanceof Element ? event.target.closest('[data-images]') : null;
+        const files = [...(event.dataTransfer ? event.dataTransfer.files : [])];
+        if (!frame || files.length === 0) return;
+        event.preventDefault();
+        hand(frame, files, false);
+    });
 
     // An open popover of a choice stays at its button while the page scrolls or the window changes.
     const replace = () => { for (const pop of document.querySelectorAll('.choice .pop')) if (pop.cidPlace) pop.cidPlace(); };

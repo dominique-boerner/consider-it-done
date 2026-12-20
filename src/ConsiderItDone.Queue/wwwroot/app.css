@@ -332,6 +332,17 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .compose .bar { display: flex; align-items: center; gap: 18px; padding: 6px 26px 22px 26px; color: var(--muted); }
 .compose .bar .icon { font-size: 19px; }
 .compose .clip { padding: 4px; margin: -4px; }
+/* The images attached to what is being written: a small picture, the name, the size, and a button that removes it. */
+.attached { position: relative; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0 24px 12px; }
+.attached li { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 4px 4px 4px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--card) 70%, transparent); font-size: 13px; }
+.attached img, .attached li > .icon { flex: none; width: 36px; height: 36px; border-radius: 6px; object-fit: cover; }
+.attached li > .icon { display: grid; place-items: center; color: var(--muted); background: var(--hover); }
+.attached .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.attached .size { flex: none; color: var(--muted); font-size: 12px; }
+.attached button { flex: none; width: 28px; height: 28px; border-radius: 7px; color: var(--muted); }
+.attached button:hover { color: var(--text); background: var(--hover); }
+.task .meta .images { display: inline-flex; align-items: center; gap: 4px; }
+.task .meta .images .icon { font-size: 12px; }
 /* One of several, chosen from a popover drawn as the pages are: the button shows the choice, the popover its rows. */
 .choice { position: relative; display: inline-flex; min-width: 0; }
 .choice > button { min-width: 0; max-width: 100%; gap: 10px; padding: 2px 0; border: none; background: none; color: inherit; font: inherit; border-radius: 6px; }

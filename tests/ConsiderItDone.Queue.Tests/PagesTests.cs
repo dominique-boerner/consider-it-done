@@ -148,6 +148,7 @@ public sealed class PagesTests : IDisposable
         pages.Services.AddSingleton(Runners);
         pages.Services.AddSingleton(Store);
         pages.Services.AddSingleton(Kept);
+        pages.Services.AddSingleton(_server.Services.GetRequiredService<TaskImages>());
         pages.Services.AddSingleton(_server.Services.GetRequiredService<Machines>());
         pages.Services.AddSingleton(TimeProvider.System);
         pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(SignIn.Principal(person).Claims.ToArray());
@@ -517,6 +518,91 @@ public sealed class PagesTests : IDisposable
         var button = pages.Render<Home>().Find("#repository");
 
         Assert.Equal(("No repository", "The repository the task is for: No repository", true), (button.QuerySelector(".name")!.TextContent, button.GetAttribute("aria-label"), button.HasAttribute("disabled")));
+    }
+
+    private static InputFileContent Picture(string name, byte[]? bytes = null) =>
+        InputFileContent.CreateFromBinary(bytes ?? TaskImagesTests.Png(), name);
+
+    [Fact]
+    public void A_task_written_with_images_is_in_the_queue_with_them_and_its_card_counts_them()
+    {
+        Runner(Alex, Shop);
+        using var pages = Pages(Alex);
+        pages.JSInterop.Setup<string?[]?>("cid.previews", "images").SetResult(["blob:http://localhost/one", "javascript:alert(1)"]);
+        var page = pages.Render<Home>();
+
+        // The paperclip is a button with a name, and no longer switched off; the file field takes the four kinds, several at once.
+        var clip = page.Find("#attach");
+        Assert.Equal(("BUTTON", "Attach images", false), (clip.TagName, clip.GetAttribute("aria-label"), clip.HasAttribute("disabled")));
+        Assert.DoesNotContain("cannot", clip.GetAttribute("title"));
+        var field = page.Find("#images");
+        Assert.Equal(("file", "image/png,image/jpeg,image/gif,image/webp", true), (field.GetAttribute("type"), field.GetAttribute("accept"), field.HasAttribute("multiple")));
+        Assert.Equal("images", page.Find(".compose").GetAttribute("data-images"));
+        Assert.Empty(page.FindAll("#attached"));
+
+        page.FindComponent<Microsoft.AspNetCore.Components.Forms.InputFile>().UploadFiles(Picture("mockup.png", TaskImagesTests.Png(2048)), Picture("bug.png"));
+
+        // Each shows with its name, its size and a button that removes it, before anything is sent.
+        page.WaitForAssertion(() => Assert.Equal(2, page.FindAll("#attached li").Count));
+        Assert.Equal("Attached images", page.Find("#attached").GetAttribute("aria-label"));
+        Assert.Equal(["mockup.png|2 KB|Remove mockup.png", "bug.png|1 KB|Remove bug.png"],
+            page.FindAll("#attached li").Select(item => $"{item.QuerySelector(".name")!.TextContent}|{item.QuerySelector(".size")!.TextContent}|{item.QuerySelector("button")!.GetAttribute("aria-label")}"));
+        // The small picture comes from the browser's own address of the file, and from nothing else it says.
+        Assert.Equal("blob:http://localhost/one", page.Find("#attached li:first-child img").GetAttribute("src"));
+        Assert.Empty(page.FindAll("#attached li:last-child img"));
+        Assert.Empty(Store.List());
+
+        // One more, and one taken away again.
+        page.FindComponent<Microsoft.AspNetCore.Components.Forms.InputFile>().UploadFiles(Picture("wrong.png"));
+        page.WaitForAssertion(() => Assert.Equal(3, page.FindAll("#attached li").Count));
+        Act(() => page.Find("button[aria-label='Remove wrong.png']").Click());
+        Assert.Equal(["mockup.png", "bug.png"], page.FindAll("#attached .name").Select(name => name.TextContent));
+
+        Act(() => page.Find("#task").Input("Add a greeting"));
+        Act(() => page.Find("#send").Click());
+
+        var task = Assert.Single(Store.List());
+        Assert.Equal(["mockup.png:2048", "bug.png:64"], task.Images.Select(image => $"{image.Name}:{image.Size}"));
+        Assert.Equal((QueueTaskStatus.Assigned, Alex.Id), (task.Status, task.Person));
+        Assert.Equal(["bug.png", "mockup.png"], Directory.GetFiles(Store.ImagesFolder(task.Id)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(TaskImagesTests.Png(2048), File.ReadAllBytes(Path.Combine(Store.ImagesFolder(task.Id), "mockup.png")));
+        // The field is empty again, and the card of the task has a paperclip with their number.
+        Assert.Empty(page.FindAll("#attached"));
+        page.WaitForAssertion(() => Assert.EndsWith("Images: 2", page.Find($"#task-{task.Id} .meta .images").TextContent));
+        Assert.Equal("2 images", page.Find($"#task-{task.Id} .meta .images").GetAttribute("title"));
+
+        // The next task has none.
+        Act(() => page.Find("#task").Input("Say hello"));
+        Act(() => page.Find("#send").Click());
+        Assert.Empty(Store.List()[1].Images);
+    }
+
+    [Fact]
+    public void What_is_not_an_image_too_large_or_one_too_many_is_refused_with_a_sentence_that_is_told()
+    {
+        Runner(Alex, Shop);
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+        var field = page.FindComponent<Microsoft.AspNetCore.Components.Forms.InputFile>();
+
+        field.UploadFiles(Picture("photo.bmp"), Picture("x.png", System.Text.Encoding.UTF8.GetBytes("only text")), Picture("good.png"));
+
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("#refused")));
+        Assert.Equal("alert", page.Find("#refused").GetAttribute("role"));
+        Assert.Equal("'photo.bmp' is not an image the agents can look at: PNG, JPEG, GIF or WebP. 'x.png' is not an image the agents can look at: PNG, JPEG, GIF or WebP.", page.Find("#refused").TextContent);
+        Assert.Equal("good.png", Assert.Single(page.FindAll("#attached .name")).TextContent);
+
+        // Over 10 MB.
+        field.UploadFiles(Picture("large.png", TaskImagesTests.Png((int)TaskImages.Largest + 1)));
+        page.WaitForAssertion(() => Assert.Equal("'large.png' is larger than 10 MB.", page.Find("#refused").TextContent));
+
+        // Ten are taken; the eleventh is not, and what was said goes with the next that is taken.
+        field.UploadFiles([.. Enumerable.Range(2, 10).Select(number => Picture($"more-{number}.png"))]);
+        page.WaitForAssertion(() => Assert.Equal("At most 10 images can be attached.", page.Find("#refused").TextContent));
+        Assert.Equal(10, page.FindAll("#attached li").Count);
+        Act(() => page.Find("button[aria-label='Remove good.png']").Click());
+        Assert.Empty(page.FindAll("#refused"));
+        Assert.Equal(9, page.FindAll("#attached li").Count);
     }
 
     /// <summary>The title the page told the browser to show in the tab last.</summary>
