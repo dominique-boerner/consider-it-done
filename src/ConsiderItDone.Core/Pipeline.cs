@@ -905,8 +905,18 @@ public sealed class Pipeline
         {
             // Other runs and other people push while this one works: the review sees the change as
             // it would be merged now.
+            // What the user wrote once the review had ended is done first. Where the implementer changed
+            // nothing for it, such as for a question or for a change to the text of the pull request,
+            // the change is still the one that was reviewed: it is not reviewed again.
+            var asIs = false;
+            if (from == FinishFrom.CatchingUp && Inbox.HasMail && _state.Stage(StageId.Review).Status == StageStatus.Done)
+            {
+                if (await RequestsAsync(ct)) ReopenTheEnd();
+                else asIs = true;
+            }
+
             if (from == FinishFrom.CatchingUp) await CatchUpAsync(ct);
-            if (from <= FinishFrom.Review)
+            if (from <= FinishFrom.Review && !(asIs && _resolved is null && !Inbox.HasMail))
             {
                 await ReviewAsync(requirements, unnoticed, ct, escalated);
                 unnoticed = [];
