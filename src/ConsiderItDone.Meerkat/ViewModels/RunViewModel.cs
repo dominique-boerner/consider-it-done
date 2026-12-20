@@ -725,14 +725,17 @@ public sealed partial class RunViewModel : Observable
     /// <summary>Title and text as Markdown, for the clipboard: to paste into a ticket or a message.</summary>
     public string PrText => PrTitle.Length > 0 ? $"# {PrTitle}\n\n{Report}\n" : Report + "\n";
 
-    /// <summary>What the reporter wrote, without the journal the pipeline folds in below it: that is the history.</summary>
+    /// <summary>
+    /// The pull request as GitHub shows it with its folds closed: the report, and of each fold its
+    /// summary line. The journal the pipeline folds in last is left out: that is the history.
+    /// </summary>
     public string Report
     {
         get
         {
             var body = PrBody.ReplaceLineEndings("\n");
             var details = body.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal);
-            return (details < 0 ? body : body[..details]).Trim();
+            return PullRequestText.Visible(details < 0 ? body : body[..details]).Trim();
         }
     }
 

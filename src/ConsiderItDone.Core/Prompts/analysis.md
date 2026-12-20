@@ -79,11 +79,14 @@ you leave out of the user's part is not lost: it goes into the notes.
   that tries the attack and shows that the protection holds. They are named T1, T2 and so on for
   you, in this order. A change to texts, to the layout of a page or to code that takes nothing
   from outside has none: do not invent one.
-- `hot_paths`: empty as a rule. Only where the change touches code that runs often or on much
-  data: per tick of a timer, per request, per item of a list that grows, on every file of a
-  folder. One line each, with the code and how often or on how much it runs, such as "listing
-  the tasks of the queue, on every request, over all tasks". They are named H1, H2 and so on for
-  you, in this order. Code that runs once, at start or on a click, has none.
+- `hot_paths`: empty as a rule, and "none" is a good answer. A hot path is code whose work
+  grows with the amount of data (rows, runs, files, requests at once), or that runs per item
+  inside a loop or per request of many. One line each, with the code and what its work grows
+  with, such as "listing the tasks of the queue, on every request, over all tasks". Code that
+  runs once per action of a user, or once a minute over a handful of items, is not a hot path,
+  and neither is code that runs once at start. Only where the time itself matters and counting
+  the work cannot show it, end the line with "measure the time". They are named H1, H2 and so
+  on for you, in this order.
 - `accessibility`: empty unless the change touches a user interface (a page, a component, a
   window, a dialog). Then one line per criterion of WCAG 2.1 level AA it affects, with how it
   will be checked: "1.4.3 Contrast: the colours of the new label keep 4.5:1 in the light and the

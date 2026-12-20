@@ -346,6 +346,14 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("Acceptance criterion A1 is tested by tests/GreetingTests.cs: Says_hello", journal);
         Assert.Contains("Acceptance criterion A2 has no test: needs an editor on a display", journal);
         Assert.Contains("Acceptance criterion A2 has no test: needs an editor on a display", agent.Calls.Single(call => call.Name == "report").Prompt);
+
+        // The pull request folds them, each with the latest word of the journal on it.
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md")).ReplaceLineEndings("\n");
+        Assert.Contains(
+            "<details><summary>Acceptance criteria: 1 of 2 tested</summary>\n\n"
+            + "- A1. When the run is done, then greeting.txt says hello: tested by tests/GreetingTests.cs: Says_hello\n"
+            + "- A2. When greeting.txt is opened in an editor, then it shows one line: no test, needs an editor on a display\n\n</details>",
+            text);
     }
 
     [Fact]
@@ -374,7 +382,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("`acceptance_tests`: where you added or changed the test that proves an acceptance criterion", Flat("fix"));
         Assert.Contains("Such a finding is `blocking`, and names the criterion.", Flat("review"));
         var report = Flat("report");
-        Assert.Contains("`## Acceptance criteria`: only where the requirements have criteria, threats or criteria of accessibility", report);
+        Assert.Contains("It also names each criterion, threat, criterion of accessibility and hot path without a test under Known issues itself. Do not list any of these again.", report);
         Assert.Contains("Where the requirements have acceptance criteria, that is the criteria without a test, each with why it needs a person, and nothing else.", report);
         Assert.Contains("\"acceptance\"", Schemas.Analysis);
         Assert.Contains("\"acceptance_tests\"", Schemas.Implementation);
@@ -469,7 +477,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
         Assert.Contains("Hot paths:\n" + hot, plan);
         var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
-        Assert.Contains("### Hot paths, each with how often or on how much it runs\n\n" + hot, requirements);
+        Assert.Contains("### Hot paths, each with what its work grows with\n\n" + hot, requirements);
 
         // The implementer is told the base commit to measure before on, beside its worktree.
         var implementation = Regex.Replace(agent.Calls.First(call => call.Name == "implementation").Prompt, @"\s+", " ");
@@ -481,22 +489,73 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         const string measured = "Measured listing 1000 greetings: 120 ms before, 8 ms after (the median of 20 calls of greet --list on 1000 files)";
         Assert.Contains(measured, _store.ReadJournal(state.Id).Select(entry => entry.Text));
         Assert.Contains("Hot path H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once", _store.ReadJournal(state.Id).Select(entry => entry.Text));
-        Assert.Contains(measured, agent.Calls.Single(call => call.Name == "report").Prompt);
+        Assert.Contains(": " + measured, agent.Calls.Single(call => call.Name == "report").Prompt);
+
+        // The pull request folds the hot path with its test and the times, without a table.
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md")).ReplaceLineEndings("\n");
+        Assert.Contains(
+            "<details><summary>Performance: 1 hot path, counted by a test</summary>\n\n"
+            + "- H1. Listing the greetings, on every request, over all greetings: tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once\n"
+            + $"- {measured}\n\n</details>",
+            text);
+    }
+
+    [Fact]
+    public async Task A_hot_path_whose_time_was_not_measured_goes_to_the_reporter_as_its_test_alone_and_a_run_without_one_as_nothing()
+    {
+        const string counted = "Hot path H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once";
+        var agent = new FakeAgent
+        {
+            HotPaths = ["Listing the greetings, on every request, over all greetings"],
+            AcceptanceTests = [new AcceptanceTest { Criterion = "H1", Test = "tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once" }],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // One line for the hot path, and no time: nothing was measured, so there is nothing for a table.
+        Assert.Equal(RunStatus.Done, state.Status);
+        var journal = _store.ReadJournal(state.Id).Select(entry => entry.Text).ToList();
+        Assert.Single(journal, text => text == counted);
+        Assert.DoesNotContain(journal, text => text.StartsWith(Texts.MeasuredPrefix, StringComparison.Ordinal));
+        var report = agent.Calls.Single(call => call.Name == "report").Prompt;
+        Assert.Contains(counted, report);
+        Assert.DoesNotContain(": " + Texts.MeasuredPrefix, report);
+
+        // Without a hot path the reporter is given none, and so writes no section on performance.
+        var none = new FakeAgent();
+        var plain = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), none, new ScriptedUser(), plain).RunAsync(_ct);
+        Assert.Equal(RunStatus.Done, plain.Status);
+        Assert.DoesNotContain("Hot path H", none.Calls.Single(call => call.Name == "report").Prompt);
+        Assert.DoesNotContain(_store.ReadJournal(plain.Id), entry => entry.Text.StartsWith(Texts.MeasuredPrefix, StringComparison.Ordinal));
+
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md")).ReplaceLineEndings("\n");
+        Assert.Contains(
+            "<details><summary>Performance: 1 hot path, counted by a test</summary>\n\n"
+            + "- H1. Listing the greetings, on every request, over all greetings: tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once\n\n</details>",
+            text);
+        Assert.DoesNotContain("Performance:", File.ReadAllText(_store.FilePath(plain.Id, "pr.md")));
     }
 
     [Fact]
     public void The_agents_are_asked_for_the_hot_paths_a_test_that_counts_the_work_the_times_and_a_look_at_cost()
     {
         static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
-        Assert.Contains("`hot_paths`: empty as a rule. Only where the change touches code that runs often or on much data", Flat("analysis"));
+        var analysis = Flat("analysis");
+        Assert.Contains("`hot_paths`: empty as a rule, and \"none\" is a good answer. A hot path is code whose work grows with the amount of data (rows, runs, files, requests at once), or that runs per item inside a loop or per request of many.", analysis);
+        Assert.Contains("Code that runs once per action of a user, or once a minute over a handful of items, is not a hot path", analysis);
         var implementation = Flat("implementation");
         Assert.Contains("For each hot path of the requirements (H1, H2, …), write a test that counts the work", implementation);
         Assert.Contains("No test with a limit on the time", implementation);
-        Assert.Contains("`measurements`: one per hot path", implementation);
+        Assert.Contains("Add no counter to the code of the product only so that a test can read it.", implementation);
+        Assert.Contains("Measure the time before and after your change only where the hot path says \"measure the time\", or where the count of the work went up with your change", implementation);
+        Assert.Contains("`measurements`: only for a hot path whose time you measured", implementation);
         var review = Flat("review");
         Assert.Contains("a hot path without a test that counts its work.", review);
         Assert.Contains("Such a finding names the size at which it hurts", review);
-        Assert.Contains("`## Performance`: only where the requirements have hot paths", Flat("report"));
+        Assert.Contains("A counter, a flag or a hook added to the code of the product only so that a test can read it is a finding too", review);
+        Assert.Contains("the hot paths with the test that counts their work and the times measured", Flat("report"));
         Assert.Contains("\"hot_paths\"", Schemas.Analysis);
         Assert.Contains("\"measurements\"", Schemas.Implementation);
     }
@@ -609,7 +668,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("injection (into a shell, SQL, a script, a page or the prompt of an agent)", review);
         Assert.Contains("Such a finding names the concrete input that does harm, and is `blocking`.", review);
         Assert.Contains("So is a threat of the requirements without a test that tries the attack,", review);
-        Assert.Contains("Where the journal has `Security scan` notes, the line also says which scanners ran and what they found.", Flat("report"));
+        Assert.Contains("Where the journal has `Security scan` notes, it also says which scanners ran and what they found.", Flat("report"));
         Assert.Contains("\"threats\"", Schemas.Analysis);
     }
 }

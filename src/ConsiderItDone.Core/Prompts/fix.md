@@ -13,6 +13,9 @@ Go through every finding, the minor ones too.
 - If it is right, fix it, and build and run only the tests near the fix.
 - If it is wrong, or asks for something outside the requirements, reject it and give the
   reason. {{after}}
+- A finding inside the task whose fix you can say in a sentence is not rejected for being
+  small: fix it. Reject only what is wrong, outside the task, needs a decision of the user, or
+  cannot be done, and say which.
 - Do not pass over a finding without an answer.
 - Once every finding is answered and nothing is left to edit, texts and the README too, run
   the whole test suite once, as the last thing before you answer. Run none if you changed
@@ -35,7 +38,7 @@ Do not commit or push; the pipeline commits.
   guards against a threat, checks a criterion of accessibility or counts the work of a hot path,
   such as for a finding that it had none, that criterion with its `test`, as in your
   implementation. Only those; empty otherwise.
-- `measurements`: where a fix changed a hot path, its time before and after, as in your
-  implementation. Empty otherwise.
+- `measurements`: where a fix changed a hot path whose time you measured in your
+  implementation, its time before and after, as there. Empty otherwise.
 - `verification`: what you built and which tests ran when, near a fix or the whole suite, and
   with what result.

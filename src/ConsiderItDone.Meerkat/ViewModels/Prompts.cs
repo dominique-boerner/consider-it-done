@@ -182,7 +182,7 @@ public sealed class PlanPrompt : Observable
 
     public bool HasAccessibility => Accessibility.Count > 0;
 
-    /// <summary>Code the change touches that runs often or on much data, "H1. …", each with how often or on how much.</summary>
+    /// <summary>Code the change touches whose work grows with the data, "H1. …", each with what it grows with.</summary>
     public IReadOnlyList<string> HotPaths { get; }
 
     public bool HasHotPaths => HotPaths.Count > 0;

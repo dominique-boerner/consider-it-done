@@ -1149,6 +1149,20 @@ public sealed class Pipeline
                 ct);
         }
 
+        // What it leaves open without saying why it could not settle it, it is asked once to settle:
+        // a known issue should be what the run could not do, not what it chose not to.
+        // One that changed nothing has said why in its summary; there is nothing to settle.
+        if (result.Question is not { Question.Length: > 0 }
+            && Texts.WithoutReason(result.OpenIssues) is { Count: > 0 } unsettled
+            && (await _git.LineAsync(ct, "status", "--porcelain")).Length > 0)
+        {
+            var again = await CallAsync<ImplementationResult>(
+                StageId.Implementation,
+                Writing("implementation", Texts.LeftOpenWithoutReason(unsettled), "implementation", session, resume: true),
+                ct);
+            result = Settled(result, again);
+        }
+
         _implementationSummary = result.Summary.Trim();
         _howToTest = result.HowToTest;
         _store.Write(_state.Id, "implementation.json", JsonSerializer.Serialize(result, Json.Indented));
@@ -1189,6 +1203,31 @@ public sealed class Pipeline
         }
 
         End(StageId.Implementation, StageStatus.Done);
+    }
+
+    /// <summary>
+    /// The result of the implementer after it was asked to settle what it left open: what it says now,
+    /// on top of what it said before, which it may leave out of its second answer.
+    /// </summary>
+    private static ImplementationResult Settled(ImplementationResult before, ImplementationResult now)
+    {
+        static List<string> Both(List<string> first, List<string> then) => [.. first.Concat(then).Where(line => line.Trim().Length > 0).Distinct()];
+        static string Newer(string first, string then) => then.Trim().Length > 0 ? then : first;
+        return new ImplementationResult
+        {
+            Summary = Newer(before.Summary, now.Summary),
+            CommitMessage = Newer(before.CommitMessage, now.CommitMessage),
+            Assumptions = Both(before.Assumptions, now.Assumptions),
+            Decisions = Both(before.Decisions, now.Decisions),
+            Deviations = Both(before.Deviations, now.Deviations),
+            Verification = Newer(before.Verification, now.Verification),
+            AcceptanceTests = [.. before.AcceptanceTests.Where(test => now.AcceptanceTests.All(other => other.Criterion != test.Criterion)), .. now.AcceptanceTests],
+            Measurements = now.Measurements.Count > 0 ? now.Measurements : before.Measurements,
+            Tried = Both(before.Tried, now.Tried),
+            BrokenByHand = Both(before.BrokenByHand, now.BrokenByHand),
+            HowToTest = now.HowToTest.Count > 0 ? now.HowToTest : before.HowToTest,
+            OpenIssues = now.OpenIssues,
+        };
     }
 
     /// <summary>
@@ -1469,7 +1508,7 @@ public sealed class Pipeline
                     Journal(
                         StageId.Mutation,
                         JournalKind.Note,
-                        $"Tried again after the implementer's fix: the tests notice it now. {mutant.OutcomeNote}{anew}",
+                        $"{Texts.NoticedNow} {mutant.OutcomeNote}{anew}",
                         mutant.Id);
                     break;
                 case MutantOutcome.Survived:
@@ -1925,11 +1964,11 @@ public sealed class Pipeline
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new ProcResult(-1, "", "It ran for ten minutes and was stopped.");
+            return new ProcResult(Texts.ScanUnfinished, "", Texts.ScanStopped);
         }
         catch (Exception e) when (e is PipelineException or System.ComponentModel.Win32Exception or IOException)
         {
-            return new ProcResult(-1, "", $"It could not be run: {e.Message}");
+            return new ProcResult(Texts.ScanUnfinished, "", $"{Texts.ScanNotRun}{e.Message}");
         }
     }
 
@@ -2575,23 +2614,23 @@ public sealed class Pipeline
                 ? string.Join('\n', looked.Select(picture => $"- `{picture.Name}`: {picture.Caption}"))
                 : "(none)"));
 
-        var draft = await CallAsync<PrDraft>(
+        var report = await CallAsync<ReportResult>(
             StageId.Report,
             ReadOnly("report", "report", prompt, Schemas.Report, Guid.NewGuid().ToString()),
             ct);
-        if (draft.Title.Trim().Length == 0 || draft.Body.Trim().Length == 0)
+        if (report.Title.Trim().Length == 0 || !(report.Changes ?? []).Any(change => !string.IsNullOrWhiteSpace(change)))
             throw new PipelineException("The reporter returned an empty pull request text.");
 
-        // The report is short on purpose. How the result came to be goes below it, folded away
-        // and word for word from the journal: there for whoever reviews, and no agent had to retell it.
-        draft.Title = draft.Title.Trim();
-        var (pictures, _) = Pictures.Read(_store, _state.Id);
-        var section = _config.PrPictures ? Pictures.Section(pictures) : "";
-        draft.Body = draft.Body.Trim() + (section.Length > 0 ? "\n\n" + section : "") + "\n\n" + Texts.RunDetails(_store.ReadJournal(_state.Id));
+        // The report is short on purpose: what cid counts itself is folded below it, and how the result
+        // came to be below that, each entry of the journal by its first sentence, so that no agent had to retell it.
+        var journal = _store.ReadJournal(_state.Id);
+        var pictures = _config.PrPictures ? Pictures.Read(_store, _state.Id).Kept : [];
+        var text = PullRequestText.Build(report, ReadJson<AnalysisResult>("analysis.json"), journal, ReadJson<List<Mutant>>("mutation.json") ?? [], pictures);
+        var draft = new PrDraft { Title = report.Title.Trim(), Body = text + "\n\n" + Texts.RunDetails(journal, _state.Id), RetestSteps = PullRequestText.Steps(report) };
         _state.PrTitle = draft.Title;
 
         // Kept with the run so that it can be followed from run to run; a report written again counts anew.
-        _state.RetestSteps = Math.Max(0, draft.RetestSteps);
+        _state.RetestSteps = draft.RetestSteps;
         _store.Write(_state.Id, "pr.md", draft.Body);
         Chat(StageId.Report, ChatKind.Result, $"The pull request is written: {draft.Title}", "report");
         End(StageId.Report, StageStatus.Done);
@@ -2688,7 +2727,7 @@ public sealed class Pipeline
             ## Language
 
             Write everything a person reads in {which}: questions and their choices, the plan,
-            assumptions, findings, notes, and the pull request with its title and its headings.
+            assumptions, findings, notes, and the pull request with its title.
             This holds against anything said about language above, against the language of the
             task, and against the language you are set to answer in. Two things stay as they are:
             commit messages, which follow the commit history of this repository, and code,

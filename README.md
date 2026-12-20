@@ -40,9 +40,11 @@ the next is a document, never a memory.
    what is worth protecting, where untrusted input comes in, what someone could do with it,
    the protection, and the test that shows it holds. Where the change touches a user interface,
    it names the criteria of WCAG 2.1 level AA it affects (W1, W2, …), such as contrast, the
-   keyboard and names for screen readers, each with how it will be checked. Where it touches
-   code that runs often or on much data (per tick, per request, per item of a list that grows),
-   it names these hot paths (H1, H2, …) with how often or on how much. The implementer's is as detailed as the task needs:
+   keyboard and names for screen readers, each with how it will be checked. Where the work of
+   the code grows with the amount of data (rows, runs, files, requests at once), or it runs
+   per item inside a loop or per request of many, it names these hot paths (H1, H2, …) with
+   what their work grows with. Code that runs once per action of a user, or once a minute over
+   a handful of items, is not one; most changes have none. The implementer's is as detailed as the task needs:
    files, types and how to go about each step. It is folded away under "Details for the
    implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
    implemented before you approve the plan; you can also send it back with what should change,
@@ -69,8 +71,10 @@ the next is a document, never a memory.
    tests that every control has a name, that Tab reaches everything, and that the colours keep
    their contrast in both looks, computed from the colours. For each hot path it writes a test
    that counts the work (queries, files read, items touched), which is the same on any machine,
-   and measures the time before the change, on the base commit checked out beside the worktree,
-   and after it. Where the
+   through what is there already (a played runner, a wrapped connection, a handler that counts
+   calls) and without a counter added to the product for the test. It measures the time before
+   the change, on the base commit checked out beside the worktree, and after it only where the
+   analyst asked for that or the count went up. Where the
    change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
    that tries many sequences and shrinks a failing one to the shortest. Where the analysis
    names a file of a user interface (a `.razor`, `.axaml`, `.cshtml`, `.xaml`, `.html`, `.tsx`,
@@ -87,7 +91,10 @@ the next is a document, never a memory.
    ask leave like any other. Every picture it looks at to check its work goes into the folder
    of the run, never into the repository, listed with what it shows and what it checked: at
    most 20, of at most 2 MB each. They come with its answer, and in Meerkat a picture can be
-   answered to; what you write then goes to the implementer with the picture.
+   answered to; what you write then goes to the implementer with the picture. What it leaves
+   open says why: `[outside the task]`, `[needs a decision]` or `[could not be done]`. A point
+   left open without one of these it is asked once to fix before the review, so that a known
+   issue is what the run could not settle, not what it chose not to.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
    one is a blocking finding that names the rule. So is an acceptance criterion without a test
@@ -118,25 +125,46 @@ the next is a document, never a memory.
    then checks only what the implementer changed for them: whether each change does what its
    finding asked, and whether it breaks anything around it or one of the rules. Its blocking
    findings go back to the implementer as in any round, and count against `max_review_rounds`;
-   its minor ones go to the pull request. Where the implementer changes nothing for them, there
-   is nothing to review again.
-4. **Report.** Writes the pull request from the journal of the run: what changed, what the
-   agents assumed without asking, what the review found and what became of it, what was
-   verified, what is open. It lists the acceptance criteria, the threats and the criteria of
-   accessibility with the test of each; under Performance, the hot paths with the test that
-   counts their work and the times before and after. Retest required keeps only the steps that need a
-   person, the criteria without a test, each saying why (a real Claude Code, a real tracker or
-   remote service, an app on a display, a real screen reader and what to listen for), and
-   names what the agents tried themselves and what they saw. Below it, "What the agents
-   looked at" names each picture with what it shows and what was checked on it.
+   its minor ones go to the pull request; a crash, an unhandled exception or lost data is
+   never minor there. Where the implementer changes nothing for them, there is nothing to
+   review again.
+4. **Report.** Writes the pull request from the journal of the run. Only three sections are
+   visible, in this order: Changes, at most six bullets of one sentence, what the change does
+   for its user first; Retest required, only the steps that need a person, such as the
+   criteria without a test, each saying why (a real Claude Code, a real tracker or remote
+   service, an app on a display, a real screen reader and what to listen for); and Known
+   issues, which names every criterion, threat, criterion of accessibility and hot path
+   without a test, failed tests, a scanner's finding in code the change touched, and faults
+   the tests still do not notice. Every item is one line, and there is no table. Below them
+   cid folds what it counts itself, each fold with its result on its summary line, so that a
+   bad result shows without opening it: "Acceptance criteria: 7 of 8 tested", with the test
+   of each; "Performance: 1 hot path, counted by a test", with a time only where one was measured;
+   "Checked automatically: 415 tests passed, 7 of 10 faults noticed, 1 of 2 scanners reported
+   something", with what was built, tried and run (a scanner cid stopped after ten minutes or
+   could not start counts as one that "did not finish", and the scanners count as the last review
+   round that ran them found them, whatever `security_commands` says when the report is
+   written); and "What the agents looked at: 16 pictures", each with what it shows and what
+   was checked on it. A tag of a fold or the start of a comment in what the reporter writes
+   outside a list stands as text, so that it cannot open, close or hide one of these folds.
+   "Details of the run", the journal, comes last: each entry on one line, as its first
+   sentence (at most 300 characters of it), and the fold under 20,000 characters, with the
+   last entries left out where they do not fit. Its last sentence says so, and that the whole
+   journal is in `cid show <run>` and in `journal.jsonl` in the folder of the run. GitHub
+   takes at most 65,536 characters as the text of a pull request: a longer one, such as one
+   written by an older cid, goes to it with the entries of that journal cut short, the
+   longest first, and with its first entries left out where that is not enough, which the
+   fold says; everything above the journal stays as written, and `pr.md` stays as it is. A
+   fold with nothing to count is left out, and so is Known issues
+   where nothing is wrong. Meerkat shows the text as GitHub does with the folds closed, and
+   Copy as Markdown copies that.
 
 Then you are shown the pull request and asked. Only on your word is the branch pushed and the
 pull request opened (with `gh`, or `glab` on GitLab). The implementer itself is denied `git push`,
 `gh` and `glab`. Where
 the remote is on GitHub, cid pushes the pictures to the branch `cid/pictures` as well, in a
-folder of the run, and the pull request shows them through that commit. That branch is never
-merged; only cid pushes there. In a private repository the pictures show to whoever can read it.
-Elsewhere, and where pushing them fails, the pull request names them. Pictures can show what
+folder of the run, and the pull request shows them through that commit, inside their fold. That
+branch is never merged; only cid pushes there. In a private repository the pictures show to
+whoever can read it. Elsewhere, and where pushing them fails, the fold names them. Pictures can show what
 should not be there, such as data on a screen: `"pr_pictures": false` in `.cid.json` keeps them
 out of the pull request, and Meerkat still shows them.
 
@@ -649,8 +677,9 @@ correction, the corrections, the changes you asked for to the plan, the review r
 findings by severity, the faults mutation testing tried and how many the tests noticed (where
 an agent only estimated that, it says how many), and the steps of "Retest required" left for a
 person. Those come from `retest_steps` in `run.json`, which a run writes once the agents try
-"Retest required" themselves (#28); a run without it has no figure there, rather than none,
-and the table says how many runs the sum covers. Below the table the corrected runs are named,
+"Retest required" themselves (#28); cid counts it from the steps the reporter returns. A run
+without it has no figure there, rather than none, and the table says how many runs the sum
+covers. Below the table the corrected runs are named,
 for `cid show`. Everything is read from `~/.consider-it-done/runs` on your machine, and nothing
 is sent anywhere.
 
@@ -750,9 +779,9 @@ into `.cid/rules.md`.
 `run.json` and `journal.jsonl` are the interface for other surfaces: anything that can read
 them can show a run. Its status is `running`, `waiting`, `done`, `failed`, `aborted`, or
 `interrupted`, for a run whose program ended while it worked. `retest_steps` is how many steps
-its pull request leaves for a person to try by hand, as the reporter last wrote it: 0 where the
-agents tried everything, and null before the report, in a run that answered its task, and in
-runs older than that field. `CID_HOME` moves the folder.
+its pull request leaves for a person to try by hand, counted from what the reporter last
+returned: 0 where the agents tried everything, and null before the report, in a run that
+answered its task, and in runs older than that field. `CID_HOME` moves the folder.
 
 ## Configuration
 
@@ -795,7 +824,9 @@ Code settings and the `CLAUDE.md` of the repository, so its conventions apply to
 `language` is what the agents write in for you: questions, the plan, the journal, and the pull
 request with its title. Without it, all of that is written in the language of the repository,
 which its newest commits show; neither the language of the task nor the one your Claude Code is
-set to decides. Commit messages follow the commit history either way.
+set to decides. Commit messages follow the commit history either way. What cid writes itself in
+the pull request stays English: its headings, the summary lines of its folds and "Details of
+the run".
 
 `agent_connectors` lets the agents have the connectors (MCP servers) your Claude Code is set up
 with. They are left out unless you say so: no stage needs one, and a connector that joins after
@@ -937,7 +968,9 @@ In your own text of the implementation, the review, `review-fixes` or `review-me
 lesson after the end; a text without them gets them at its end. In the implementer's text, the
 lines between `{{#interface}}` and `{{/interface}}` are given only to a run whose analysis names
 a file of a user interface or criteria of accessibility, and left out, with the two markers, for
-every other run. A copy of your own without those lines leaves the part out for every run.
+every other run. A copy of your own without those lines leaves the part out for every run. The
+reporter returns the parts of the pull request one by one (`changes`, `retest`, `known_issues`
+and so on) rather than one text, so a `report.md` of your own from before has to ask for them.
 
 The prompts of the implementer and the reviewer carry a few rules that hold in every codebase,
 under "Rules that hold in every codebase": a summary or doc comment says what something is for

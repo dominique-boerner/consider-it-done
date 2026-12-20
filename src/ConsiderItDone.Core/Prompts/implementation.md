@@ -45,10 +45,14 @@ checkout is elsewhere and must not be touched.
 - For each hot path of the requirements (H1, H2, …), write a test that counts the work, which
   is the same on any machine: queries, files read, items touched, such as "listing 1000 tasks
   asks the database once" or "a tick with 200 runs reads no run whose files did not change".
-  No test with a limit on the time: it fails now and then on a shared machine. Then measure the
-  time before and after your change, on this machine and with the same data: for before, check
-  out the base commit {{base}} beside the worktree with `git worktree add --detach <folder>
-  {{base}}`, measure there, and remove it with `git worktree remove <folder>` when you are done.
+  No test with a limit on the time: it fails now and then on a shared machine. The test counts
+  through what is there already: a played runner, a wrapped connection, a handler that counts
+  calls. Add no counter to the code of the product only so that a test can read it. Measure
+  the time before and after your change only where the hot path says "measure the time", or
+  where the count of the work went up with your change: then on this machine and with the same
+  data, and for before, check out the base commit {{base}} beside the worktree with `git
+  worktree add --detach <folder> {{base}}`, measure there, and remove it with `git worktree
+  remove <folder>` when you are done. Measure nothing otherwise: the count says it.
 - For each criterion of accessibility of the requirements (W1, W2, …), write the test that checks
   what can be checked by a program. On the web: axe-core through Playwright
   (`@axe-core/playwright`) or `jest-axe` on the pages and components the change touches, with no
@@ -150,9 +154,10 @@ service, or an app on a display.
   `test` that proves it: its file from the root of the repository and its name. Where no test
   can, leave `test` empty and say in `untested` why it needs a person. Empty where the
   requirements have none of these.
-- `measurements`: one per hot path: `what` was measured, the time `before` and `after` the
-  change, and `how` (the command or the test, how often, on what data). Empty where the
-  requirements have no hot paths.
+- `measurements`: only for a hot path whose time you measured, as above: `what` was measured,
+  the time `before` and `after` the change, and `how` (the command or the test, how often, on
+  what data). Leave out one whose difference is within the spread of its rounds: it says
+  nothing. Empty otherwise, which is the usual.
 - `tried`: what you tried as a person would, one entry per attempt: what you ran (the command
   or the request) and what you saw (the status, the output, what the picture shows). Builds
   and tests belong in `verification`, not here. Empty where the change cannot be tried that
@@ -165,5 +170,10 @@ service, or an app on a display.
   way; the pull request hands these steps to the user for a retest. Only what this change
   touches. Empty where you tried everything yourself, or where no user can see the change at
   all.
-- `open_issues`: what is not done or not certain. Empty if nothing.
+- `open_issues`: what is not done or not certain. Empty if nothing. Before you answer, go
+  over it: what is inside the task and whose fix you can say in a sentence, fix and test now
+  instead of listing it. Leave open only what is outside the task, needs a decision of the
+  user, or could not be done, and begin each entry with which of the three it is, written as
+  it stands here whatever language you write in: `[outside the task]`, `[needs a decision]`
+  or `[could not be done]`, then what it is and what it means for a user.
 - `question`: only where you stopped to ask, as above. Leave it out otherwise.

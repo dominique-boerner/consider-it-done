@@ -80,8 +80,11 @@ public static class Publisher
     {
         var (pictures, _) = Pictures.Read(store, state.Id);
         var body = await File.ReadAllTextAsync(bodyPath, ct);
-        var named = Pictures.Section(pictures);
-        if (!config.PrPictures || named.Length == 0 || !body.Contains(named, StringComparison.Ordinal)) return bodyPath;
+
+        // A text written before the pictures were folded names them under a heading of their own; they are shown there too.
+        var named = new[] { Pictures.Section(pictures), Pictures.Unfolded(pictures) }
+            .FirstOrDefault(section => section.Length > 0 && body.Contains(section, StringComparison.Ordinal)) ?? "";
+        if (!config.PrPictures || named.Length == 0) return bodyPath;
         try
         {
             if (await Pictures.GitHubRepositoryAsync(git, config.Remote, ct) is not { } repository) return bodyPath;

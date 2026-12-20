@@ -56,7 +56,9 @@ pull request with its reason.
 `blocking` means a change breaks something: a requirement no longer met, a broken rule, a
 broken build or test, wrong behaviour, a security problem. It goes back to the implementer.
 A fix that falls short of its finding, or anything else worth knowing, is `minor`: it is not
-handed on again, but goes to the pull request.
+handed on again, but goes to the pull request. A crash, an unhandled exception or lost data is
+never `minor` here, however rare the input that leads to it: it is `blocking`, so that it is
+fixed and not left in the code.
 
 Report what you can show in the code. Do not pad the list: no findings is a valid result,
 and a finding you cannot point to a line for is probably not one.
