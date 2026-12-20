@@ -184,7 +184,7 @@ public sealed class WidgetTests : IDisposable
         // The text that would be pushed is below the words of the reporter while the question for it stands,
         // to be read there and taken along as Markdown, title first, for a ticket or a message.
         var reporter = said.OfType<AgentMessage>().Last();
-        Assert.True(reporter.HasAttachment);
+        await Headless.Until(() => reporter.HasAttachment, "the text of the pull request below the words of the reporter");
         // The folds below it stand as their summary lines, as GitHub shows them closed.
         const string none = "has no test (the implementer named no test, and gave no reason)";
         Assert.Equal(

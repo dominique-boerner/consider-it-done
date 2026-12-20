@@ -111,7 +111,7 @@ the next is a document, never a memory.
    scanners a repository names in `security_commands` run in the worktree before each round,
    and the reviewer reads what they said; the pull request names what ran. Blocking findings go back to the implementer,
    who fixes each one or rejects it with a reason; a new reviewer, again without history of its
-   own, checks the result. Beside it, in every round of the whole change, a second reviewer asks
+   own, checks the result. Beside it and at the same time, in every round of the whole change, a second reviewer asks
    only what a review of the whole passes over: what happens when a call or a write fails half
    way, when two do the same at once, when something waits while what it read goes stale, and
    which of memory and disk wins. Each of its findings names the scenario that proves it, in
