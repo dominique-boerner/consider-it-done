@@ -204,6 +204,13 @@
             const hour = new Date().getHours();
             element.textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
         },
+        // The look of the pages: System, Light or Dark, kept by this browser alone (theme.js).
+        theme() {
+            return window.cidTheme ? window.cidTheme.get() : 'system';
+        },
+        setTheme(value) {
+            if (window.cidTheme) window.cidTheme.set(value);
+        },
         // Which groups of the list of runs are folded, kept by this browser alone.
         groups() {
             try { return localStorage.getItem('cid.groups') || ''; } catch { return ''; }
@@ -217,6 +224,12 @@
             if (button && lost) button.focus();
         },
     };
+
+    // A page that came by a link within the pages is written into the one that stands: what the
+    // server sent knows nothing of the look chosen, so it is written to the page again.
+    document.addEventListener('DOMContentLoaded', () => {
+        if (window.Blazor && window.Blazor.addEventListener && window.cidTheme) window.Blazor.addEventListener('enhancedload', window.cidTheme.apply);
+    });
 
     // ---- Times of day -----------------------------------------------------------------------------
     // The server writes a time in its own time of day; whoever reads gets it in theirs.

@@ -3,6 +3,7 @@
 @rendermode InteractiveServer
 @inherits PersonPage
 @inject Machines Machines
+@inject IJSRuntime Script
 
 <PageTitle>Your machine · cid</PageTitle>
 
@@ -30,6 +31,14 @@
     {
         <MachineLine Machine="_mine" OnWithdraw="Withdraw" />
     }
+    @* The look of the pages is a matter of this browser: it is kept there, and nothing of it goes to the server. *@
+    <fieldset class="looks" id="appearance">
+        <legend>Appearance</legend>
+        @foreach (var (look, name) in Looks)
+        {
+            <label><input type="radio" name="theme" id="@($"theme-{look}")" value="@look" checked="@(_look == look)" @onchange="() => Choose(look)" /> @name</label>
+        }
+    </fieldset>
     @if (Me?.IsAdmin == true)
     {
         <h2>Everyone's machines</h2>
@@ -47,6 +56,11 @@
 @code {
     [Inject] private NavigationManager Navigation { get; set; } = null!;
 
+    private static readonly (string Look, string Name)[] Looks = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+
+    /// <summary>The look chosen in this browser: as the system until the browser said otherwise.</summary>
+    private string _look = "system";
+
     private Machine? _mine;
     private IReadOnlyList<Machine> _all = [];
     private string _server = "";
@@ -63,6 +77,37 @@
         if (Me is null) return;
         _mine = Machines.Get(Me.Id);
         _all = Me.IsAdmin ? Machines.All() : [];
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            var kept = await Script.InvokeAsync<string?>("cid.theme");
+            if (kept is "light" or "dark")
+            {
+                _look = kept;
+                StateHasChanged();
+            }
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // Without the browser's note the look is the system's.
+        }
+    }
+
+    private async Task Choose(string look)
+    {
+        _look = look;
+        try
+        {
+            await Script.InvokeVoidAsync("cid.setTheme", look);
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // The page was left meanwhile.
+        }
     }
 
     private void Withdraw(Machine machine)

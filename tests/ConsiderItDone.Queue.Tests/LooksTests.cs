@@ -39,9 +39,9 @@ public sealed class LooksTests : IDisposable
     public async Task The_number_on_the_bell_and_the_pictures_of_the_bar_keep_their_contrast_in_the_dark_and_the_light_look()
     {
         var sheet = await _server.CreateClient().GetStringAsync("/app.css");
-        var dark = Colours(Regex.Match(sheet, @":root\s*\{(?<in>[^}]*)\}").Groups["in"].Value);
-        var light = Colours(Regex.Match(sheet, @"prefers-color-scheme:\s*light\)\s*\{\s*:root\s*\{(?<in>[^}]*)\}").Groups["in"].Value);
+        var (dark, light) = Looks(sheet);
         Assert.NotEmpty(light);
+        Assert.NotEqual(dark["--page"], light["--page"]);
 
         // The bar and its badge are drawn with these, and nothing else.
         Assert.Matches(@"\.badge\s*\{[^}]*background:\s*var\(--warning\);\s*color:\s*var\(--on-solid\);", sheet);
@@ -143,6 +143,53 @@ public sealed class LooksTests : IDisposable
     }
 
     /// <summary>The colours a block of custom properties sets, by their names; what is no plain colour is left out.</summary>
+    /// <summary>
+    /// The colours of the dark look and of the light one, as the look chosen on /machine gives them and
+    /// as the system does: each is written once, as light-dark(light, dark), or as one colour for both.
+    /// </summary>
+    private static (Dictionary<string, (int R, int G, int B)> Dark, Dictionary<string, (int R, int G, int B)> Light) Looks(string sheet)
+    {
+        var root = Regex.Match(sheet, @"(?m)^:root\s*\{(?<in>[^}]*)\}").Groups["in"].Value;
+        var both = Regex.Replace(root, @"light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)", "$1|$2");
+        string One(int which) => Regex.Replace(both, @"(#[0-9a-fA-F]{6})\|(#[0-9a-fA-F]{6})", match => match.Groups[which].Value);
+        return (Colours(One(2)), Colours(One(1)));
+    }
+
+    [Fact]
+    public async Task The_look_follows_the_system_unless_one_is_chosen_and_the_choice_is_on_the_page_before_its_sheet()
+    {
+        var http = _server.CreateClient();
+        var sheet = await http.GetStringAsync("/app.css");
+
+        // The system decides, and a look chosen overrules it; fields and scrollbars follow with it.
+        Assert.Matches(@"(?m)^:root\s*\{\s*color-scheme: light dark;", sheet);
+        Assert.Matches(@"(?m)^:root\[data-theme=""light""\] \{ color-scheme: light; \}", sheet);
+        Assert.Matches(@"(?m)^:root\[data-theme=""dark""\] \{ color-scheme: dark; \}", sheet);
+        // The light colours are written once: no second set of them for the system's light look.
+        Assert.DoesNotContain("prefers-color-scheme", sheet);
+        var (dark, light) = Looks(sheet);
+        Assert.Equal(dark.Keys.Order(), light.Keys.Order());
+        Assert.True(Contrast(dark["--text"], dark["--page"]) >= 7 && Contrast(light["--text"], light["--page"]) >= 7);
+        Assert.True(Luminance(dark["--page"]) < 0.05 && Luminance(light["--page"]) > 0.9);
+
+        // What writes the choice to the page: one key of the browser, anything else counts as the system, and another tab follows.
+        var script = await http.GetStringAsync("/theme.js");
+        Assert.Contains("'cid.theme'", script);
+        Assert.Contains("value === 'light' || value === 'dark' ? value : 'system'", script);
+        Assert.Contains("setAttribute('data-theme'", script);
+        Assert.Contains("removeAttribute('data-theme')", script);
+        Assert.Contains("addEventListener('storage'", script);
+
+        // It stands in the head before the sheet and blocks: no page paints the other look first.
+        var folder = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(folder, "ConsiderItDone.slnx"))) folder = Path.GetDirectoryName(folder) ?? throw new InvalidOperationException("The tests do not run from within the repository.");
+        var frame = await File.ReadAllTextAsync(Path.Combine(folder, "src", "ConsiderItDone.Queue", "Components", "App.razor"));
+        var head = frame[..frame.IndexOf("</head>", StringComparison.Ordinal)];
+        var loaded = Regex.Match(head, @"<script src=""@Assets\[""theme\.js""\]""></script>");
+        Assert.True(loaded.Success, "The head does not load theme.js as a script that blocks.");
+        Assert.True(loaded.Index < head.IndexOf("rel=\"stylesheet\"", StringComparison.Ordinal), "theme.js comes after the sheet.");
+    }
+
     private static Dictionary<string, (int R, int G, int B)> Colours(string block) =>
         Regex.Matches(block, @"(?<name>--[\w-]+)\s*:\s*#(?<hex>[0-9a-fA-F]{6})\s*;")
             .ToDictionary(set => set.Groups["name"].Value, set =>

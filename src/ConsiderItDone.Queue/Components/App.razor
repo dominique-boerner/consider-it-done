@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <base href="/" />
+    @* Before the sheet, and blocking: it writes the look its user chose to the page, so that no page paints the other one first. *@
+    <script src="@Assets["theme.js"]"></script>
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <ImportMap />
     <HeadOutlet />

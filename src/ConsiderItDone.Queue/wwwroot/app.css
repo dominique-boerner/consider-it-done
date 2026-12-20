@@ -1,71 +1,45 @@
 /*
     The pages of the CID server, drawn after the page of Meerkat: its dots behind the page, its frame
-    with the light round a field, its colours of the agents and of the states. Dark unless the
-    system asks for light.
+    with the light round a field, its colours of the agents and of the states. Each colour is written
+    once, as light-dark(light, dark): the look follows the system unless its user chose one on
+    /machine, which theme.js writes to the page as data-theme before this sheet applies.
 */
 :root {
-    color-scheme: dark;
-    --page: #0a0a0b;
-    --side: #0a0a0b;
-    --card: #101012;
-    --raised: #151517;
-    --hover: #1a1a1d;
-    --border: #1e1e22;
-    --line: #2e2e34;
-    --text: #f4f4f5;
-    --soft: #c8c8d0;
-    --muted: #8b8b94;
+    color-scheme: light dark;
+    --page: light-dark(#fafafa, #0a0a0b);
+    --side: light-dark(#fafafa, #0a0a0b);
+    --card: light-dark(#ffffff, #101012);
+    --raised: light-dark(#f4f4f5, #151517);
+    --hover: light-dark(#ececef, #1a1a1d);
+    --border: light-dark(#dfdfe4, #1e1e22);
+    --line: light-dark(#c9c9d1, #2e2e34);
+    --text: light-dark(#18181b, #f4f4f5);
+    --soft: light-dark(#3f3f46, #c8c8d0);
+    --muted: light-dark(#63636e, #8b8b94);
     --dot: #8b8b94;
-    --accent: #58a6ff;
-    --solid: #f4f4f5;
-    --on-solid: #0a0a0b;
-    --success: #4ade80;
-    --warning: #fbbf24;
-    --danger: #f87171;
-    --implementer: #a371f7;
-    --analyst: #58a6ff;
-    --mutation: #2db5a0;
-    --reviewer: #e0759a;
-    --reporter: #d98c4a;
-    --chart-a: #3b8eea;
-    --chart-b: #f0672b;
-    --chart-c: #71717a;
-    --frame: linear-gradient(100deg, #111114 0%, #121217 55%, #16162180 100%), #111114;
+    --accent: light-dark(#0b63c5, #58a6ff);
+    --solid: light-dark(#18181b, #f4f4f5);
+    --on-solid: light-dark(#ffffff, #0a0a0b);
+    --success: light-dark(#15803d, #4ade80);
+    --warning: light-dark(#b45309, #fbbf24);
+    --danger: light-dark(#b91c1c, #f87171);
+    --implementer: light-dark(#7c3aed, #a371f7);
+    --analyst: light-dark(#0b63c5, #58a6ff);
+    --mutation: light-dark(#0f766e, #2db5a0);
+    --reviewer: light-dark(#be185d, #e0759a);
+    --reporter: light-dark(#c2410c, #d98c4a);
+    --chart-a: light-dark(#1d6fd0, #3b8eea);
+    --chart-b: light-dark(#d4541b, #f0672b);
+    --chart-c: light-dark(#8b8b94, #71717a);
+    --frame: linear-gradient(100deg, light-dark(#ffffff, #111114) 0%, light-dark(#fbfbfe, #121217) 55%, light-dark(#f3f2ff, #16162180) 100%), light-dark(#ffffff, #111114);
     --sans: Inter, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     --mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+/* What the page draws on a canvas reads this colour as the browser resolved it for the look. */
+@property --accent { syntax: "<color>"; inherits: true; initial-value: #58a6ff; }
 
-@media (prefers-color-scheme: light) {
-    :root {
-        color-scheme: light;
-        --page: #fafafa;
-        --side: #fafafa;
-        --card: #ffffff;
-        --raised: #f4f4f5;
-        --hover: #ececef;
-        --border: #dfdfe4;
-        --line: #c9c9d1;
-        --text: #18181b;
-        --soft: #3f3f46;
-        --muted: #63636e;
-        --dot: #8b8b94;
-        --accent: #0b63c5;
-        --solid: #18181b;
-        --on-solid: #ffffff;
-        --success: #15803d;
-        --warning: #b45309;
-        --danger: #b91c1c;
-        --implementer: #7c3aed;
-        --analyst: #0b63c5;
-        --mutation: #0f766e;
-        --reviewer: #be185d;
-        --reporter: #c2410c;
-        --chart-a: #1d6fd0;
-        --chart-b: #d4541b;
-        --chart-c: #8b8b94;
-        --frame: linear-gradient(100deg, #ffffff 0%, #fbfbfe 55%, #f3f2ff 100%), #ffffff;
-    }
-}
 
 * { box-sizing: border-box; }
 
@@ -169,6 +143,11 @@ main.first h1.brand { margin: 0; }
 main.first input { font-family: var(--mono); letter-spacing: 0.06em; }
 body > .dots { position: fixed; }
 main.first h2 { font-size: 16px; margin-top: 8px; }
+/* The look of the pages, chosen on /machine: three choices in a row. */
+.looks { margin: 8px 0 0; padding: 0; border: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
+.looks legend { padding: 0; margin-bottom: 12px; font-size: 16px; font-weight: 700; }
+.looks label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.looks input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 .line.machine { display: flex; gap: 24px; align-items: center; justify-content: space-between; width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .avatar { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--hover); border: 1px solid var(--border); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
 
