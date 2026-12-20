@@ -3953,7 +3953,7 @@ public sealed class WidgetTests : IDisposable
         await Headless.Until(() => page.Runs.Count == 2 && !page.IsStarting, "the run started again", () => failed.PublishError);
         var retried = page.Runs.Single(run => run.Id != state.Id);
         Assert.Equal(("t1", "Test"), (_store.Load(retried.Id)!.Queue!.TaskId, _store.Load(retried.Id)!.Queue!.TakenBy));
-        Assert.Null(_store.Load(state.Id)!.Queue);
+        await Headless.Until(() => _store.Load(state.Id)!.Queue is null, "the failed run to let go of the task");
         Assert.Null(failed.State.Queue);
 
         // What it left open is another task, not the one of the queue.
