@@ -418,6 +418,43 @@ public class RunnerHostTests : PipelineTestBase
     }
 
     [Fact]
+    public async Task A_run_that_ended_done_is_told_with_what_it_came_to_and_one_that_did_not_without()
+    {
+        await WithRemoteAsync();
+        RunnerHost.Add(_store, _repo);
+        var done = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), new FakeAgent { WritesCode = true }, new ScriptedUser(), done).RunAsync(_ct);
+        Assert.Equal(RunStatus.Done, done.Status);
+        var open = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a farewell", _ct);
+        var runner = Runner(new FakeAgent());
+
+        await runner.ConnectedAsync();
+        await runner.SyncAsync();
+
+        // The figures of cid stats, and the lines of the change against the commit it began from.
+        var figures = _server.Run(done.Id)!.Figures!;
+        var counted = RunFigures.Read(_store, _store.Load(done.Id)!);
+        Assert.Equal(
+            (counted.ReviewRounds, counted.Blocking, counted.Minor, counted.Corrections, counted.IsLeftOut),
+            (figures.ReviewRounds, figures.Blocking, figures.Minor, figures.Corrections, figures.LeftOut));
+        Assert.True(figures.ReviewRounds > 0 && figures.Blocking + figures.Minor > 0);
+        var stat = await new Git(_repo).RunAsync(_ct, "diff", "--numstat", done.BaseCommit, done.Branch);
+        var lines = stat.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.Split('\t')).ToList();
+        Assert.Equal(
+            (lines.Sum(line => int.Parse(line[0])), lines.Sum(line => int.Parse(line[1]))),
+            (figures.LinesAdded, figures.LinesRemoved));
+        Assert.True(figures.LinesAdded > 0);
+
+        // A run that has not ended done counts in no figure.
+        Assert.Null(_server.Run(open.Id)!.Figures);
+
+        // Nothing changed: nothing is said again.
+        var told = _server.Reports.Count;
+        await runner.SyncAsync();
+        Assert.Equal(told, _server.Reports.Count);
+    }
+
+    [Fact]
     public void The_served_repositories_are_kept_in_the_configuration_of_the_user_next_to_what_is_there()
     {
         CidConfig.SetForUser(_store, CidConfig.QueueUrlKey, "https://cid.example.com");

@@ -265,11 +265,32 @@ public sealed class QueueStore
         if (version < 1) CreateTasks(connection);
         if (version < 2) CreatePeople(connection);
         if (version < 3) CreateProjects(connection);
+        if (version < 4) CreateFigures(connection);
         transaction.Commit();
     }
 
     /// <summary>The user_version of a file that has every table this server knows.</summary>
-    internal const long Newest = 3;
+    internal const long Newest = 4;
+
+    /// <summary>
+    /// Version 4: what the runs of a developer came to, one row a run, as their machine reported it.
+    /// The server keeps it after the run is gone from the machine, for the statistics.
+    /// </summary>
+    private static void CreateFigures(SqliteConnection connection)
+    {
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS run_figures (
+                person TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                repository TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                figures TEXT NOT NULL,
+                PRIMARY KEY (person, run_id)
+            )
+            """);
+        Execute(connection, "CREATE INDEX IF NOT EXISTS run_figures_by_day ON run_figures (person, started_at)");
+        Execute(connection, "PRAGMA user_version = 4");
+    }
 
     /// <summary>
     /// Version 3: the projects of the team, each with the address its repository is cloned from, so

@@ -105,6 +105,52 @@ public sealed class RunReport
 
     /// <summary>The repository it works in, by the name of its folder.</summary>
     public string Repository { get; set; } = "";
+
+    /// <summary>What it came to, once it ended done: the server keeps it for its statistics. Null for every other run.</summary>
+    public ReportedFigures? Figures { get; set; }
+}
+
+/// <summary>
+/// The figures of a run that ended done, as <c>cid stats</c> counts them (<see cref="RunFigures"/>),
+/// with the lines its change added and removed. Numbers only: nothing of the task or the code.
+/// </summary>
+public sealed class ReportedFigures
+{
+    public int Corrections { get; set; }
+    public int Wishes { get; set; }
+
+    /// <summary>Whether the run is left out of the share without a correction, as <see cref="RunFigures.IsLeftOut"/> says.</summary>
+    public bool LeftOut { get; set; }
+
+    public int PlanChanges { get; set; }
+    public int ReviewRounds { get; set; }
+    public int Blocking { get; set; }
+    public int Minor { get; set; }
+    public int FaultsTried { get; set; }
+    public int FaultsNoticed { get; set; }
+
+    /// <summary>Null in a run that does not keep them, which is not the same as none.</summary>
+    public int? RetestSteps { get; set; }
+
+    /// <summary>The lines of the change against the commit it began from; null where git could not tell any more.</summary>
+    public int? LinesAdded { get; set; }
+    public int? LinesRemoved { get; set; }
+
+    public static ReportedFigures From(RunFigures figures, (int Added, int Removed)? lines) => new()
+    {
+        Corrections = figures.Corrections,
+        Wishes = figures.Wishes,
+        LeftOut = figures.IsLeftOut,
+        PlanChanges = figures.PlanChanges,
+        ReviewRounds = figures.ReviewRounds,
+        Blocking = figures.Blocking,
+        Minor = figures.Minor,
+        FaultsTried = figures.FaultsTried,
+        FaultsNoticed = figures.FaultsNoticed,
+        RetestSteps = figures.RetestSteps,
+        LinesAdded = lines?.Added,
+        LinesRemoved = lines?.Removed,
+    };
 }
 
 /// <summary>What a run asks its user.</summary>

@@ -166,6 +166,7 @@ public sealed class RunnerHost(
         {
             var served = await ServedAsync();
             var reports = Reports(served);
+            await FiguresAsync(reports);
             var hello = RunnerProtocol.Write(new RunnerHello
             {
                 Machine = Environment.MachineName,
@@ -262,6 +263,43 @@ public sealed class RunnerHost(
         }
 
         return reports;
+    }
+
+    /// <summary>The figures of the runs that ended done, read again only when the run or its journal was written since.</summary>
+    private readonly Dictionary<string, (DateTime Written, ReportedFigures Figures)> _figures = [];
+
+    private async Task FiguresAsync(List<RunReport> reports)
+    {
+        foreach (var report in reports.Where(report => report.State.Status == RunStatus.Done))
+        {
+            var state = report.State;
+            var written = new[] { "run.json", "journal.jsonl" }.Max(name => File.GetLastWriteTimeUtc(store.FilePath(state.Id, name)));
+            if (!_figures.TryGetValue(state.Id, out var known) || known.Written != written)
+            {
+                known = (written, ReportedFigures.From(RunFigures.Read(store, state), await LinesAsync(state)));
+                _figures[state.Id] = known;
+            }
+
+            report.Figures = known.Figures;
+        }
+
+        foreach (var gone in _figures.Keys.Except(reports.Select(report => report.State.Id)).ToList()) _figures.Remove(gone);
+    }
+
+    /// <summary>The lines the change of a run added and removed, against the commit it began from; null where git cannot tell.</summary>
+    private static async Task<(int Added, int Removed)?> LinesAsync(RunState state)
+    {
+        if (state.BaseCommit.Length == 0 || state.Branch.Length == 0 || !Directory.Exists(state.RepoPath)) return null;
+        var git = new Git(state.RepoPath);
+        foreach (var tip in new[] { state.HeadCommit, state.Branch }.Where(tip => tip.Length > 0))
+        {
+            var said = await git.TryRunAsync(CancellationToken.None, "diff", "--shortstat", state.BaseCommit, tip, "--");
+            if (said.Code != 0) continue;
+            int Count(string word) => System.Text.RegularExpressions.Regex.Match(said.Out, @"(\d+) " + word) is { Success: true } match ? int.Parse(match.Groups[1].Value) : 0;
+            return (Count("insertion"), Count("deletion"));
+        }
+
+        return null;
     }
 
     /// <summary>A run as the disk has it, read again only when its file was written since.</summary>

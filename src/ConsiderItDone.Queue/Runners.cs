@@ -17,7 +17,7 @@ public sealed record RunnerView(bool Connected, string Machine, string Version, 
 /// it has to outlast the server. The pages read from here and steer the runs through here; the
 /// server itself decides nothing for a run.
 /// </summary>
-public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, ILogger<Runners> log)
+public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, Statistics statistics, ILogger<Runners> log)
 {
     /// <summary>How long a runner has to answer what it is asked.</summary>
     internal static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
@@ -119,6 +119,8 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, ILogge
             if (!Current(person, connection, out var runner)) return;
             runner.Runs[report.State.Id] = report;
         }
+
+        statistics.Keep(person.Id, report);
 
         Changed?.Invoke(person.Id);
     }
