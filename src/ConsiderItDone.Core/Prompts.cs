@@ -319,13 +319,28 @@ public static partial class Texts
 
     public const string ScanPrefix = "Security scan ";
 
-    /// <summary>The command and the exit code of a note of <see cref="Scanned"/>; null for any other text.</summary>
-    internal static (string Command, int Code)? ScanOf(string note) =>
-        ScanNote().Match(note) is { Success: true } match && int.TryParse(match.Groups[3].Value, CultureInfo.InvariantCulture, out var code)
-            ? (match.Groups[1].Value, code)
-            : null;
+    /// <summary>The exit code cid gives a scanner it stopped or could not start: it got no result.</summary>
+    public const int ScanUnfinished = -1;
 
-    [GeneratedRegex(@"^Security scan `(.+?)` ran before review round (\d+): exit code (-?\d+);")]
+    /// <summary>What cid says of a scanner it stopped after ten minutes.</summary>
+    public const string ScanStopped = "It ran for ten minutes and was stopped.";
+
+    /// <summary>How cid says that a scanner could not be started, before why.</summary>
+    public const string ScanNotRun = "It could not be run: ";
+
+    /// <summary>
+    /// The command and the exit code of a note of <see cref="Scanned"/>; the code is null where cid
+    /// stopped the scanner or could not start it. Null for any other text.
+    /// </summary>
+    internal static (string Command, int? Code)? ScanOf(string note)
+    {
+        if (ScanNote().Match(note) is not { Success: true } match || !int.TryParse(match.Groups[3].Value, CultureInfo.InvariantCulture, out var code)) return null;
+        var said = match.Groups[4].Value;
+        var unfinished = code == ScanUnfinished && (said.StartsWith(ScanStopped, StringComparison.Ordinal) || said.StartsWith(ScanNotRun, StringComparison.Ordinal));
+        return (match.Groups[1].Value, unfinished ? null : (int?)code);
+    }
+
+    [GeneratedRegex(@"^Security scan `(.+?)` ran before review round (\d+): exit code (-?\d+); (.*)")]
     private static partial Regex ScanNote();
 
     /// <summary>The journal's note on a picture the implementer looked at: "Looked at the picture usage-light.png: …".</summary>

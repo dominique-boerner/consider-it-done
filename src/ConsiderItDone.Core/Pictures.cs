@@ -112,6 +112,13 @@ public static class Pictures
     }
 
     /// <summary>
+    /// The section as cid wrote it before the pictures were folded, under a heading of its own: a pull
+    /// request text kept from then still names them so.
+    /// </summary>
+    internal static string Unfolded(IReadOnlyList<KeptPicture> pictures) =>
+        pictures.Count == 0 ? "" : ("## What the agents looked at\n\n" + string.Concat(pictures.Select(picture => $"- `{picture.Name}`: {picture.Caption}\n"))).TrimEnd();
+
+    /// <summary>
     /// "owner/name" where the remote is on GitHub, by its address as git uses it or as it was set,
     /// before a rewrite of the user's; null elsewhere, where pictures are named only.
     /// </summary>

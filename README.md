@@ -120,7 +120,8 @@ the next is a document, never a memory.
    bad result shows without opening it: "Acceptance criteria: 7 of 8 tested", with the test
    of each; "Performance: 1 hot path, counted by a test", with the times before and after;
    "Checked automatically: 415 tests passed, 7 of 10 faults noticed, 1 of 2 scanners reported
-   something", with what was built, tried and run; and "What the agents looked at: 16
+   something", with what was built, tried and run (a scanner cid stopped after ten minutes or
+   could not start counts as one that "did not finish"); and "What the agents looked at: 16
    pictures", each with what it shows and what was checked on it. "Details of the run", the
    journal, comes last. A fold with nothing to count is left out, and so is Known issues
    where nothing is wrong. Meerkat shows the text as GitHub does with the folds closed, and

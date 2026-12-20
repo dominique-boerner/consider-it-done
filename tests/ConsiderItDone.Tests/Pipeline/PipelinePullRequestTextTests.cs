@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
@@ -207,6 +208,9 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         Assert.Contains("Checked automatically: 415 tests passed, 7 of 10 faults noticed, estimated", visible);
         Assert.Contains("What the agents looked at: 16 pictures", visible);
         Assert.DoesNotContain("folded", visible);
+
+        // The one line the task asks for stands between Known issues and the folds.
+        Assert.Contains("\n\nCloses #76\n\nAcceptance criteria: 8 of 8 tested", visible);
         var words = visible.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
         Assert.True(words < 350, $"{words} words:\n{visible}");
     }
@@ -247,6 +251,90 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
     }
 
     [Fact]
+    public async Task A_scanner_that_could_not_be_started_counts_as_one_that_did_not_finish_and_not_as_one_that_reported_something()
+    {
+        ShellRunner shell = (line, _, _) => line.StartsWith("audit", StringComparison.Ordinal)
+            ? throw new Win32Exception(2, "The system cannot find the file specified.")
+            : Task.FromResult(new ProcResult(0, "", ""));
+        var config = new CidConfig { SecurityCommands = [.. Scanners] };
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, config, new FakeAgent(), new ScriptedUser(), state, shell).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Contains(
+            "Security scan `audit --vulnerable` ran before review round 2: exit code -1; It could not be run: The system cannot find the file specified.",
+            _store.ReadJournal(state.Id).Select(entry => entry.Text));
+        Assert.Contains("<details><summary>Checked automatically: 1 of 2 scanners did not finish</summary>", Above(state));
+    }
+
+    // ---- What cid counts, without a run ----------------------------------------------------------
+
+    /// <summary>The visible part of the text cid builds of a report with one change, and of what else is given.</summary>
+    private static string Built(ReportResult? report = null, AnalysisResult? analysis = null, IReadOnlyList<JournalEntry>? journal = null, IReadOnlyList<Mutant>? mutants = null) =>
+        PullRequestText.Visible(PullRequestText.Build(report ?? new ReportResult { Title = "Greet", Changes = ["Adds a greeting."] }, analysis, journal ?? [], mutants ?? [], []));
+
+    private static JournalEntry Note(StageId stage, string text) => new() { Stage = stage, Kind = JournalKind.Note, Text = text, Time = DateTimeOffset.Now };
+
+    [Fact]
+    public void Without_steps_Retest_required_says_the_reporters_sentence_on_why_nothing_is_left_for_a_person()
+    {
+        var report = new ReportResult { Title = "Greet", Changes = ["Adds a greeting."], NoRetest = "The agents tried every step:\nthe tests stand in for them." };
+
+        Assert.Equal(["The agents tried every step: the tests stand in for them."], Section(Built(report), PullRequestText.RetestHeading));
+    }
+
+    [Theory]
+    [InlineData(0, "Performance: 3 hot paths, none counted by a test")]
+    [InlineData(1, "Performance: 3 hot paths, 1 counted by a test")]
+    [InlineData(2, "Performance: 3 hot paths, 2 counted by a test")]
+    [InlineData(3, "Performance: 3 hot paths, each counted by a test")]
+    public void The_performance_line_says_how_many_of_several_hot_paths_a_test_counts(int tested, string summary)
+    {
+        var analysis = new AnalysisResult { HotPaths = ["Listing, on every request", "Drawing, on every tick", "Saving, on every change"] };
+        var journal = Enumerable.Range(1, tested)
+            .Select(i => Note(StageId.Implementation, Texts.AcceptanceNote(new AcceptanceTest { Criterion = $"H{i}", Test = $"tests/HotTests.cs: Counts_H{i}" })))
+            .ToList();
+
+        Assert.EndsWith($"\n\n{summary}", Built(analysis: analysis, journal: journal));
+    }
+
+    [Fact]
+    public void A_fault_that_told_nothing_is_not_counted_among_those_tried()
+    {
+        static Mutant Fault(string id, string outcome) => new() { Id = id, Outcome = outcome };
+        List<Mutant> mutants = [Fault("M1", MutantOutcome.Killed), Fault("M2", MutantOutcome.Survived), Fault("M3", MutantOutcome.Invalid)];
+
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 faults noticed", Built(mutants: mutants));
+    }
+
+    [Fact]
+    public void Each_scanner_counts_by_its_latest_round_and_one_cid_stopped_counts_as_one_that_did_not_finish()
+    {
+        static JournalEntry Scan(string command, int code, string said, int round) => Note(StageId.Review, Texts.Scanned(command, new ProcResult(code, said, ""), round));
+        var journal = new List<JournalEntry>
+        {
+            Scan("audit --vulnerable", 1, "Json.Old 1.0.0 High", 1),
+            Scan("secrets --scan", 0, "", 1),
+            Scan("audit --vulnerable", 0, "", 2),
+            Scan("secrets --scan", 0, "", 2),
+        };
+
+        // The audit found a package before the fix, and nothing after it.
+        Assert.EndsWith("\n\nChecked automatically: 2 scanners found nothing", Built(journal: journal));
+
+        // In the next round the audit hangs and cid stops it, and the other finds a key.
+        journal.Add(Scan("audit --vulnerable", Texts.ScanUnfinished, Texts.ScanStopped, 3));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners did not finish", Built(journal: journal));
+        journal.Add(Scan("secrets --scan", 1, "A key in config.json", 3));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something, 1 of 2 scanners did not finish", Built(journal: journal));
+
+        // A scanner of its own that ends with the same code and says something else did finish.
+        journal.Add(Scan("audit --vulnerable", Texts.ScanUnfinished, "Json.Old 1.0.0 High", 4));
+        Assert.EndsWith("\n\nChecked automatically: 2 of 2 scanners reported something", Built(journal: journal));
+    }
+
+    [Fact]
     public async Task More_than_six_changes_a_change_over_several_lines_and_a_table_are_shown_as_six_lines_and_no_table()
     {
         var agent = new FakeAgent
@@ -262,7 +350,7 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
                     "The greeting is not translated:\n\n| Language | Greeting |\n|---|---|\n| de | Hallo |",
                     "A quoted <details><summary>fold</summary> inside an item stays as it is.",
                 ],
-                Tests = "12 <b>tests</b> passed",
+                Tests = "12 <b>tests</b> passed & 3 grün, the UI tests weren't run",
                 Checked = "",
             },
         };
@@ -285,9 +373,10 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
             Section(visible, "## Known issues"));
         Assert.DoesNotContain(Lines(visible), line => line.TrimStart().StartsWith('|'));
 
-        // What the reporter writes stands on a summary line as text, not as markup that could end the fold.
-        Assert.Contains("<details><summary>Checked automatically: 12 &lt;b&gt;tests&lt;/b&gt; passed</summary>", above);
-        Assert.Contains("\n\nChecked automatically: 12 <b>tests</b> passed", visible);
+        // What the reporter writes stands on a summary line as text, not as markup that could end the fold;
+        // only what could do that is escaped, so that the text stays readable where it is shown raw.
+        Assert.Contains("<details><summary>Checked automatically: 12 &lt;b&gt;tests&lt;/b&gt; passed &amp; 3 grün, the UI tests weren't run</summary>", above);
+        Assert.Contains("\n\nChecked automatically: 12 <b>tests</b> passed & 3 grün, the UI tests weren't run", visible);
         Assert.Equal(0, _store.Load(state.Id)!.RetestSteps);
     }
 
@@ -312,7 +401,9 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
     // ---- The text as a conversion: what is folded is read back as its summary line -------------
 
     private static readonly Gen<string> Item = Gen.String[
-        Gen.OneOf(Gen.Char['a', 'z'], Gen.Const(' '), Gen.Const('\n'), Gen.Const('|'), Gen.Const('-'), Gen.Const('#'), Gen.Const('<'), Gen.Const('>'), Gen.Const('1'), Gen.Const('.')),
+        Gen.OneOf(
+            Gen.Char['a', 'z'], Gen.Const(' '), Gen.Const('\n'), Gen.Const('|'), Gen.Const('-'), Gen.Const('#'), Gen.Const('<'), Gen.Const('>'), Gen.Const('1'), Gen.Const('.'),
+            Gen.Const('&'), Gen.Const(';'), Gen.Const('\''), Gen.Const('ü')),
         0,
         24];
 

@@ -165,6 +165,15 @@ public sealed class PipelinePictureTests : PipelineTestBase
         // Pushed again, the same pictures make no new commit.
         await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
         Assert.Equal(tip, await Remote().LineAsync(_ct, "rev-parse", $"refs/heads/{Pictures.Branch}"));
+
+        // A text written before the pictures were folded names them under a heading of their own: they are shown all the same, folded.
+        const string named = "## What the agents looked at\n\n- `pill-light.png`: " + Light + "\n- `pill-dark.png`: The pill in the dark look.";
+        _store.Write(run.Id, "pr.md", $"## Changes\n\n- Adds a greeting.\n\n{named}\n\n{Texts.RunDetailsStart}\n\n</details>\n");
+        sent = null;
+        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
+        Assert.NotNull(sent);
+        Assert.Contains($"## Changes\n\n- Adds a greeting.\n\n{fold}{light}", sent);
+        Assert.DoesNotContain("## What the agents looked at", sent);
     }
 
     [Fact]

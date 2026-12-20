@@ -69,7 +69,8 @@ public static partial class PullRequestText
     /// </summary>
     public static string Fold(string summary, string body)
     {
-        var line = $"<details><summary>{WebUtility.HtmlEncode(summary)}</summary>";
+        // Only what could end the summary or open a tag is escaped: the rest stays readable where the text is shown raw.
+        var line = $"<details><summary>{summary.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")}</summary>";
         return body.Trim().Length == 0 ? $"{line}\n\n</details>" : $"{line}\n\n{body.Trim()}\n\n</details>";
     }
 
@@ -155,20 +156,27 @@ public static partial class PullRequestText
         return $"{noticed} of {tried.Count} {(tried.Count == 1 ? "fault" : "faults")} noticed" + (estimated ? ", estimated" : "");
     }
 
-    /// <summary>"2 scanners found nothing", or "1 of 2 scanners reported something": each command by its latest round.</summary>
+    /// <summary>
+    /// "2 scanners found nothing", or "1 of 2 scanners reported something" and "1 of 2 scanners did not
+    /// finish", for one cid stopped or could not start: each command by its latest round.
+    /// </summary>
     private static string Scanners(IReadOnlyList<JournalEntry> journal)
     {
-        var codes = new Dictionary<string, int>(StringComparer.Ordinal);
+        var codes = new Dictionary<string, int?>(StringComparer.Ordinal);
         foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal)))
         {
             if (Texts.ScanOf(entry.Text) is { } scan) codes[scan.Command] = scan.Code;
         }
 
         if (codes.Count == 0) return "";
-        var reported = codes.Values.Count(code => code != 0);
-        return reported == 0
-            ? $"{Texts.Counted(codes.Count, "scanner")} found nothing"
-            : $"{reported} of {Texts.Counted(codes.Count, "scanner")} reported something";
+        var all = Texts.Counted(codes.Count, "scanner");
+        var reported = codes.Values.Count(code => code is not (null or 0));
+        var unfinished = codes.Values.Count(code => code is null);
+        if (reported == 0 && unfinished == 0) return $"{all} found nothing";
+        var parts = new List<string>();
+        if (reported > 0) parts.Add($"{reported} of {all} reported something");
+        if (unfinished > 0) parts.Add($"{unfinished} of {all} did not finish");
+        return string.Join(", ", parts);
     }
 
     // ---- Criteria and their tests ---------------------------------------------------------------

@@ -1763,11 +1763,11 @@ public sealed class Pipeline
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new ProcResult(-1, "", "It ran for ten minutes and was stopped.");
+            return new ProcResult(Texts.ScanUnfinished, "", Texts.ScanStopped);
         }
         catch (Exception e) when (e is PipelineException or System.ComponentModel.Win32Exception or IOException)
         {
-            return new ProcResult(-1, "", $"It could not be run: {e.Message}");
+            return new ProcResult(Texts.ScanUnfinished, "", $"{Texts.ScanNotRun}{e.Message}");
         }
     }
 
