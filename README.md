@@ -440,6 +440,19 @@ or from a server on the machine itself.
   the team works as before.
 - `/machine` shows a developer their machine, when it was last seen, and withdraws it; an admin
   sees and withdraws everyone's. A withdrawn token gets 401.
+- **The tab counts what needs you.** On every page with the list of runs the title of the tab
+  starts with the number of runs that need their developer, as the bell has it: `(1) cid`,
+  `(3) Fix the login · cid`, `(99+)` above 99, and no brackets with none. It follows while the
+  tab is in the background.
+- **Notifications of the browser**, for who wants them: `/machine` has a switch "Tell me when a
+  run needs me", off by default. Turning it on asks the browser for its permission, then and never
+  by itself; a browser that refuses leaves the switch off and the page says where to allow it
+  again. With it on, a run that comes to need you gives one notification with its key and title
+  and what it needs, and a click on it opens the run. None comes for what waited already when the
+  page was opened, and none while you look at the page. The switch is kept by the browser
+  (`cid.notify` in its storage), so it is a matter of the device and nothing of it goes to the
+  server. **A notification comes only while a tab of the pages is open**, in the background or in
+  another window: with every tab closed nothing tells you.
 - `/statistics` shows a developer what their runs came to over 7, 30 or 90 days, in three views:
   the runs and how many needed no correction after their end, the findings of the review by kind,
   and the faults of mutation testing the tests noticed at first, each with a line for every day,

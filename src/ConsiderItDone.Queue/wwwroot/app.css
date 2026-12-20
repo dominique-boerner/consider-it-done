@@ -148,6 +148,7 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .looks legend { padding: 0; margin-bottom: 12px; font-size: 16px; font-weight: 700; }
 .looks label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .looks input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+.looks .says { flex-basis: 100%; max-width: 60ch; }
 .line.machine { display: flex; gap: 24px; align-items: center; justify-content: space-between; width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .avatar { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--hover); border: 1px solid var(--border); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
 

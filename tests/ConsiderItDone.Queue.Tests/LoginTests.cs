@@ -314,6 +314,58 @@ public sealed class LoginTests : IDisposable
     }
 
     [Fact]
+    public void The_switch_for_notifications_asks_the_browser_only_when_it_is_turned_on_and_goes_back_when_the_browser_refuses()
+    {
+        using var pages = Pages(Kim);
+        pages.JSInterop.Setup<string?>("cid.notify.ask").SetResult("on");
+        var page = pages.Render<MachinePage>();
+
+        // Off at first, with a name, and nothing was asked of the browser by itself.
+        var toggle = page.Find("#notifications #notify");
+        Assert.Equal(("Notifications", "checkbox", "switch", false, false),
+            (page.Find("#notifications legend").TextContent, toggle.GetAttribute("type"), toggle.GetAttribute("role"), toggle.HasAttribute("checked"), toggle.HasAttribute("disabled")));
+        Assert.Equal("Tell me when a run needs me", toggle.ParentElement!.TextContent.Trim());
+        Assert.Equal("notify-says", toggle.GetAttribute("aria-describedby"));
+        Assert.DoesNotContain(pages.JSInterop.Invocations, call => call.Identifier == "cid.notify.ask");
+
+        // Turned on: the browser is asked, allows, and the switch stays on.
+        page.Find("#notify").Change(true);
+        Assert.Single(pages.JSInterop.Invocations, call => call.Identifier == "cid.notify.ask");
+        Assert.True(page.Find("#notify").HasAttribute("checked"));
+        Assert.Contains("while a tab of these pages is open", page.Find("#notify-says").TextContent);
+
+        // Turned off: kept at once, without asking.
+        page.Find("#notify").Change(false);
+        Assert.Single(pages.JSInterop.Invocations, call => call.Identifier == "cid.notify.off");
+        Assert.False(page.Find("#notify").HasAttribute("checked"));
+
+        // A browser that refuses: the switch goes back to off, and the page says where they are allowed again.
+        using var refusing = Pages(Kim);
+        refusing.JSInterop.Setup<string?>("cid.notify.ask").SetResult("blocked");
+        var refused = refusing.Render<MachinePage>();
+        refused.Find("#notify").Change(true);
+        Assert.False(refused.Find("#notify").HasAttribute("checked"));
+        Assert.Contains("The browser blocks notifications for this site.", refused.Find("#notify-says").TextContent);
+        Assert.Contains("site settings of the browser", refused.Find("#notify-says").TextContent);
+
+        // One that kept the switch on shows it on; one that blocks them since shows it off; one without notifications cannot be asked.
+        using var kept = Pages(Kim);
+        kept.JSInterop.Setup<string?>("cid.notify.state").SetResult("on");
+        var on = kept.Render<MachinePage>();
+        on.WaitForAssertion(() => Assert.True(on.Find("#notify").HasAttribute("checked")));
+        using var blocking = Pages(Kim);
+        blocking.JSInterop.Setup<string?>("cid.notify.state").SetResult("blocked");
+        var blocked = blocking.Render<MachinePage>();
+        blocked.WaitForAssertion(() => Assert.Contains("blocks notifications", blocked.Find("#notify-says").TextContent));
+        Assert.False(blocked.Find("#notify").HasAttribute("checked"));
+        using var without = Pages(Kim);
+        without.JSInterop.Setup<string?>("cid.notify.state").SetResult("none");
+        var none = without.Render<MachinePage>();
+        none.WaitForAssertion(() => Assert.True(none.Find("#notify").HasAttribute("disabled")));
+        Assert.Equal("This browser has no notifications.", none.Find("#notify-says").TextContent);
+    }
+
+    [Fact]
     public async Task A_developer_sees_and_withdraws_their_machine_and_an_admin_everyones()
     {
         await JoinAsync(Alex, "alex-laptop");

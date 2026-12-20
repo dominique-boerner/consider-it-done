@@ -519,6 +519,108 @@ public sealed class PagesTests : IDisposable
         Assert.Equal(("No repository", "The repository the task is for: No repository", true), (button.QuerySelector(".name")!.TextContent, button.GetAttribute("aria-label"), button.HasAttribute("disabled")));
     }
 
+    /// <summary>The title the page told the browser to show in the tab last.</summary>
+    private static string? Tab(BunitContext pages) =>
+        pages.JSInterop.Invocations.Where(call => call.Identifier == "cid.title").Select(call => (string?)call.Arguments[0]).LastOrDefault();
+
+    /// <summary>The notifications the page asked the browser to show: id, title, text and where a click leads.</summary>
+    private static List<(string Id, string Title, string Text, string Address)> Told(BunitContext pages) =>
+        [.. pages.JSInterop.Invocations.Where(call => call.Identifier == "cid.notify.tell")
+            .Select(call => ((string)call.Arguments[0]!, (string)call.Arguments[1]!, (string)call.Arguments[2]!, (string)call.Arguments[3]!))];
+
+    [Fact]
+    public void The_title_of_the_tab_starts_with_the_number_of_runs_that_need_one_as_the_bell_has_it()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-works", RunStatus.Running, "Pay by invoice");
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+        page.WaitForAssertion(() => Assert.Equal("cid", Tab(pages)));
+
+        Act(() => Run(Alex, "run-asks", RunStatus.Waiting, "Add a greeting"));
+        page.WaitForAssertion(() => Assert.Equal("(1) cid", Tab(pages)));
+        Assert.Equal("1", page.Find("#bell .badge").TextContent);
+        Act(() => Run(Alex, "run-works", RunStatus.Waiting, "Pay by invoice"));
+        page.WaitForAssertion(() => Assert.Equal("(2) cid", Tab(pages)));
+
+        // Answered, they count no longer; with none the title has no brackets.
+        Act(() => Run(Alex, "run-asks", RunStatus.Running, "Add a greeting"));
+        page.WaitForAssertion(() => Assert.Equal("(1) cid", Tab(pages)));
+        Act(() => Run(Alex, "run-works", RunStatus.Done, "Pay by invoice"));
+        page.WaitForAssertion(() => Assert.Equal("cid", Tab(pages)));
+
+        // A run's page: the number stands before the run's title.
+        Act(() => Run(Alex, "run-asks", RunStatus.Waiting, "Add a greeting"));
+        using var others = Pages(Alex);
+        var run = others.Render<RunPage>(parameters => parameters.Add(shown => shown.Id, "run-asks"));
+        run.WaitForAssertion(() => Assert.Equal("(1) Add a greeting · cid", Tab(others)));
+
+        // Over 99 it says so, as the bell does.
+        using var many = new BunitContext();
+        many.JSInterop.Mode = JSRuntimeMode.Loose;
+        var view = new RunnerView(true, "alex-laptop", "1.2.3", [], [.. Enumerable.Range(0, 100).Select(number => Report($"run-{number}", RunStatus.Waiting, $"Task {number}"))]);
+        var frame = many.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, view).Add(shell => shell.Title, "Statistics · cid"));
+        frame.WaitForAssertion(() => Assert.Equal("(99+) Statistics · cid", Tab(many)));
+    }
+
+    [Fact]
+    public void A_run_that_comes_to_need_one_gives_one_notification_while_nobody_looks_and_what_waited_already_gives_none()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-old", RunStatus.Waiting, "Add a greeting");
+        using var pages = Pages(Alex);
+        pages.JSInterop.Setup<bool>("cid.notify.wanted").SetResult(true);
+        pages.JSInterop.Setup<bool>("cid.notify.away").SetResult(true);
+        var page = pages.Render<Home>();
+        page.WaitForAssertion(() => Assert.Equal("(1) cid", Tab(pages)));
+
+        // What waited when the page was opened is no news: the number in the title tells of it.
+        Assert.Empty(Told(pages));
+
+        var asks = Report("run-new", RunStatus.Waiting, "Pay by invoice", report => report.State.Queue = new QueueLink { Key = "SHOP-2" });
+        Act(() => Runners.Run(Alex, Alex.Id + "-connection", asks));
+
+        // One notification: the run's key and title, what it needs in the words of the list, and its id as tag.
+        page.WaitForAssertion(() => Assert.Single(Told(pages)));
+        var told = Told(pages)[0];
+        Assert.Equal(("run-new", "SHOP-2 Pay by invoice", "/runs/run-new"), (told.Id, told.Title, told.Address));
+        Assert.Equal(RunLines.Line(asks), told.Text);
+        Assert.NotEmpty(told.Text);
+
+        // Drawn again for something else: not told again.
+        Act(() => Run(Alex, "run-other", RunStatus.Running, "Trim empty lines"));
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll("a[href='/runs/run-other']")));
+        Assert.Single(Told(pages));
+
+        // It leaves what needs one and comes back later: news again.
+        Act(() => Run(Alex, "run-new", RunStatus.Running, "Pay by invoice"));
+        page.WaitForAssertion(() => Assert.Equal("(1) cid", Tab(pages)));
+        Act(() => Run(Alex, "run-new", RunStatus.Waiting, "Pay by invoice"));
+        page.WaitForAssertion(() => Assert.Equal(2, Told(pages).Count));
+        Assert.Equal(["run-new", "run-new"], Told(pages).Select(note => note.Id));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void No_notification_comes_with_the_switch_off_or_while_the_page_is_looked_at(bool wanted, bool away)
+    {
+        Runner(Alex, Shop);
+        using var pages = Pages(Alex);
+        pages.JSInterop.Setup<bool>("cid.notify.wanted").SetResult(wanted);
+        pages.JSInterop.Setup<bool>("cid.notify.away").SetResult(away);
+        var page = pages.Render<Home>();
+        page.WaitForAssertion(() => Assert.Equal("cid", Tab(pages)));
+
+        Act(() => Run(Alex, "run-new", RunStatus.Waiting, "Pay by invoice"));
+
+        // The title follows all the same.
+        page.WaitForAssertion(() => Assert.Equal("(1) cid", Tab(pages)));
+        Assert.Empty(Told(pages));
+        // Who does not want them is not even asked whether they look.
+        Assert.Equal(wanted ? 1 : 0, pages.JSInterop.Invocations.Count(call => call.Identifier == "cid.notify.away"));
+    }
+
     [Fact]
     public void Without_a_machine_the_start_says_how_to_connect_one_and_shows_no_task()
     {

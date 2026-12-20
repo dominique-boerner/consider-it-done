@@ -5,7 +5,12 @@
     var groups = View.Runs.ToLookup(RunLines.Group);
     var waiting = groups[RunGroup.NeedsYou];
     var count = waiting.Count();
+    Notice(groups);
+    // Worked out here and not inside the title: what stands in it is drawn only where the page has a head.
+    var title = Titled(count);
 }
+@* The tab says how many runs need one, as the bell does, for who looks at another tab. *@
+<PageTitle>@title</PageTitle>
 <div class="shell @(_folded ? "folded" : "") @(_open == Panel.Runs ? "listing" : "")">
     @* On a narrow screen, such as a phone, this bar is all that stands above the page: the list, what needs one and who one is open from it. *@
     <header class="topbar" @onkeydown="OnKey">
@@ -184,6 +189,9 @@
     /// <summary>Whether the page is the start page, which the house of the list then says.</summary>
     [Parameter] public bool Start { get; set; }
 
+    /// <summary>The title of the page, which the tab shows behind the number of runs that need one.</summary>
+    [Parameter] public string Title { get; set; } = "cid";
+
     /// <summary>The id of the run the page shows, which is marked in the list.</summary>
     [Parameter] public string? Selected { get; set; }
 
@@ -217,6 +225,78 @@
     /// <summary>Whether the search finds a run: by its key, its task, its repository or its branch.</summary>
     private bool Found(RunReport run) => _search.Trim() is not { Length: > 0 } words
         || $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The title the browser was told last: it is told again only when it changes.</summary>
+    private string? _titled;
+
+    /// <summary>The title that is to stand in the tab after this drawing.</summary>
+    private string _title = "cid";
+
+    /// <summary>The runs that needed their user at the last drawing; none before the first, when what waits already is no news.</summary>
+    private HashSet<string>? _needed;
+
+    /// <summary>The runs that came to need their user since, of which the browser is told after the drawing.</summary>
+    private readonly List<RunReport> _news = [];
+
+    /// <summary>Whether this browser wants notifications and may show them, asked of it once the frame stands.</summary>
+    private bool _wanted;
+
+    private string Titled(int count) => _title = count switch
+    {
+        0 => Title,
+        > 99 => $"(99+) {Title}",
+        _ => $"({count}) {Title}",
+    };
+
+    /// <summary>
+    /// Notes which runs came to need their user since the last drawing. A run that is not reported at
+    /// the moment, as while a machine connects anew, keeps its place: only one that is seen elsewhere
+    /// has left, and gives news when it comes back.
+    /// </summary>
+    private void Notice(ILookup<RunGroup, RunReport> groups)
+    {
+        var needs = groups[RunGroup.NeedsYou].ToDictionary(run => run.State.Id);
+        if (_needed is null)
+        {
+            _needed = [.. needs.Keys];
+            return;
+        }
+
+        _news.AddRange(needs.Where(run => !_needed.Contains(run.Key)).Select(run => run.Value));
+        var elsewhere = groups.Where(group => group.Key != RunGroup.NeedsYou).SelectMany(group => group).Select(run => run.State.Id).ToHashSet();
+        _needed.RemoveWhere(elsewhere.Contains);
+        _needed.UnionWith(needs.Keys);
+    }
+
+    /// <summary>Tells the browser the title of the tab when it changed, and of the runs that came to need their user, if it wants to hear and nobody looks.</summary>
+    private async Task TellAsync(bool firstRender)
+    {
+        try
+        {
+            if (firstRender) _wanted = await Script.InvokeAsync<bool>("cid.notify.wanted");
+            if (_titled != _title)
+            {
+                _titled = _title;
+                await Script.InvokeVoidAsync("cid.title", _title);
+            }
+
+            if (_news.Count == 0) return;
+            RunReport[] news = [.. _news];
+            _news.Clear();
+            if (!_wanted || !await Script.InvokeAsync<bool>("cid.notify.away")) return;
+            foreach (var run in news)
+            {
+                var (_, who, what) = RunLines.Says(run);
+                var says = who.Length > 0 ? $"{who}: {what}" : what;
+                var name = $"{RunLines.Key(run.State)} {RunLines.Title(run.State)}".Trim();
+                await Script.InvokeVoidAsync("cid.notify.tell", run.State.Id, name, says.Length > 120 ? says[..119] + "…" : says, $"/runs/{Uri.EscapeDataString(run.State.Id)}");
+            }
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // The page was left meanwhile.
+        }
+    }
 
     private bool Searching => _search.Trim().Length > 0;
 
@@ -334,6 +414,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        await TellAsync(firstRender);
         if (firstRender) await Recall();
         if (_toField)
         {
