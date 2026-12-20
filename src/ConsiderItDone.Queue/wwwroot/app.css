@@ -168,7 +168,8 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 
 /* ---- The frame of every page ------------------------------------------------------------------- */
 .shell { display: grid; grid-template-columns: 257px minmax(0, 1fr); height: 100vh; height: 100dvh; }
-.shell.folded { grid-template-columns: 53px minmax(0, 1fr); }
+/* What only a narrow screen shows: the bar above the page, and what opens from it. */
+.topbar, .backdrop, .popover, #runs-close { display: none; }
 
 .side { background: var(--side); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .side .top { display: flex; align-items: center; justify-content: space-between; padding: 20px 14px 18px 16px; }
@@ -219,10 +220,14 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .gear { color: var(--muted); display: grid; place-items: center; padding: 4px; border-radius: 6px; }
 .gear:hover { color: var(--text); background: var(--hover); }
 
-.shell.folded .side .brand, .shell.folded .search, .shell.folded .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { display: none; }
-.shell.folded .side .top { justify-content: center; padding-left: 0; padding-right: 0; }
-.shell.folded .side { justify-content: space-between; }
-.shell.folded .me { justify-content: center; padding-left: 0; padding-right: 0; }
+/* Folding the list is for a wide screen: on a narrow one the list is a panel, and opens whole. */
+@media (min-width: 861px) {
+    .shell.folded { grid-template-columns: 53px minmax(0, 1fr); }
+    .shell.folded .side .brand, .shell.folded .search, .shell.folded .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { display: none; }
+    .shell.folded .side .top { justify-content: center; padding-left: 0; padding-right: 0; }
+    .shell.folded .side { justify-content: space-between; }
+    .shell.folded .me { justify-content: center; padding-left: 0; padding-right: 0; }
+}
 
 /* The page beside the list, with the dots behind it. */
 .page { position: relative; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
@@ -425,17 +430,66 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .none-page > * { max-width: 843px; }
 .none-page h1 { font-size: 30px; font-weight: 700; }
 
-/* ---- Narrow: the list above the page --------------------------------------------------------------- */
+/* ---- Narrow, such as a phone: a bar above the page, and the list behind its button ------------------ */
 @media (max-width: 860px) {
-    .shell, .shell.folded { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-    .side { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }
+    .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+
+    .topbar { display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 8px; position: relative; z-index: 6; background: var(--side); border-bottom: 1px solid var(--border); }
+    .topbar > button, #runs-close { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; position: relative; flex: none; }
+    .topbar svg { width: 20px; height: 20px; display: block; }
+    .topbar .brand { margin-left: 4px; }
+    .topbar .gap { flex: 1; }
+    .badge { position: absolute; top: 3px; right: 1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--warning); color: var(--on-solid); font: 700 10.5px/16px var(--sans); text-align: center; }
+    .me-open .dot { position: absolute; right: 4px; bottom: 5px; width: 9px; height: 9px; margin: 0; box-shadow: 0 0 0 2px var(--side); }
+    .me-open .dot.off { background: var(--side); }
+
+    /* The list of runs: a panel over the page, out of sight and out of reach until it is opened. */
+    .side { position: fixed; inset: 0 auto 0 0; z-index: 8; width: min(320px, 86vw); max-height: none; transform: translateX(-100%); visibility: hidden; transition: transform 0.18s, visibility 0s 0.18s; }
+    .shell.listing .side { transform: none; visibility: visible; transition: transform 0.18s; box-shadow: 0 0 40px rgba(0, 0, 0, 0.35); }
+    .side .top { padding: 6px 8px 10px 16px; }
+    .side .me, #fold { display: none; }
+
+    /* Beside what is open: a tap there closes it. Behind the list the page is dimmed. */
+    .backdrop { display: block; position: fixed; inset: 0; z-index: 5; }
+    .shell.listing .backdrop { z-index: 7; background: color-mix(in srgb, #000 45%, transparent); }
+
+    .popover { display: block; position: absolute; top: calc(100% + 6px); right: 8px; width: min(360px, calc(100vw - 16px)); max-height: 70vh; max-height: 70dvh; overflow-y: auto; padding: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); }
+    .popover h2 { margin: 0; padding: 8px 10px 9px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--soft); }
+    .popover > p { padding: 6px 10px 8px; }
+    .menu p { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+    .menu .who { font-size: 14px; font-weight: 600; padding-top: 8px; }
+    .menu .machine { color: var(--soft); font-size: 13.5px; }
+    .menu .machine .dot { margin: 0 8px; }
+    .menu a { display: block; margin-top: 4px; padding: 11px 10px; border-top: 1px solid var(--border); text-underline-offset: 2px; }
+
+    /* A phone zooms into a field whose text is smaller than 16. */
+    input, select, textarea, .search input, .only select, .prompt textarea, .prompt input[type=text] { font-size: 16px; }
+
     .start { padding: 28px 16px; }
     .start h1 { font-size: 24px; }
     .compose textarea { font-size: 16px; padding: 18px 18px 6px; min-height: 110px; }
     .compose .bar { padding: 6px 18px 16px; gap: 12px; }
     .compose .hint { display: none; }
     .compose .send { margin-left: auto; }
+    .pick { min-width: 0; flex: 1; }
+    .pick select { min-width: 0; max-width: 100%; }
+    .queue h2 { flex: none; }
+    .only { min-width: 0; }
+    .only select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
     .head, .scroll, .foot { padding-left: 16px; padding-right: 16px; }
-    .stages { overflow-x: auto; }
+    .head .names { flex-wrap: wrap; }
+    /* The line of the stages keeps its words, and is moved sideways where it is longer than the screen. */
+    .stages { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .stage { flex: none; }
     .task { flex-wrap: wrap; }
+    .open-point { flex-wrap: wrap; }
+    .none-page { padding: 28px 16px; }
+
+    main.first { padding: 20px 16px; }
+    .row { flex-wrap: wrap; }
+    .line.machine { flex-wrap: wrap; gap: 12px; }
+}
+
+@media (max-width: 860px) and (prefers-reduced-motion: reduce) {
+    .side, .shell.listing .side { transition: none; }
 }

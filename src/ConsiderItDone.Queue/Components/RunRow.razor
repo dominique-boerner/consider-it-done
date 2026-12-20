@@ -1,0 +1,30 @@
+@* One run in a list: the agent it is with, its key, how old it is, its title and where it stands, linked to its page. *@
+@{
+    var (role, who, what) = RunLines.Says(Run);
+}
+<a class="run @role @(Needs ? "needs" : "") @(Selected ? "selected" : "")" href="@($"/runs/{Uri.EscapeDataString(Run.State.Id)}")" aria-current="@(Selected ? "page" : null)" @onclick="OnPick">
+    <span class="tile icon" aria-hidden="true">@(role == "cid" ? RunLines.Icon(Run) : Talk.MarkOf(role))</span>
+    <span class="what">
+        <span class="first">
+            <span class="key">@(RunLines.Key(Run.State) is { Length: > 0 } key ? key : Run.Repository)</span>
+            <span class="age">@RunLines.Ago(Run.State.CreatedAt, Now)</span>
+        </span>
+        <span class="title">@RunLines.Title(Run.State)</span>
+        <span class="state">@if (who.Length > 0) {<b>@who:</b>}@(who.Length > 0 ? $" {what}" : what)</span>
+    </span>
+</a>
+
+@code {
+    [Parameter, EditorRequired] public RunReport Run { get; set; } = default!;
+
+    /// <summary>Whether the page shows this run.</summary>
+    [Parameter] public bool Selected { get; set; }
+
+    /// <summary>Whether the run waits for its user, which is marked at its left.</summary>
+    [Parameter] public bool Needs { get; set; }
+
+    [Parameter] public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>Called when the run is picked; the link leads to its page by itself.</summary>
+    [Parameter] public EventCallback OnPick { get; set; }
+}
