@@ -3520,6 +3520,8 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(
             "# SHOP-7: Pay by invoice\n\nCustomers ask for it.\nAll of them.\n\nhttps://shop.atlassian.net/browse/SHOP-7",
             run.State.Task);
+        // The run is in the list before its link to the queue is on disk: on a slow machine that takes a moment.
+        await Headless.Until(() => _store.Load(run.Id)?.Queue is not null, "the link of the run to the queue");
         var link = _store.Load(run.Id)!.Queue!;
         Assert.Equal((QueueAddress, "t1", "SHOP-7", "Test"), (link.Server, link.TaskId, link.Key, link.TakenBy));
         Assert.Null(page.Selected);
