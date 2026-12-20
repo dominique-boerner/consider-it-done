@@ -60,6 +60,34 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
+    public async Task On_a_narrow_screen_the_opened_list_is_shown_above_what_dims_the_page_and_fields_have_text_a_phone_does_not_zoom_into()
+    {
+        var sheet = await _server.CreateClient().GetStringAsync("/app.css");
+        var narrow = sheet[sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)..];
+        string Rule(string selector) => Regex.Match(narrow, @"(?m)^\s*" + Regex.Escape(selector) + @"\s*\{(?<in>[^}]*)\}") is { Success: true } rule
+            ? rule.Groups["in"].Value
+            : throw new InvalidOperationException($"The narrow layout has no rule for '{selector}'.");
+        int Layer(string selector) => int.Parse(Regex.Match(Rule(selector), @"z-index:\s*(?<at>\d+)").Groups["at"].Value, CultureInfo.InvariantCulture);
+
+        // Closed, the list is out of sight and out of reach of Tab; opened, it is shown.
+        Assert.Matches(@"visibility:\s*hidden;", Rule(".side"));
+        Assert.Matches(@"visibility:\s*visible;", Rule(".shell.listing .side"));
+        // From the back to the front: the bar, what dims the page behind the list, the list.
+        Assert.True(Layer(".topbar") < Layer(".shell.listing .backdrop"), "What dims the page lies over the bar.");
+        Assert.True(Layer(".shell.listing .backdrop") < Layer(".side"), "The list lies over what dims the page.");
+        // Beside a popover of the bar the backdrop lies under the bar, so the bar's buttons stay to press.
+        Assert.True(Layer(".backdrop") < Layer(".topbar"), "The bar lies over what closes a popover.");
+
+        // 16 px and no less, for every field, also those that set a size of their own elsewhere.
+        var fields = Regex.Match(narrow, @"(?m)^\s*(?<for>input, select, textarea[^{]*)\{\s*font-size:\s*(?<size>[\d.]+)px;");
+        Assert.True(fields.Success);
+        Assert.True(double.Parse(fields.Groups["size"].Value, CultureInfo.InvariantCulture) >= 16, $"Fields have text of {fields.Groups["size"].Value} px on a phone.");
+        Assert.Equal(
+            ["input", "select", "textarea", ".search input", ".only select", ".prompt textarea", ".prompt input[type=text]"],
+            fields.Groups["for"].Value.Split(',').Select(selector => selector.Trim()));
+    }
+
+    [Fact]
     public void Contrast_is_computed_as_WCAG_says()
     {
         Assert.Equal(21, Contrast((0, 0, 0), (255, 255, 255)), 2);

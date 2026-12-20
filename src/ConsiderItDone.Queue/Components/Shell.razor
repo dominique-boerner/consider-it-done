@@ -1,4 +1,5 @@
 @* The frame of every page: the runs of one's machine at the left, as the list of Meerkat, and the page beside it, with its dots behind. *@
+@inject IJSRuntime Script
 @{
     // Once for a drawing: the list and the bell both read from it.
     var groups = View.Runs.ToLookup(RunLines.Group);
@@ -52,7 +53,7 @@
             <div class="popover menu" id="me-menu">
                 <p class="who">
                     <span class="avatar" aria-hidden="true">@Me.Initials</span>
-                    <span class="name" id="me-name">@Me.FullName@(Me.IsAdmin ? ", admin" : "")</span>
+                    <span class="name" id="me-name">@Me.DescribedInFull</span>
                 </p>
                 <p class="machine">
                     <span class="dot @(View.Connected ? "on" : "off")" aria-hidden="true"></span>
@@ -84,7 +85,7 @@
         </div>
         <label class="search">
             <span class="icon" aria-hidden="true">@RunLines.Search</span>
-            <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" />
+            <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" @onkeydown="OnKey" />
         </label>
         <nav class="runs" @onkeydown="OnKey">
             @foreach (var group in Enum.GetValues<RunGroup>())
@@ -153,6 +154,9 @@
     /// <summary>What gets the focus once the frame is drawn: the way out of the list when it opens, or the button of a panel that was closed.</summary>
     private ElementReference? _focus;
 
+    /// <summary>Whether the focus is given back to a button, which is done only while nothing else took it meanwhile.</summary>
+    private bool _back;
+
     /// <summary>Whether the search finds a run: by its key, its task, its repository or its branch.</summary>
     private bool Found(RunReport run) => _search.Trim() is not { Length: > 0 } words
         || $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase);
@@ -174,7 +178,7 @@
     private void Toggle(Panel panel)
     {
         _open = _open == panel ? Panel.None : panel;
-        _focus = _open == Panel.Runs ? _runsClose : null;
+        (_focus, _back) = (_open == Panel.Runs ? _runsClose : null, false);
     }
 
     /// <summary>Closes what is open and leaves the focus where it is: a run was picked, and its page comes.</summary>
@@ -183,6 +187,9 @@
     /// <summary>Closes what is open and gives the focus back to the button that opened it.</summary>
     private void CloseAndReturn()
     {
+        // A second tap that was on its way while the panel closed: the focus still owed to its button is kept.
+        if (_open == Panel.None) return;
+        _back = true;
         _focus = _open switch
         {
             Panel.Runs => _runsOpen,
@@ -211,7 +218,8 @@
         _focus = null;
         try
         {
-            await element.FocusAsync();
+            if (_back) await Script.InvokeVoidAsync("cid.focusBack", element);
+            else await element.FocusAsync();
         }
         catch (Exception gone) when (gone is JSException or InvalidOperationException)
         {
