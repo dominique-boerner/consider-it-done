@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -116,20 +117,20 @@ public class RunnerHostTests : PipelineTestBase
     private static string Announced(params QueueTask[] tasks) => RunnerProtocol.Write(tasks.ToList());
 
     /// <summary>Tells the server what changed until what is waited for is there, as the runner does by itself every second.</summary>
-    private async Task<T> UntilAsync<T>(RunnerHost runner, Func<T?> what) where T : class
+    private async Task<T> UntilAsync<T>(RunnerHost runner, string what, Func<T?> came) where T : class
     {
-        for (var tries = 0; tries < 1500; tries++)
+        for (var waiting = Stopwatch.StartNew(); waiting.Elapsed < Waiting.AtMost;)
         {
             await runner.SyncAsync();
-            if (what() is { } there) return there;
+            if (came() is { } there) return there;
             await Task.Delay(20, _ct);
         }
 
-        throw new Xunit.Sdk.XunitException("What was waited for did not come.");
+        throw new Xunit.Sdk.XunitException($"Waited in vain for {what}.");
     }
 
     private Task<RunReport> AsksAsync(RunnerHost runner, string run, string kind) =>
-        UntilAsync(runner, () => _server.Run(run) is { Prompt: { } prompt } report && prompt.Kind == kind ? report : null);
+        UntilAsync(runner, $"{run} to ask for {kind}", () => _server.Run(run) is { Prompt: { } prompt } report && prompt.Kind == kind ? report : null);
 
     private static string Answered(RunReport asks, object answer) => RunnerProtocol.Write(new RunAnswer
     {
@@ -183,7 +184,7 @@ public class RunnerHostTests : PipelineTestBase
         Assert.Null(runner.Answer(Answered(publish, new Chosen<PublishChoice>(PublishChoice.KeepLocal))));
 
         await runner.EndedAsync(state.Id);
-        var done = await UntilAsync(runner, () => _server.Run(state.Id) is { Active: false, State.Status: RunStatus.Done } report ? report : null);
+        var done = await UntilAsync(runner, "the server to hear the run is done", () => _server.Run(state.Id) is { Active: false, State.Status: RunStatus.Done } report ? report : null);
         Assert.Null(done.Prompt);
         Assert.Equal(QueueTaskStatus.Done, task.Status);
         Assert.Equal("/tasks/t1/done", queue.Told.Last());
@@ -233,7 +234,7 @@ public class RunnerHostTests : PipelineTestBase
 
         _server.Down = true;
         var state = await runner.StartAsync(_repo, "Add a greeting");
-        for (var tries = 0; tries < 1500 && _store.Load(state.Id)?.Status != RunStatus.Waiting; tries++)
+        for (var waiting = Stopwatch.StartNew(); waiting.Elapsed < Waiting.AtMost && _store.Load(state.Id)?.Status != RunStatus.Waiting;)
         {
             await runner.SyncAsync();
             await Task.Delay(20, _ct);
@@ -310,7 +311,7 @@ public class RunnerHostTests : PipelineTestBase
         Assert.Equal("This run is at work.", await runner.CommandAsync(Told(state.Id, RunCommand.Resume)));
         Assert.Null(await runner.CommandAsync(Told(state.Id, RunCommand.Abort)));
         await runner.EndedAsync(state.Id);
-        await UntilAsync(runner, () => _server.Run(state.Id) is { Active: false, State.Status: RunStatus.Aborted } report ? report : null);
+        await UntilAsync(runner, "the server to hear the run was aborted", () => _server.Run(state.Id) is { Active: false, State.Status: RunStatus.Aborted } report ? report : null);
         Assert.Equal("The run does not ask that any more.", runner.Answer(Answered(questions, new[] { "hello" })));
 
         // Its task started anew, as a run of its own.

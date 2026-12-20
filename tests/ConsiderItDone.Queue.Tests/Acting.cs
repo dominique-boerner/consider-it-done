@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Bunit.Rendering;
 
 namespace ConsiderItDone.Queue.Tests;
@@ -12,14 +13,14 @@ internal static class Acting
 {
     public static void Act(Action act)
     {
-        for (var tries = 0; ; tries++)
+        for (var waiting = Stopwatch.StartNew(); ;)
         {
             try
             {
                 act();
                 return;
             }
-            catch (Exception stale) when (tries < 100 && stale is (UnknownEventHandlerIdException or Bunit.ElementNotFoundException))
+            catch (Exception stale) when (waiting.Elapsed < Waiting.AtMost && stale is (UnknownEventHandlerIdException or Bunit.ElementNotFoundException))
             {
                 Thread.Sleep(20);
             }

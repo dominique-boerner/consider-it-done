@@ -1,5 +1,6 @@
 using ConsiderItDone.Core;
 using Microsoft.Extensions.Time.Testing;
+using static ConsiderItDone.Tests.Waiting;
 
 namespace ConsiderItDone.Tests;
 
@@ -179,16 +180,6 @@ public sealed class PipelineLimitTests : PipelineTestBase
         Assert.Null(_store.Load(state.Id)!.Limit);
     }
 
-    private static async Task UntilAsync(Func<bool> condition, string what)
-    {
-        var waiting = System.Diagnostics.Stopwatch.StartNew();
-        while (!condition())
-        {
-            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(20), $"Waited in vain for {what}.");
-            await Task.Delay(10);
-        }
-    }
-
     /// <summary>
     /// Moves the clock on in steps until something happens: the run waits by it, and takes up its timer
     /// only some moments after it says it waits.
@@ -198,7 +189,7 @@ public sealed class PipelineLimitTests : PipelineTestBase
         var waiting = System.Diagnostics.Stopwatch.StartNew();
         while (!happened())
         {
-            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(20), "The run did not go on.");
+            Assert.True(waiting.Elapsed < Waiting.AtMost, "The run did not go on.");
             time.Advance(TimeSpan.FromMinutes(5));
             await Task.Delay(10);
         }

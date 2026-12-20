@@ -57,7 +57,7 @@ public sealed class SteeringTests : IAsyncDisposable
         _runner = await PlayedRunner.ConnectAsync(_server, token);
         await _runner.HelloAsync("run-1");
         await _runner.RunAsync("run-1", status, prompt, more);
-        for (var tries = 0; tries < 500 && Runners.Of(Alex.Id).Runs.Count == 0; tries++) await Task.Delay(20);
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id).Runs.Count > 0, "the runner to say its run");
         return _runner;
     }
 
@@ -277,6 +277,23 @@ public sealed class SteeringTests : IAsyncDisposable
         Act(() => page.Find("#say-send").Click());
         page.WaitForAssertion(() => Assert.Equal("The pull request is merged already.", page.Find("#run-said").TextContent));
         Assert.Equal("One more thing.", page.Find("#say").GetAttribute("value"));
+    }
+
+    [Fact]
+    public async Task What_the_runner_says_later_than_a_second_still_reaches_a_page_that_waits_for_it()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        using var pages = Pages();
+        var page = Page(pages);
+
+        // As on a busy machine: the run ends only after bUnit by itself would have given up waiting for it.
+        var later = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5));
+            await runner.RunAsync("run-1", RunStatus.Aborted);
+        });
+        page.WaitForAssertion(() => Assert.Equal(["Retry"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
+        await later;
     }
 
     [Fact]

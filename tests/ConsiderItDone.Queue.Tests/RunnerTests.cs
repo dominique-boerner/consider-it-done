@@ -90,12 +90,6 @@ public sealed class RunnerTests : IAsyncDisposable
         return runner;
     }
 
-    private static async Task UntilAsync(Func<bool> what)
-    {
-        for (var tries = 0; tries < 500 && !what(); tries++) await Task.Delay(20);
-        Assert.True(what(), "What was waited for did not come.");
-    }
-
     [Fact]
     public async Task A_task_is_assigned_to_the_developer_of_the_token_and_to_nobody_else()
     {
@@ -166,7 +160,7 @@ public sealed class RunnerTests : IAsyncDisposable
 
         var runner = await ConnectAsync(token);
         await runner.HelloAsync();
-        await UntilAsync(() => runner.Assigned.Count == 1);
+        await Waiting.UntilAsync(() => runner.Assigned.Count == 1, "the runner to be told what is assigned");
         Assert.Equal(first.Id, Assert.Single(runner.Assigned[0]).Id);
         var view = Runners.Of(Alex.Id);
         Assert.Equal((true, "alex-laptop", "1.2.3", Remotes.Normal(Shop)), (view.Connected, view.Machine, view.Version, Assert.Single(view.Repositories).Remote));
@@ -176,12 +170,12 @@ public sealed class RunnerTests : IAsyncDisposable
         await kims.HelloAsync();
         var second = await PostedAsync("SHOP-2");
         await As(token).PostAsync($"/tasks/{second.Id}/assign", null);
-        await UntilAsync(() => runner.Assigned.Count == 2);
+        await Waiting.UntilAsync(() => runner.Assigned.Count == 2, "the runner to be told of the second task");
         Assert.Equal([first.Id, second.Id], runner.Assigned[1].Select(task => task.Id));
         Assert.Empty(kims.Assigned);
 
         await runner.Connection.StopAsync();
-        await UntilAsync(() => !Runners.Of(Alex.Id).Connected);
+        await Waiting.UntilAsync(() => !Runners.Of(Alex.Id).Connected, "Alex's runner to be gone");
         Assert.True(Runners.Of(Kim.Id).Connected);
     }
 
@@ -190,7 +184,7 @@ public sealed class RunnerTests : IAsyncDisposable
     {
         // The token of the team is nobody's: the connection is ended, and nobody has a runner by it.
         var team = await ConnectAsync(Token);
-        await UntilAsync(() => team.Connection.State == HubConnectionState.Disconnected);
+        await Waiting.UntilAsync(() => team.Connection.State == HubConnectionState.Disconnected, "the connection with the token of the team to be ended");
 
         var unknown = await Assert.ThrowsAnyAsync<HttpRequestException>(() => ConnectAsync("cid_not-a-token"));
         Assert.Equal(HttpStatusCode.Unauthorized, unknown.StatusCode);
@@ -200,7 +194,7 @@ public sealed class RunnerTests : IAsyncDisposable
         var token = await JoinAsync(Alex, "alex-laptop");
         var first = await ConnectAsync(token);
         var second = await ConnectAsync(token);
-        await UntilAsync(() => first.Replaced);
+        await Waiting.UntilAsync(() => first.Replaced, "the first runner to be told it was replaced");
         Assert.False(second.Replaced);
         await first.Connection.StopAsync();
         await Task.Delay(100);
@@ -217,7 +211,7 @@ public sealed class RunnerTests : IAsyncDisposable
         var asks = new RunPrompt { Id = "p1", Kind = RunPrompt.Rule, Payload = JsonSerializer.SerializeToElement(new RuleAsked { Rule = "Name what a button does." }, Json.Line) };
         await runner.RunAsync("run-1", RunStatus.Waiting, asks);
         await runner.RunAsync("run-2", RunStatus.Done);
-        await UntilAsync(() => Runners.Of(Alex.Id).Runs.Count == 2);
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id).Runs.Count == 2, "both runs to be known");
         Assert.True(changed >= 3);
 
         var run = Runners.Of(Alex.Id).Runs.Single(report => report.State.Id == "run-1");
@@ -226,33 +220,33 @@ public sealed class RunnerTests : IAsyncDisposable
 
         // The same run, said again: as it is now.
         await runner.RunAsync("run-1", RunStatus.Running);
-        await UntilAsync(() => Runners.Of(Alex.Id).Runs.Single(report => report.State.Id == "run-1").Prompt is null);
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id).Runs.Single(report => report.State.Id == "run-1").Prompt is null, "run-1 to ask nothing any more");
 
         // Its conversation, once someone looks at it: from the beginning, then what is added.
         Assert.Null(Runners.ChatOf(Alex.Id, "run-1"));
         Runners.Watch(Alex.Id, "run-1");
-        await UntilAsync(() => runner.Watched.Count == 1);
+        await Waiting.UntilAsync(() => runner.Watched.Count == 1, "the runner to be asked for the conversation");
         await runner.ChatAsync("run-1", 0, "I read the code.", "I have a question.");
         await runner.ChatAsync("run-1", 2, "Here is the plan.");
-        await UntilAsync(() => Runners.ChatOf(Alex.Id, "run-1")?.Count == 3);
+        await Waiting.UntilAsync(() => Runners.ChatOf(Alex.Id, "run-1")?.Count == 3, "the three entries of the conversation");
         Assert.Equal(["I read the code.", "I have a question.", "Here is the plan."], Runners.ChatOf(Alex.Id, "run-1")!.Select(entry => entry.Text));
         Assert.Null(Runners.ChatOf(Kim.Id, "run-1"));
 
         // What does not fit to what is here is not added, and the runner is asked for all of it anew.
         await runner.ChatAsync("run-1", 7, "Out of order.");
-        await UntilAsync(() => runner.Watched.Count == 2);
+        await Waiting.UntilAsync(() => runner.Watched.Count == 2, "the runner to be asked for all of the conversation anew");
         Assert.Equal(3, Runners.ChatOf(Alex.Id, "run-1")!.Count);
         await runner.ChatAsync("run-1", 0, "From the beginning.");
-        await UntilAsync(() => Runners.ChatOf(Alex.Id, "run-1")?.Count == 1);
+        await Waiting.UntilAsync(() => Runners.ChatOf(Alex.Id, "run-1")?.Count == 1, "the conversation said from the beginning");
 
         // A run the machine no longer has is gone here, with its conversation.
         await runner.HelloAsync("run-2");
-        await UntilAsync(() => Runners.Of(Alex.Id).Runs.Count == 1);
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id).Runs.Count == 1, "the run the machine no longer has to be gone");
         Assert.Null(Runners.ChatOf(Alex.Id, "run-1"));
 
         // Disconnected: what it said last stays to be seen, and nothing of it is at work.
         await runner.Connection.StopAsync();
-        await UntilAsync(() => !Runners.Of(Alex.Id).Connected);
+        await Waiting.UntilAsync(() => !Runners.Of(Alex.Id).Connected, "Alex's runner to be gone");
         Assert.Equal("run-2", Assert.Single(Runners.Of(Alex.Id).Runs).State.Id);
     }
 
@@ -279,7 +273,7 @@ public sealed class RunnerTests : IAsyncDisposable
 
         // No runner: said, and nothing is kept to be done later.
         await runner.Connection.StopAsync();
-        await UntilAsync(() => !Runners.Of(Alex.Id).Connected);
+        await Waiting.UntilAsync(() => !Runners.Of(Alex.Id).Connected, "Alex's runner to be gone");
         Assert.Equal(Runners.NotConnected, await Runners.CommandAsync(Alex.Id, new RunCommand { RunId = "run-1", Verb = RunCommand.Abort }));
         Assert.Equal(Runners.NotConnected, await Runners.AnswerAsync(Alex.Id, answer));
     }

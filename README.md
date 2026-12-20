@@ -1094,6 +1094,12 @@ dotnet test tests/ConsiderItDone.Tests --filter FullyQualifiedName~PipelineQueue
 dotnet test tests/ConsiderItDone.Meerkat.Tests --filter "FullyQualifiedName~pill"
 ```
 
+A test that waits for something that does happen, only later on a busy runner of CI, waits for it
+up to a minute by the clock: with `Waiting.UntilAsync` in `ConsiderItDone.Tests` and
+`ConsiderItDone.Queue.Tests`, where bUnit's `WaitForAssertion` and `WaitForState` wait as long, and
+with `Headless.Until` in `ConsiderItDone.Meerkat.Tests`. A test that checks that something does not
+happen for a while waits as long as it means to.
+
 ### Trying a change by hand
 
 What the implementer of a run tries in this repository, and anyone can try without touching
