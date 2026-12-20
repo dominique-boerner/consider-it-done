@@ -72,7 +72,16 @@ the next is a document, never a memory.
    and measures the time before the change, on the base commit checked out beside the worktree,
    and after it. Where the
    change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
-   that tries many sequences and shrinks a failing one to the shortest. Once it builds and its tests pass, it tries the change as its user would, wherever that can
+   that tries many sequences and shrinks a failing one to the shortest. Where the analysis
+   names a file of a user interface (a `.razor`, `.axaml`, `.cshtml`, `.xaml`, `.html`, `.tsx`,
+   `.jsx`, `.vue` or `.svelte` file) or lists criteria of accessibility, it is asked for tests
+   that act as a user does (a click, a key, typed text) and check what the user gets: the text,
+   the state, the focus, what a screen reader is told. It covers the boundaries of each new
+   control and what opens and closes it, and checks the attribute behind each state shown by
+   its look alone, such as `aria-expanded`. Before it ends, it breaks three lines of the new
+   interface code by hand, one at a time (a boundary, a condition, a target of focus), runs the
+   tests and puts each back, and adds a test for a fault none noticed; the folded details of
+   the pull request name the three, or say that it named none. Once it builds and its tests pass, it tries the change as its user would, wherever that can
    be done in the worktree: a server on a free port called over HTTP, the commands of a program
    against a temporary folder, a page rendered headless and looked at. The commands for that
    ask leave like any other. Every picture it looks at to check its work goes into the folder
@@ -86,7 +95,10 @@ the next is a document, never a memory.
    and a threat without a test that tries the attack, and a criterion of accessibility without
    a test, and a hot path without a test that counts its work. It looks for controls without a
    name, colour as the only signal, keyboard traps and a focus one cannot see, and for work
-   that grows with the data on a hot path, naming the size at which it hurts. It looks for injection, secrets in logs
+   that grows with the data on a hot path, naming the size at which it hurts. A test of new
+   interface code that would still pass with the handler of its control emptied, such as one
+   that only checks that an element exists, is a finding: minor, or blocking where it is the
+   test of an acceptance criterion. It looks for injection, secrets in logs
    and errors, missing checks of who may do something, paths that lead out of their folder,
    unsafe deserialization and input without a limit, and names the input that does harm. The
    scanners a repository names in `security_commands` run in the worktree before each round,
@@ -908,7 +920,10 @@ The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/Co
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.
 In your own text of the implementation, the review or `review-fixes`, `{{rules}}` stands where the
 [rules](#rules) go, and in that of `requests`, `{{lesson}}` where the implementer is asked for the
-lesson after the end; a text without them gets them at its end.
+lesson after the end; a text without them gets them at its end. In the implementer's text, the
+lines between `{{#interface}}` and `{{/interface}}` are given only to a run whose analysis names
+a file of a user interface or criteria of accessibility, and left out, with the two markers, for
+every other run. A copy of your own without those lines leaves the part out for every run.
 
 The prompts of the implementer and the reviewer carry a few rules that hold in every codebase,
 under "Rules that hold in every codebase": a summary or doc comment says what something is for
