@@ -2,6 +2,8 @@
 @attribute [Authorize]
 @rendermode InteractiveServer
 @inherits LivePage
+@inject Statistics Kept
+@inject IJSRuntime Script
 
 <PageTitle>cid</PageTitle>
 
@@ -9,7 +11,27 @@
 {
     <Shell Me="me" View="View" Now="Time.GetUtcNow()">
         <div class="start">
-            <h1>What should be done?</h1>
+            @{
+                var waiting = View.Runs.Count(run => RunLines.Group(run) == RunGroup.NeedsYou);
+                var week = _week;
+            }
+            @* The browser puts the time of day in place of "Hello": only it knows the hour where its reader is. *@
+            <h1 id="greeting"><span @ref="_greeting">Hello</span>, @me.Name</h1>
+            <p class="intro" id="intro">@(waiting switch
+            {
+                0 => "No run is waiting for you.",
+                1 => "One run is waiting for you.",
+                _ => $"{Counted(waiting)} runs are waiting for you.",
+            }) Here is what your agents did this week, and how well it held. <a href="/statistics">All statistics</a></p>
+
+            <dl class="figures" id="week">
+                <div class="card"><dt>Runs</dt><dd id="week-runs">@week.Runs</dd><dd class="sub">this week</dd></div>
+                <div class="card"><dt>Code written</dt><dd id="week-lines"><span class="added">+@Number(week.LinesAdded)</span> <span class="removed">−@Number(week.LinesRemoved)</span></dd><dd class="sub">lines this week</dd></div>
+                <div class="card"><dt>No correction</dt><dd id="week-held">@week.NoCorrection of @week.Counted</dd><dd class="sub">@(Summary.Share(week.NoCorrection, week.Counted) is { } share ? $"{share}% of ended runs" : "no run ended yet")</dd></div>
+                <div class="card"><dt>Review findings</dt><dd id="week-findings">@week.Findings</dd><dd class="sub">@week.Blocking blocking, @week.Minor minor, in @week.ReviewRounds @(week.ReviewRounds == 1 ? "round" : "rounds")</dd></div>
+            </dl>
+
+            <h2 class="ask">What should be done?</h2>
 
             <div class="glow compose" data-spin="@(_sending ? "true" : "false")">
                 <canvas class="glow-light" aria-hidden="true"></canvas>
@@ -140,9 +162,41 @@ cid runner</code></pre>
     private IReadOnlyList<QueueTask> Listed => _only.Length == 0 ? _tasks : [.. _tasks.Where(task => Remotes.Normal(task.Repository) == _only)];
 
     /// <summary>The tasks of the repositories one's runner serves, the oldest first: nothing of another repository is shown.</summary>
+    private Summary _week = Summary.OfThisWeek([], DateTimeOffset.UtcNow);
+
+    private ElementReference _greeting;
+
+    private static string Number(int value) => value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>A small count in a word, as a sentence has it.</summary>
+    private static string Counted(int count) => count switch
+    {
+        2 => "Two", 3 => "Three", 4 => "Four", 5 => "Five", 6 => "Six", 7 => "Seven", 8 => "Eight", 9 => "Nine", 10 => "Ten",
+        _ => Number(count),
+    };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            await Script.InvokeVoidAsync("cid.greet", _greeting);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // Without the browser, the greeting names no time of day.
+        }
+    }
+
     protected override void Read()
     {
         base.Read();
+        if (Me is { } signedIn)
+        {
+            var now = Time.GetUtcNow();
+            _week = Summary.OfThisWeek(Kept.Of(signedIn.Id, now.AddDays(-7)), now);
+        }
+
         var served = View.Repositories.Select(repository => repository.Remote).ToHashSet();
         if (!served.Contains(_repository)) _repository = View.Repositories.FirstOrDefault()?.Remote ?? "";
         if (!served.Contains(_only)) _only = "";

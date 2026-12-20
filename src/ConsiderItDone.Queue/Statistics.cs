@@ -73,3 +73,100 @@ public sealed class Statistics(QueueStore store)
         return runs;
     }
 }
+
+/// <summary>
+/// The runs of a span of days summed, and split by the day each began on (UTC): what the page of
+/// statistics and the cards of the start page show. The figures are those of `cid stats`.
+/// </summary>
+public sealed class Summary
+{
+    private Summary(IReadOnlyList<KeptRun> runs, DateOnly from, DateOnly to)
+    {
+        Dates = [.. Enumerable.Range(0, to.DayNumber - from.DayNumber + 1).Select(from.AddDays)];
+        var days = Dates.Count;
+        RunsPerDay = new int[days];
+        MinorPerDay = new int[days];
+        BlockingPerDay = new int[days];
+        NoticedPerDay = new int[days];
+        MissedPerDay = new int[days];
+        foreach (var run in runs)
+        {
+            var day = DateOnly.FromDateTime(run.StartedAt.UtcDateTime).DayNumber - from.DayNumber;
+            if (day < 0 || day >= days) continue;
+            var figures = run.Figures;
+            Runs++;
+            if (figures.LeftOut) LeftOut++;
+            else if (figures.Corrections > 0) Corrected++;
+            ReviewRounds += figures.ReviewRounds;
+            Minor += figures.Minor;
+            Blocking += figures.Blocking;
+            FaultsTried += figures.FaultsTried;
+            FaultsNoticed += figures.FaultsNoticed;
+            if (figures.RetestSteps is { } steps)
+            {
+                RetestSteps += steps;
+                RetestRuns++;
+            }
+
+            LinesAdded += figures.LinesAdded ?? 0;
+            LinesRemoved += figures.LinesRemoved ?? 0;
+            RunsPerDay[day]++;
+            MinorPerDay[day] += figures.Minor;
+            BlockingPerDay[day] += figures.Blocking;
+            NoticedPerDay[day] += figures.FaultsNoticed;
+            MissedPerDay[day] += figures.FaultsTried - figures.FaultsNoticed;
+        }
+    }
+
+    /// <summary>The last <paramref name="days"/> days, today among them.</summary>
+    public static Summary OfDays(IReadOnlyList<KeptRun> runs, DateTimeOffset now, int days)
+    {
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        return new Summary(runs, today.AddDays(1 - Math.Max(1, days)), today);
+    }
+
+    /// <summary>This week, from its Monday on, as `cid stats` takes a week.</summary>
+    public static Summary OfThisWeek(IReadOnlyList<KeptRun> runs, DateTimeOffset now)
+    {
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        return new Summary(runs, today.AddDays(-(((int)today.DayOfWeek + 6) % 7)), today);
+    }
+
+    /// <summary>The days of the span, the oldest first.</summary>
+    public IReadOnlyList<DateOnly> Dates { get; }
+
+    /// <summary>The runs that ended done.</summary>
+    public int Runs { get; }
+
+    /// <summary>Those left out of the share: written to after their end, without it being told apart whether that corrected them.</summary>
+    public int LeftOut { get; }
+
+    public int Corrected { get; }
+
+    /// <summary>The runs the share is of.</summary>
+    public int Counted => Runs - LeftOut;
+
+    public int NoCorrection => Counted - Corrected;
+    public int ReviewRounds { get; }
+    public int Minor { get; }
+    public int Blocking { get; }
+    public int Findings => Minor + Blocking;
+    public int FaultsTried { get; }
+    public int FaultsNoticed { get; }
+    public int FaultsMissed => FaultsTried - FaultsNoticed;
+    public int RetestSteps { get; }
+
+    /// <summary>The runs that keep their retest steps: the others say nothing of them.</summary>
+    public int RetestRuns { get; }
+
+    public int LinesAdded { get; }
+    public int LinesRemoved { get; }
+    public int[] RunsPerDay { get; }
+    public int[] MinorPerDay { get; }
+    public int[] BlockingPerDay { get; }
+    public int[] NoticedPerDay { get; }
+    public int[] MissedPerDay { get; }
+
+    /// <summary>A share as a whole per cent; null of nothing.</summary>
+    public static int? Share(int part, int of) => of > 0 ? (int)Math.Round(100.0 * part / of, MidpointRounding.AwayFromZero) : null;
+}
