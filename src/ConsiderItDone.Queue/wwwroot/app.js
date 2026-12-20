@@ -204,6 +204,13 @@
             const hour = new Date().getHours();
             element.textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
         },
+        // Which groups of the list of runs are folded, kept by this browser alone.
+        groups() {
+            try { return localStorage.getItem('cid.groups') || ''; } catch { return ''; }
+        },
+        keepGroups(names) {
+            try { localStorage.setItem('cid.groups', names || ''); } catch { /* A browser that keeps nothing: folded until the page is left. */ }
+        },
         focusBack(button) {
             const at = document.activeElement;
             const lost = !at || at === document.body || !at.isConnected || at.closest('#side') !== null;
