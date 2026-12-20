@@ -194,6 +194,17 @@
 
     requestAnimationFrame(frame);
 
+    // ---- The focus, given back ---------------------------------------------------------------------
+    // A panel that closed gives the focus back to the button that opened it. The server asks for
+    // that a moment after the panel is gone: where its user is in a field by then, they stay there.
+    window.cid = {
+        focusBack(button) {
+            const at = document.activeElement;
+            const lost = !at || at === document.body || !at.isConnected || at.closest('#side') !== null;
+            if (button && lost) button.focus();
+        },
+    };
+
     // ---- Times of day -----------------------------------------------------------------------------
     // The server writes a time in its own time of day; whoever reads gets it in theirs.
     const two = number => String(number).padStart(2, '0');

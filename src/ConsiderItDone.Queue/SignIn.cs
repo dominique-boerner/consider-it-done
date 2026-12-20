@@ -27,6 +27,9 @@ public sealed record Person(string Id, string Name, string FullName, bool IsAdmi
 
     /// <summary>"Alex, admin", or the name alone.</summary>
     public string Described => IsAdmin ? $"{Name}, admin" : Name;
+
+    /// <summary>"Alex Example, admin", or the whole name alone.</summary>
+    public string DescribedInFull => IsAdmin ? $"{FullName}, admin" : FullName;
 }
 
 /// <summary>

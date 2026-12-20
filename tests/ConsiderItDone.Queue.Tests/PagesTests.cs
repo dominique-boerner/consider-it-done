@@ -1,8 +1,12 @@
+using System.Collections;
 using System.Text.Json;
 using Bunit;
 using ConsiderItDone.Core;
 using ConsiderItDone.Queue.Components;
 using ConsiderItDone.Queue.Components.Pages;
+using CsCheck;
+using Microsoft.AspNetCore.Components.Web;
+using Shell = ConsiderItDone.Queue.Components.Shell;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -73,7 +77,10 @@ public sealed class PagesTests : IDisposable
         });
     }
 
-    private void Run(Person person, string id, RunStatus status, string task, Action<RunReport>? more = null)
+    private void Run(Person person, string id, RunStatus status, string task, Action<RunReport>? more = null) =>
+        Runners.Run(person, person.Id + "-connection", Report(id, status, task, more));
+
+    private static RunReport Report(string id, RunStatus status, string task, Action<RunReport>? more = null)
     {
         var report = new RunReport
         {
@@ -96,7 +103,46 @@ public sealed class PagesTests : IDisposable
             Repository = "shop",
         };
         more?.Invoke(report);
-        Runners.Run(person, person.Id + "-connection", report);
+        return report;
+    }
+
+    /// <summary>Two runs that need Alex, one at work and one that ended, as the list of runs is tested with.</summary>
+    private void FourRuns()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-asks", RunStatus.Waiting, "# SHOP-1: Add a greeting", report =>
+        {
+            report.State.Queue = new QueueLink { Key = "SHOP-1" };
+            report.Prompt = new RunPrompt { Id = "p1", Kind = RunPrompt.Questions, Payload = JsonSerializer.SerializeToElement(new QuestionsAsked { Asker = "analyst" }, Json.Line) };
+        });
+        Run(Alex, "run-works", RunStatus.Running, "Pay by invoice");
+        Run(Alex, "run-done", RunStatus.Done, "Trim empty lines", report => report.State.PrUrl = "https://github.com/team/shop/pull/53");
+        Run(Alex, "run-terminal", RunStatus.Running, "Stopped half way", report => (report.Hosted, report.Active, report.Interrupted) = (false, false, true));
+    }
+
+    private static readonly KeyboardEventArgs Escape = new() { Key = "Escape" };
+
+    /// <summary>
+    /// The buttons of the bar and of the list by what the page knows each as, read from a page as it was
+    /// drawn first: a page drawn again no longer says it.
+    /// </summary>
+    private static Dictionary<string, string> Known(IRenderedComponent<Microsoft.AspNetCore.Components.IComponent> page) =>
+        new[] { "runs-open", "runs-close", "bell", "me-open" }.ToDictionary(id => page.Find("#" + id).GetAttribute("blazor:elementreference") is { Length: > 0 } known
+            ? known
+            : throw new InvalidOperationException($"The page was drawn again before #{id} was read."), id => id);
+
+    /// <summary>What the page asks of the browser to give the focus back to a button, unless its user is elsewhere by then.</summary>
+    private const string FocusBack = "cid.focusBack";
+
+    /// <summary>
+    /// The buttons the page put the focus on, and after the stroke those it gave the focus back to, each
+    /// in the order it did, by their ids: "runs-close+runs-close / runs-open".
+    /// </summary>
+    private static string Focused(BunitContext pages, Dictionary<string, string> known)
+    {
+        string Buttons(Func<string, bool> asked) => string.Join('+', pages.JSInterop.Invocations.Where(call => asked(call.Identifier))
+            .Select(call => known[((Microsoft.AspNetCore.Components.ElementReference)call.Arguments[0]!).Id]));
+        return $"{Buttons(asked => asked.EndsWith(".focus", StringComparison.Ordinal))} / {Buttons(asked => asked == FocusBack)}";
     }
 
     private QueueTask Posted(string repository, string key, string title, string text = "") => Store.Add(repository, title, text, key, null).Task;
@@ -391,5 +437,362 @@ public sealed class PagesTests : IDisposable
         var now = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
         Assert.Equal(["now", "5m", "2h", "3d"], new[] { 20, 5 * 60, 2 * 3600 + 5, 3 * 86400 + 5 }.Select(seconds => RunLines.Ago(now.AddSeconds(-seconds), now)));
         Assert.Equal(["42s", "7m 05s", "1h 12m"], new[] { 42, 425, 4320 }.Select(seconds => RunLines.Lasted(seconds)));
+    }
+
+    [Fact]
+    public void The_bell_counts_and_names_what_needs_one_and_opens_Notifications_with_those_runs()
+    {
+        FourRuns();
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+
+        // Closed: the count as a number and in the name, and nothing of the popover in the page.
+        var bell = page.Find("#bell");
+        Assert.Equal("BUTTON", bell.TagName);
+        Assert.Equal(("Notifications: 2 runs need you", "false", null), (bell.GetAttribute("aria-label"), bell.GetAttribute("aria-expanded"), bell.GetAttribute("aria-controls")));
+        Assert.Equal(("2", "true"), (page.Find("#bell .badge").TextContent, page.Find("#bell .badge").GetAttribute("aria-hidden")));
+        Assert.Equal("true", page.Find("#bell svg").GetAttribute("aria-hidden"));
+        Assert.Empty(page.FindAll("#notifications"));
+        Assert.Empty(page.FindAll(".backdrop"));
+
+        Act(() => page.Find("#bell").Click());
+
+        Assert.Equal(("true", "notifications"), (page.Find("#bell").GetAttribute("aria-expanded"), page.Find("#bell").GetAttribute("aria-controls")));
+        var notifications = page.Find("#notifications");
+        Assert.Equal("Notifications", notifications.QuerySelector("h2")!.TextContent);
+        Assert.Equal("notifications-title", notifications.GetAttribute("aria-labelledby"));
+        // Its content follows its button, so Tab goes from the bell into it.
+        Assert.Equal("notifications", page.Find("#bell").NextElementSibling!.Id);
+        // Each run that needs one, in the order of the list, and no other.
+        Assert.Equal(page.FindAll("#group-needsyou .run").Select(run => run.GetAttribute("href")), notifications.QuerySelectorAll(".run").Select(run => run.GetAttribute("href")));
+        Assert.Equal(["/runs/run-asks", "/runs/run-terminal"], notifications.QuerySelectorAll(".run").Select(run => run.GetAttribute("href")).Order());
+        var asks = notifications.QuerySelector("a[href='/runs/run-asks']")!;
+        Assert.Equal(("SHOP-1", "Add a greeting", "Implementer: Question for you"),
+            (asks.QuerySelector(".key")!.TextContent, asks.QuerySelector(".title")!.TextContent, asks.QuerySelector(".state")!.TextContent));
+        Assert.Contains("needs", asks.ClassList);
+        Assert.Contains("Interrupted", notifications.QuerySelector("a[href='/runs/run-terminal'] .state")!.TextContent);
+        Assert.Empty(page.FindAll("#no-notifications"));
+
+        // The search of the list does not hide what needs one from the bell.
+        Act(() => page.Find(".search input").Input("invoice"));
+        Assert.Equal("2", page.Find("#bell .badge").TextContent);
+        Assert.Equal(2, page.FindAll("#notifications .run").Count);
+
+        // One run is said as one.
+        Run(Alex, "run-terminal", RunStatus.Done, "Stopped half way");
+        page.WaitForAssertion(() => Assert.Equal("Notifications: 1 run needs you", page.Find("#bell").GetAttribute("aria-label")));
+        Assert.Equal("1", page.Find("#bell .badge").TextContent);
+        // It is listed, and nothing says that nothing needs one.
+        Assert.Equal("/runs/run-asks", Assert.Single(page.FindAll("#notifications .run")).GetAttribute("href"));
+        Assert.Empty(page.FindAll("#no-notifications"));
+    }
+
+    [Fact]
+    public void With_nothing_that_needs_one_the_bell_has_no_number_and_Notifications_says_so()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-done", RunStatus.Done, "Trim empty lines");
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+
+        Assert.Equal("Notifications: nothing needs you", page.Find("#bell").GetAttribute("aria-label"));
+        Assert.Empty(page.FindAll(".badge"));
+
+        Act(() => page.Find("#bell").Click());
+
+        Assert.Equal("Nothing needs you.", page.Find("#notifications #no-notifications").TextContent);
+        Assert.Empty(page.FindAll("#notifications .run"));
+    }
+
+    [Fact]
+    public void The_button_for_the_list_opens_it_as_a_panel_and_the_focus_goes_into_it_and_back()
+    {
+        FourRuns();
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+        var known = Known(page);
+
+        var opener = page.Find("#runs-open");
+        Assert.Equal("BUTTON", opener.TagName);
+        Assert.Equal(("Your runs", "false", "side"), (opener.GetAttribute("aria-label"), opener.GetAttribute("aria-expanded"), opener.GetAttribute("aria-controls")));
+        Assert.Equal("true", page.Find("#runs-open svg").GetAttribute("aria-hidden"));
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        // The bar comes first in the page, then the list, then the page itself: Tab goes that way.
+        Assert.Equal(["topbar", "side", "page"], page.Find(".shell").Children.Select(child => child.ClassName));
+
+        Act(() => page.Find("#runs-open").Click());
+
+        // The list with its search and its groups, and a button that closes it, which has the focus.
+        Assert.Contains("listing", page.Find(".shell").ClassList);
+        Assert.Equal("true", page.Find("#runs-open").GetAttribute("aria-expanded"));
+        Assert.NotEmpty(page.FindAll("#side .search input"));
+        Assert.Equal(["group-needsyou", "group-working", "group-done"], page.FindAll("#side .group").Select(group => group.Id));
+        Assert.Equal(("BUTTON", "Close the list of runs"), (page.Find("#side #runs-close").TagName, page.Find("#runs-close").GetAttribute("aria-label")));
+        Assert.Equal("runs-close / ", Focused(pages, known));
+
+        // Escape in the panel: closed, and the focus is back on its button.
+        Act(() => page.Find(".side .top").KeyDown(Escape));
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("false", page.Find("#runs-open").GetAttribute("aria-expanded"));
+        Assert.Empty(page.FindAll(".backdrop"));
+        Assert.Equal("runs-close / runs-open", Focused(pages, known));
+
+        // Escape on a run of the list closes it too; another key does not.
+        Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find("#side a[href='/runs/run-works']").KeyDown(new KeyboardEventArgs { Key = "ArrowDown" }));
+        Assert.Contains("listing", page.Find(".shell").ClassList);
+        Act(() => page.Find("#side a[href='/runs/run-works']").KeyDown(Escape));
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("runs-close+runs-close / runs-open+runs-open", Focused(pages, known));
+
+        // A tap beside it.
+        Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find(".backdrop").Click());
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("runs-close+runs-close+runs-close / runs-open+runs-open+runs-open", Focused(pages, known));
+
+        // Its close button.
+        Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find("#runs-close").Click());
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
+
+        // A run picked in it: closed, and the focus is left to the page that comes.
+        Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find("#side a[href='/runs/run-works']").Click());
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("false", page.Find("#runs-open").GetAttribute("aria-expanded"));
+        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
+
+        // Escape in the search of the list closes it as anywhere else in it.
+        Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find("#side .search input").KeyDown(Escape));
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
+
+        // Its own button pressed again closes it; the focus is on that button already, and is sent nowhere.
+        Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find("#runs-open").Click());
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
+    }
+
+    [Fact]
+    public void Ones_initials_open_a_menu_with_ones_name_the_state_of_ones_machine_in_words_and_the_way_to_it()
+    {
+        Runner(Alex, Shop);
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+
+        var opener = page.Find("#me-open");
+        Assert.Equal("BUTTON", opener.TagName);
+        Assert.Equal(("Alex Example: your machine and signing out", "false", null), (opener.GetAttribute("aria-label"), opener.GetAttribute("aria-expanded"), opener.GetAttribute("aria-controls")));
+        Assert.All(opener.Children, picture => Assert.Equal("true", picture.GetAttribute("aria-hidden")));
+        Assert.Equal(["dot", "on"], page.Find("#me-open .dot").ClassList);
+        Assert.Empty(page.FindAll("#me-menu"));
+
+        Act(() => page.Find("#me-open").Click());
+
+        Assert.Equal(("true", "me-menu"), (page.Find("#me-open").GetAttribute("aria-expanded"), page.Find("#me-open").GetAttribute("aria-controls")));
+        Assert.Equal("me-menu", page.Find("#me-open").NextElementSibling!.Id);
+        Assert.Equal("Alex Example, admin", page.Find("#me-name").TextContent);
+        // In words, and not only by the colour of the dot beside them.
+        Assert.Equal("alex-laptop is connected", page.Find("#me-machine-state").TextContent);
+        Assert.Equal("true", page.Find("#me-menu .machine .dot").GetAttribute("aria-hidden"));
+        Assert.Equal(("/machine", "Your machine and signing out"), (page.Find("#me-machine").GetAttribute("href"), page.Find("#me-machine").TextContent));
+
+        // Kim has no machine connected.
+        using var kims = Pages(Kim);
+        var kim = kims.Render<Home>();
+        Assert.Equal(["dot", "off"], kim.Find("#me-open .dot").ClassList);
+        Act(() => kim.Find("#me-open").Click());
+        Assert.Equal("Kim Example", kim.Find("#me-name").TextContent);
+        Assert.Equal(["dot", "off"], kim.Find("#me-menu .dot").ClassList);
+        Assert.Equal("Your machine is not connected: cid login, then cid runner", kim.Find("#me-machine-state").TextContent);
+    }
+
+    [Fact]
+    public void Only_one_panel_is_open_at_a_time_and_Escape_or_picking_a_run_closes_it()
+    {
+        FourRuns();
+        using var pages = Pages(Alex);
+        var page = pages.Render<RunPage>(parameters => parameters.Add(run => run.Id, "run-done"));
+        var known = Known(page);
+
+        // Another button of the bar: only its panel is open.
+        Act(() => page.Find("#bell").Click());
+        Act(() => page.Find("#me-open").Click());
+        Assert.Empty(page.FindAll("#notifications"));
+        Assert.NotEmpty(page.FindAll("#me-menu"));
+        Assert.Equal(("false", "true"), (page.Find("#bell").GetAttribute("aria-expanded"), page.Find("#me-open").GetAttribute("aria-expanded")));
+        Act(() => page.Find("#runs-open").Click());
+        Assert.Empty(page.FindAll("#me-menu"));
+        Assert.Contains("listing", page.Find(".shell").ClassList);
+        Act(() => page.Find("#bell").Click());
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.NotEmpty(page.FindAll("#notifications"));
+        // A popover takes no focus: it follows its button. Only the list did, when it opened.
+        Assert.Equal("runs-close / ", Focused(pages, known));
+
+        // Escape on a button of the bar, or in its popover: closed, collapsed, and the focus is on the button.
+        Act(() => page.Find("#notifications a").KeyDown(Escape));
+        Assert.Empty(page.FindAll("#notifications"));
+        Assert.Equal(("false", null), (page.Find("#bell").GetAttribute("aria-expanded"), page.Find("#bell").GetAttribute("aria-controls")));
+        Assert.Equal("runs-close / bell", Focused(pages, known));
+
+        Act(() => page.Find("#me-open").Click());
+        Act(() => page.Find("#me-open").KeyDown(Escape));
+        Assert.Empty(page.FindAll("#me-menu"));
+        Assert.Equal("false", page.Find("#me-open").GetAttribute("aria-expanded"));
+        Assert.Equal("runs-close / bell+me-open", Focused(pages, known));
+
+        // A tap beside a popover.
+        Act(() => page.Find("#me-open").Click());
+        Act(() => page.Find(".backdrop").Click());
+        Assert.Empty(page.FindAll("#me-menu"));
+        Assert.Equal("runs-close / bell+me-open+me-open", Focused(pages, known));
+
+        // A run picked in Notifications.
+        Act(() => page.Find("#bell").Click());
+        Act(() => page.Find("#notifications a[href='/runs/run-asks']").Click());
+        Assert.Empty(page.FindAll("#notifications"));
+        Assert.Empty(page.FindAll(".backdrop"));
+        Assert.Equal("runs-close / bell+me-open+me-open", Focused(pages, known));
+
+        // The page of another run keeps the frame: what was open is closed with it, and stays open while the same run is drawn anew.
+        Act(() => page.Find("#bell").Click());
+        Run(Alex, "run-works", RunStatus.Running, "Pay by invoice", report => report.State.Stages[1].Detail = "reads on");
+        page.WaitForAssertion(() => Assert.Contains("reads on", page.Find("#side a[href='/runs/run-works'] .state").TextContent));
+        Assert.NotEmpty(page.FindAll("#notifications"));
+        page.Render(parameters => parameters.Add(run => run.Id, "run-terminal"));
+        Assert.Empty(page.FindAll("#notifications"));
+        Assert.Contains("selected", page.Find("#side a[href='/runs/run-terminal']").ClassList);
+
+        // In Notifications the run the page shows is marked as it is in the list, and no other.
+        Act(() => page.Find("#bell").Click());
+        var shown = page.Find("#notifications a[href='/runs/run-terminal']");
+        Assert.Contains("selected", shown.ClassList);
+        Assert.Equal("page", shown.GetAttribute("aria-current"));
+        Assert.DoesNotContain("selected", page.Find("#notifications a[href='/runs/run-asks']").ClassList);
+        Assert.Null(page.Find("#notifications a[href='/runs/run-asks']").GetAttribute("aria-current"));
+    }
+
+    private enum Press { Runs, Bell, Me, Escape, Beside, Pick }
+
+    [Fact]
+    public void Whatever_is_pressed_in_whatever_order_at_most_one_panel_is_open_and_each_button_says_whether_its_own_is()
+    {
+        FourRuns();
+        Gen.Enum<Press>().Array[1, 16].Sample(presses =>
+        {
+            using var pages = Pages(Alex);
+            var page = pages.Render<Home>();
+            var open = "";
+            foreach (var press in presses)
+            {
+                switch (press)
+                {
+                    case Press.Runs:
+                        Act(() => page.Find("#runs-open").Click());
+                        open = open == "runs" ? "" : "runs";
+                        break;
+                    case Press.Bell:
+                        Act(() => page.Find("#bell").Click());
+                        open = open == "bell" ? "" : "bell";
+                        break;
+                    case Press.Me:
+                        Act(() => page.Find("#me-open").Click());
+                        open = open == "me" ? "" : "me";
+                        break;
+                    case Press.Escape:
+                        Act(() => page.Find(open == "runs" ? "#runs-close" : "#bell").KeyDown(Escape));
+                        open = "";
+                        break;
+                    // Beside a panel there is something to tap only while one is open.
+                    case Press.Beside when open.Length > 0:
+                        Act(() => page.Find(".backdrop").Click());
+                        open = "";
+                        break;
+                    case Press.Pick when open is "runs" or "bell":
+                        Act(() => page.Find(open == "runs" ? "#side .run" : "#notifications .run").Click());
+                        open = "";
+                        break;
+                }
+
+                Assert.Equal(
+                    (open == "runs" ? "true" : "false", open == "bell" ? "true" : "false", open == "me" ? "true" : "false"),
+                    (page.Find("#runs-open").GetAttribute("aria-expanded"), page.Find("#bell").GetAttribute("aria-expanded"), page.Find("#me-open").GetAttribute("aria-expanded")));
+                Assert.Equal(
+                    (open == "runs", open == "bell" ? 1 : 0, open == "me" ? 1 : 0, open.Length > 0 ? 1 : 0),
+                    (page.Find(".shell").ClassList.Contains("listing"), page.FindAll("#notifications").Count, page.FindAll("#me-menu").Count, page.FindAll(".backdrop").Count));
+            }
+        }, iter: 60, print: presses => string.Join(", ", presses));
+    }
+
+    [Fact]
+    public void The_bell_shows_the_number_up_to_99_and_says_99_and_more_beyond()
+    {
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+        string Badge(int waiting) => pages
+            .Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, new RunnerView(true, "alex-laptop", "1.2.3", [],
+                [.. Enumerable.Range(0, waiting).Select(number => Report($"run-{number}", RunStatus.Waiting, $"Task {number}"))])))
+            .Find("#bell .badge").TextContent;
+
+        Assert.Equal(["1", "99", "99+"], new[] { 1, 99, 100 }.Select(Badge));
+    }
+
+    /// <summary>The runs of a machine, counting how many of them a drawing of the frame reads.</summary>
+    private sealed class CountedRuns(IReadOnlyList<RunReport> runs) : IReadOnlyList<RunReport>
+    {
+        public int Read { get; private set; }
+
+        public int Count => runs.Count;
+
+        public RunReport this[int index]
+        {
+            get
+            {
+                Read++;
+                return runs[index];
+            }
+        }
+
+        public IEnumerator<RunReport> GetEnumerator()
+        {
+            foreach (var run in runs)
+            {
+                Read++;
+                yield return run;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void A_drawing_of_the_frame_goes_over_the_runs_of_ones_machine_once_for_the_list_and_the_bell_together()
+    {
+        var statuses = new[] { RunStatus.Waiting, RunStatus.Running, RunStatus.Done };
+        var runs = new CountedRuns([.. Enumerable.Range(0, 300).Select(number => Report($"run-{number}", statuses[number % 3], $"Task {number}"))]);
+        var view = new RunnerView(true, "alex-laptop", "1.2.3", [], runs);
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+
+        var frame = pages.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, view));
+
+        // Three groups and the bell: each of the 300 runs is read once.
+        Assert.Equal(("99+", "Notifications: 100 runs need you"), (frame.Find("#bell .badge").TextContent, frame.Find("#bell").GetAttribute("aria-label")));
+        Assert.Equal(["100", "100", "100"], frame.FindAll("#side .group .count").Select(count => count.TextContent));
+        Assert.Equal(300, runs.Read);
+
+        // With Notifications open, and with a search: once per drawing still.
+        frame.Find("#bell").Click();
+        Assert.Equal(100, frame.FindAll("#notifications .run").Count);
+        Assert.Equal(600, runs.Read);
+        // The search does not mind capitals.
+        frame.Find(".search input").Input("task 7");
+        Assert.Equal(["3", "5", "3"], frame.FindAll("#side .group .count").Select(count => count.TextContent));
+        Assert.Equal(900, runs.Read);
     }
 }

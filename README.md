@@ -449,6 +449,11 @@ icons, in the dark and in the light:
 - **Your runs**, at the left: at the top those that need you, then those at work, then those that
   ended, each with where it stands; a search finds one by its key, its task or its branch. The dot
   at the foot is green while one's machine is connected.
+- **On a phone**, or any screen of 860 px and less, a bar at the top takes the place of the list,
+  and the page has the rest of the screen: its button at the left opens the list over the page,
+  the bell counts the runs that need you and lists them under **Notifications**, and your initials
+  open your name, whether your machine is connected, and the way to it and to signing out. What
+  is open closes with Escape, with a tap beside it, or by picking a run.
 - **A run**, at `/runs/<id>`: its head with the branch, the time and the pull request, the line
   of its stages with how often each ran and what it found, and its conversation, fetched from the
   machine when the page is opened. As in Meerkat, what the agents wrote down on the way stands

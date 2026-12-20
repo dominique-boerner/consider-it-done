@@ -1,7 +1,74 @@
 @* The frame of every page: the runs of one's machine at the left, as the list of Meerkat, and the page beside it, with its dots behind. *@
-<div class="shell @(_folded ? "folded" : "")">
-    <aside class="side" aria-label="Your runs">
-        <div class="top">
+@inject IJSRuntime Script
+@{
+    // Once for a drawing: the list and the bell both read from it.
+    var groups = View.Runs.ToLookup(RunLines.Group);
+    var waiting = groups[RunGroup.NeedsYou];
+    var count = waiting.Count();
+}
+<div class="shell @(_folded ? "folded" : "") @(_open == Panel.Runs ? "listing" : "")">
+    @* On a narrow screen, such as a phone, this bar is all that stands above the page: the list, what needs one and who one is open from it. *@
+    <header class="topbar" @onkeydown="OnKey">
+        <button type="button" class="bare" id="runs-open" @ref="_runsOpen" aria-label="Your runs" title="Your runs"
+                aria-expanded="@(_open == Panel.Runs ? "true" : "false")" aria-controls="side" @onclick="() => Toggle(Panel.Runs)">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+                <rect x="1.65" y="2.65" width="12.7" height="10.7" rx="2.2" />
+                <path d="M6.1 2.9v10.2" />
+            </svg>
+        </button>
+        <a class="brand" href="/">cid</a>
+        <span class="gap"></span>
+        <button type="button" class="bare" id="bell" @ref="_bell" aria-label="@BellSays(count)" title="@BellSays(count)"
+                aria-expanded="@(_open == Panel.Notifications ? "true" : "false")" aria-controls="@(_open == Panel.Notifications ? "notifications" : null)" @onclick="() => Toggle(Panel.Notifications)">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.2 11.2V7.3a3.8 3.8 0 0 1 7.6 0v3.9l1.1 1.3H3.1z" />
+                <path d="M6.7 14.1a1.4 1.4 0 0 0 2.6 0" />
+            </svg>
+            @if (count > 0)
+            {
+                <span class="badge" aria-hidden="true">@(count > 99 ? "99+" : count.ToString())</span>
+            }
+        </button>
+        @if (_open == Panel.Notifications)
+        {
+            <section class="popover notes" id="notifications" aria-labelledby="notifications-title">
+                <h2 id="notifications-title">Notifications</h2>
+                @foreach (var run in waiting)
+                {
+                    <RunRow @key="run.State.Id" Run="run" Selected="@(run.State.Id == Selected)" Needs="true" Now="Now" OnPick="Close" />
+                }
+                @if (count == 0)
+                {
+                    <p class="muted small" id="no-notifications">Nothing needs you.</p>
+                }
+            </section>
+        }
+        <button type="button" class="bare me-open" id="me-open" @ref="_meOpen" aria-label="@($"{Me.FullName}: your machine and signing out")" title="@($"{Me.FullName}: your machine and signing out")"
+                aria-expanded="@(_open == Panel.Me ? "true" : "false")" aria-controls="@(_open == Panel.Me ? "me-menu" : null)" @onclick="() => Toggle(Panel.Me)">
+            <span class="avatar" aria-hidden="true">@Me.Initials</span>
+            <span class="dot @(View.Connected ? "on" : "off")" aria-hidden="true"></span>
+        </button>
+        @if (_open == Panel.Me)
+        {
+            <div class="popover menu" id="me-menu">
+                <p class="who">
+                    <span class="avatar" aria-hidden="true">@Me.Initials</span>
+                    <span class="name" id="me-name">@Me.DescribedInFull</span>
+                </p>
+                <p class="machine">
+                    <span class="dot @(View.Connected ? "on" : "off")" aria-hidden="true"></span>
+                    <span id="me-machine-state">@MachineSays</span>
+                </p>
+                <a href="/machine" id="me-machine" @onclick="Close">Your machine and signing out</a>
+            </div>
+        }
+    </header>
+    @if (_open != Panel.None)
+    {
+        <div class="backdrop" @onclick="CloseAndReturn"></div>
+    }
+    <aside class="side" id="side" aria-label="Your runs">
+        <div class="top" @onkeydown="OnKey">
             <a class="brand" href="/">cid</a>
             <button type="button" class="bare" id="fold" aria-label="@(_folded ? "Show the list of runs" : "Hide the list of runs")"
                     title="@(_folded ? "Show the list of runs" : "Hide the list of runs")" aria-expanded="@(_folded ? "false" : "true")" @onclick="() => _folded = !_folded">
@@ -10,33 +77,26 @@
                     <path d="M6.1 2.9v10.2" />
                 </svg>
             </button>
+            <button type="button" class="bare" id="runs-close" @ref="_runsClose" aria-label="Close the list of runs" title="Close the list of runs" @onclick="CloseAndReturn">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+                    <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+            </button>
         </div>
         <label class="search">
             <span class="icon" aria-hidden="true">@RunLines.Search</span>
-            <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" />
+            <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" @onkeydown="OnKey" />
         </label>
-        <nav class="runs">
+        <nav class="runs" @onkeydown="OnKey">
             @foreach (var group in Enum.GetValues<RunGroup>())
             {
-                var runs = Shown.Where(run => RunLines.Group(run) == group).ToList();
+                var runs = groups[group].Where(Found).ToList();
                 if (runs.Count == 0) continue;
                 <section class="group" id="@($"group-{group.ToString().ToLowerInvariant()}")">
                     <h2>@RunLines.Name(group) <span class="count">@runs.Count</span></h2>
                     @foreach (var run in runs.Take(group == RunGroup.Done && !_all ? MostDone : int.MaxValue))
                     {
-                        var (role, who, what) = RunLines.Says(run);
-                        var selected = run.State.Id == Selected;
-                        <a class="run @role @(group == RunGroup.NeedsYou ? "needs" : "") @(selected ? "selected" : "")" href="@($"/runs/{Uri.EscapeDataString(run.State.Id)}")" aria-current="@(selected ? "page" : null)">
-                            <span class="tile icon" aria-hidden="true">@(role == "cid" ? RunLines.Icon(run) : Talk.MarkOf(role))</span>
-                            <span class="what">
-                                <span class="first">
-                                    <span class="key">@(RunLines.Key(run.State) is { Length: > 0 } key ? key : run.Repository)</span>
-                                    <span class="age">@RunLines.Ago(run.State.CreatedAt, Now)</span>
-                                </span>
-                                <span class="title">@RunLines.Title(run.State)</span>
-                                <span class="state">@if (who.Length > 0) {<b>@who:</b>}@(who.Length > 0 ? $" {what}" : what)</span>
-                            </span>
-                        </a>
+                        <RunRow @key="run.State.Id" Run="run" Selected="@(run.State.Id == Selected)" Needs="@(group == RunGroup.NeedsYou)" Now="Now" OnPick="Close" />
                     }
                     @if (group == RunGroup.Done && runs.Count > MostDone)
                     {
@@ -81,13 +141,25 @@
 
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
+    /// <summary>What a narrow screen shows over the page, one at a time: the list of runs, what needs one, or who one is.</summary>
+    private enum Panel { None, Runs, Notifications, Me }
+
     private string _search = "";
     private bool _all;
     private bool _folded;
+    private Panel _open;
+    private string? _shown;
+    private ElementReference _runsOpen, _runsClose, _bell, _meOpen;
 
-    private IEnumerable<RunReport> Shown => _search.Trim() is { Length: > 0 } words
-        ? View.Runs.Where(run => $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase))
-        : View.Runs;
+    /// <summary>What gets the focus once the frame is drawn: the way out of the list when it opens, or the button of a panel that was closed.</summary>
+    private ElementReference? _focus;
+
+    /// <summary>Whether the focus is given back to a button, which is done only while nothing else took it meanwhile.</summary>
+    private bool _back;
+
+    /// <summary>Whether the search finds a run: by its key, its task, its repository or its branch.</summary>
+    private bool Found(RunReport run) => _search.Trim() is not { Length: > 0 } words
+        || $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase);
 
     private string MachineSays => View switch
     {
@@ -95,4 +167,63 @@
         { Machine.Length: > 0 } => $"{View.Machine} is not connected: start cid runner on it",
         _ => "Your machine is not connected: cid login, then cid runner",
     };
+
+    private static string BellSays(int count) => count switch
+    {
+        0 => "Notifications: nothing needs you",
+        1 => "Notifications: 1 run needs you",
+        _ => $"Notifications: {count} runs need you",
+    };
+
+    private void Toggle(Panel panel)
+    {
+        _open = _open == panel ? Panel.None : panel;
+        (_focus, _back) = (_open == Panel.Runs ? _runsClose : null, false);
+    }
+
+    /// <summary>Closes what is open and leaves the focus where it is: a run was picked, and its page comes.</summary>
+    private void Close() => _open = Panel.None;
+
+    /// <summary>Closes what is open and gives the focus back to the button that opened it.</summary>
+    private void CloseAndReturn()
+    {
+        // A second tap that was on its way while the panel closed: the focus still owed to its button is kept.
+        if (_open == Panel.None) return;
+        _back = true;
+        _focus = _open switch
+        {
+            Panel.Runs => _runsOpen,
+            Panel.Notifications => _bell,
+            Panel.Me => _meOpen,
+            _ => null,
+        };
+        _open = Panel.None;
+    }
+
+    private void OnKey(KeyboardEventArgs key)
+    {
+        if (key.Key == "Escape" && _open != Panel.None) CloseAndReturn();
+    }
+
+    /// <summary>The page of another run keeps this frame: what was open is closed with it.</summary>
+    protected override void OnParametersSet()
+    {
+        if (_shown != Selected) _open = Panel.None;
+        _shown = Selected;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focus is not { } element) return;
+        _focus = null;
+        try
+        {
+            if (_back) await Script.InvokeVoidAsync("cid.focusBack", element);
+            else await element.FocusAsync();
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException)
+        {
+            // The page was left meanwhile.
+        }
+    }
 }
