@@ -64,7 +64,8 @@ public static class Publisher
             && (await git.LineAsync(ct, "ls-remote", "--heads", config.Remote, state.BaseBranch)).Length > 0;
         var url = await forge.CreateAsync(state.Branch, onRemote ? state.BaseBranch : null, state.PrTitle, bodyPath, directory, onActivity, ct);
 
-        await Worktrees.RemoveAsync(state, ct);
+        // The request is open: its address is not lost to a run that is stopped while its worktree goes.
+        await Worktrees.RemoveAsync(state, CancellationToken.None);
         return url;
     }
 

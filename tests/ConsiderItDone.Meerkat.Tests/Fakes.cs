@@ -246,6 +246,8 @@ internal sealed class FakeGlab
         var request = $$"""{"iid":1,"web_url":"{{Url}}","state":"{{State}}","has_conflicts":{{(HasConflicts ? "true" : "false")}},"detailed_merge_status":"{{DetailedStatus}}"}""";
         return Task.FromResult((method, endpoint) switch
         {
+            ("GET", "projects/team%2Frepo") => new ProcResult(0, """{"default_branch":"main"}""", ""),
+            ("POST", "projects/team%2Frepo/merge_requests") => new ProcResult(0, request, ""),
             ("PUT", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, "{}", ""),
             ("GET", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, request, ""),
             ("GET", "projects/team%2Frepo/merge_requests?state=opened&per_page=100&with_merge_status_recheck=true") =>

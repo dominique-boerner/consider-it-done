@@ -106,11 +106,11 @@ public class RunnerHostTests : PipelineTestBase
         };
     }
 
-    private RunnerHost Runner(FakeAgent agent, PlayedQueue? queue = null)
+    private RunnerHost Runner(FakeAgent agent, PlayedQueue? queue = null, Forges? forges = null)
     {
         CidConfig.SetForUser(_store, CidConfig.QueueTokenKey, Token);
         var http = queue is null ? null : new HttpClient(queue);
-        return new RunnerHost(_store, _ => agent, _server, "1.2.3", http is null ? null : new QueueClient(http, QueueAddress, Token), "alex", http: http);
+        return new RunnerHost(_store, _ => agent, _server, "1.2.3", http is null ? null : new QueueClient(http, QueueAddress, Token), "alex", forges, http: http);
     }
 
     private static string Announced(params QueueTask[] tasks) => RunnerProtocol.Write(tasks.ToList());
@@ -353,6 +353,43 @@ public class RunnerHostTests : PipelineTestBase
 
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.You, Text: "Are empty lines trimmed?" });
         Assert.Equal(RunStatus.Done, _store.Load(state.Id)!.Status);
+    }
+
+    [Fact]
+    public async Task A_run_published_and_brought_up_to_date_from_the_server_goes_through_the_tools_the_runner_was_given()
+    {
+        var git = await WithGitLabRemoteAsync();
+        CidConfig.SetForUser(_store, "gitlab_hosts", new JsonArray("gitlab.example.com"));
+        RunnerHost.Add(_store, _repo);
+        var (gh, glab) = (new FakeGh(), new FakeGlab());
+        var runner = Runner(new FakeAgent { PassesAtOnce = true }, forges: new Forges(gh.RunAsync, glab.RunAsync));
+        await runner.ConnectedAsync();
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        Assert.Null(runner.Answer(Answered(await AsksAsync(runner, state.Id, RunPrompt.Questions), new[] { "hello" })));
+        Assert.Null(runner.Answer(Answered(await AsksAsync(runner, state.Id, RunPrompt.Plan), new PlanDecision(PlanChoice.Approve))));
+        Assert.Null(runner.Answer(Answered(await AsksAsync(runner, state.Id, RunPrompt.Publish), new Chosen<PublishChoice>(PublishChoice.KeepLocal))));
+        await runner.EndedAsync(state.Id);
+        Assert.Empty(glab.Calls);
+
+        // Published from the page: the merge request is opened by the played glab.
+        Assert.Null(await runner.CommandAsync(Told(state.Id, RunCommand.Publish)));
+        Assert.Equal(FakeGlab.Url, _store.Load(state.Id)!.PrUrl);
+        Assert.Equal(["POST"], glab.Calls.Select(call => call.Method));
+
+        // Merged meanwhile: it is asked of the same glab before anything starts, and the run stays as it was.
+        glab.State = "merged";
+        Assert.Equal("The merge request was merged: there is nothing to bring up to date.", await runner.CommandAsync(Told(state.Id, RunCommand.Update)));
+        Assert.Equal(["POST", "GET"], glab.Calls.Select(call => call.Method));
+
+        // Open, and the main branch moved: the run brings it up to date, and gives it its title and text through the same glab.
+        await PushToMainAsync(git, "other.txt", "other\n", "Add another file");
+        glab.State = "opened";
+        Assert.Null(await runner.CommandAsync(Told(state.Id, RunCommand.Update)));
+        await runner.EndedAsync(state.Id);
+        Assert.Null(_store.Load(state.Id)!.Error);
+        Assert.Equal("PUT", glab.Calls[^1].Method);
+        Assert.All(glab.Calls, call => Assert.Equal("gitlab.example.com", call.Hostname));
+        Assert.Empty(gh.Calls);
     }
 
     [Fact]

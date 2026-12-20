@@ -799,7 +799,9 @@ in `~/.consider-it-done/config.json`, for every repository cloned from it, or
 Both only choose the tool.
 The server `glab` is sent to is always the one in the address of the remote, never one a
 configuration names, so a repository cannot have your sign-in sent elsewhere. A remote on any
-other server stays with `gh`, as before.
+other server stays with `gh`, as before. A GitLab reached over http or https on a port of its own
+(`https://gitlab.example.com:8443/…`) is not supported yet: cid says so and asks nobody, where it
+would otherwise send `glab` to another port of that machine. An SSH remote on a port of its own is fine.
 
 `glab` has to be signed in for the server: `glab auth login`, or
 `glab auth login --hostname gitlab.example.com` for your own. cid keeps no token itself, and

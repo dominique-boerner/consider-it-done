@@ -221,6 +221,7 @@ public sealed class PipelineGitLabTests : PipelineTestBase
     [InlineData("https://evil.example/team/repo/-/merge_requests/1")]
     [InlineData("https://gitlab.example.com.evil.example/team/repo/-/merge_requests/1")]
     [InlineData("https://gitlab.example.com@evil.example/team/repo/-/merge_requests/1")]
+    [InlineData("https://gitlab.example.com:8443/team/repo/-/merge_requests/1")]
     [InlineData("https://gitlab.example.com/team/repo/-/issues/1")]
     [InlineData("https://gitlab.example.com/team/repo/-/merge_requests/1/../../../../evil")]
     [InlineData("https://gitlab.example.com/team/repo/-/merge_requests/new?x=1")]
@@ -250,6 +251,74 @@ public sealed class PipelineGitLabTests : PipelineTestBase
         Assert.Null(await foreign.StatusAsync(answered, _repo, _ct));
         await Assert.ThrowsAsync<PipelineException>(() => foreign.UpdateAsync(answered, "Title", _store.FilePath(state.Id, "pr.md"), _repo, _ => { }, _ct));
         Assert.Equal(before, glab.Calls.Count);
+    }
+
+    [Fact]
+    public async Task A_merge_request_GitLab_opened_in_an_attempt_that_was_cut_off_becomes_the_one_of_the_run()
+    {
+        await WithGitLabRemoteAsync();
+        var config = OnOwnGitLab();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, config, new FakeAgent { PassesAtOnce = true }, new ScriptedUser(), state).RunAsync(_ct);
+
+        // GitLab opened it, and the run was stopped before it had the address: GitLab refuses a second one with 409.
+        var glab = new FakeGlab { OpenAlready = true };
+        var forges = new Forges(new FakeGh().RunAsync, glab.RunAsync);
+
+        var (url, _) = await Publisher.PublishLaterAsync(_store, config, state, _ => { }, _ct, forges: forges);
+
+        // The one that is open is found by its branches, gets the title and the text, and is the run's from now on.
+        Assert.Equal(FakeGlab.Url, url);
+        Assert.Equal(FakeGlab.Url, _store.Load(state.Id)!.PrUrl);
+        Assert.Equal(
+            [
+                "POST projects/team%2Frepo/merge_requests",
+                $"GET projects/team%2Frepo/merge_requests?state=opened&source_branch={Uri.EscapeDataString(state.Branch)}&target_branch=main",
+                "PUT projects/team%2Frepo/merge_requests/1",
+            ],
+            glab.Calls.Select(call => $"{call.Method} {call.Endpoint}"));
+        Assert.All(glab.Calls, call => Assert.Equal(OwnHost, call.Hostname));
+        Assert.Equal(state.PrTitle, Sent(glab.Calls[^1].Body)["title"]);
+        Assert.Equal(File.ReadAllText(_store.FilePath(state.Id, "pr.md")), Sent(glab.Calls[^1].Body)["description"]);
+    }
+
+    [Theory]
+    [InlineData("https://evil.example/team/repo/-/merge_requests/1")]
+    [InlineData("file:///C:/team/repo/-/merge_requests/1")]
+    public async Task A_merge_request_said_to_be_open_already_at_an_address_elsewhere_is_not_taken_for_the_one_of_the_run(string answered)
+    {
+        await WithGitLabRemoteAsync();
+        var config = OnOwnGitLab();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, config, new FakeAgent { PassesAtOnce = true }, new ScriptedUser(), state).RunAsync(_ct);
+        var glab = new FakeGlab { OpenAlready = true, WebUrl = answered };
+
+        var refused = await Assert.ThrowsAsync<PipelineException>(
+            () => Publisher.PublishLaterAsync(_store, config, state, _ => { }, _ct, forges: new Forges(new FakeGh().RunAsync, glab.RunAsync)));
+
+        Assert.Equal("The branch is pushed, but glab could not open the merge request: glab: 409 Conflict (HTTP 409)", refused.Message);
+        Assert.Null(_store.Load(state.Id)!.PrUrl);
+        Assert.DoesNotContain(glab.Calls, call => call.Method == "PUT");
+        Assert.All(glab.Calls, call => Assert.Equal(OwnHost, call.Hostname));
+    }
+
+    [Fact]
+    public async Task A_GitLab_on_a_port_of_its_own_is_refused_before_anything_is_pushed_and_glab_is_not_sent_to_another_port()
+    {
+        await WithGitLabRemoteAsync("https://gitlab.example.com:8443/team/repo.git");
+        var config = OnOwnGitLab();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, config, new FakeAgent { PassesAtOnce = true }, new ScriptedUser(), state).RunAsync(_ct);
+        var glab = new FakeGlab();
+        var forges = new Forges(new FakeGh().RunAsync, glab.RunAsync);
+
+        var refused = await Assert.ThrowsAsync<PipelineException>(() => Publisher.PublishAsync(_store, config, state, _ => { }, _ct, forges));
+
+        Assert.Equal("origin is on port 8443 of gitlab.example.com, and cid does not reach a GitLab on a port of its own yet.", refused.Message);
+        Assert.Equal("", await Remote().TryLineAsync(_ct, "rev-parse", "--verify", "-q", state.Branch) ?? "");
+        Assert.Null(await PullRequests.OpenAsync(_repo, config, _ct, forges));
+        Assert.Null(await PullRequests.StatusAsync("https://gitlab.example.com:8443/team/repo/-/merge_requests/1", _repo, _ct, forges));
+        Assert.Empty(glab.Calls);
     }
 
     [Fact]

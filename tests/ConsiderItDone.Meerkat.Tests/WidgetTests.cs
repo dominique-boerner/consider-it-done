@@ -1277,6 +1277,15 @@ public sealed class WidgetTests : IDisposable
         page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(-5));
         Assert.False(run.ShowsConflicts);
 
+        // On GitHub, conflicts go once GitHub says it does not know yet, as they always did there.
+        page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(1));
+        Assert.True(run.ShowsConflicts);
+        _gh.MergeableOnceEdited = null;
+        _gh.Mergeable = "UNKNOWN";
+        await widget.CheckPullRequestsAsync();
+        Assert.False(run.ShowsConflicts);
+        _gh.Mergeable = "MERGEABLE";
+
         // A pull request that was merged meanwhile is not brought up to date: the run says why and stays as it was.
         page.ApplyPullRequests(conflicting, DateTimeOffset.Now.AddMinutes(1));
         Assert.True(run.CanCatchUp);
@@ -1478,6 +1487,61 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(("Done · PR #1", "Open PR"), (onGitHub.Chip, onGitHub.OpenPrLabel));
         Assert.Equal(calls, _glab.Calls.Count);
         Assert.Empty(_gh.Calls);
+    });
+
+    [Fact]
+    public Task A_run_kept_local_in_a_GitLab_clone_is_published_from_the_page_as_a_merge_request() => Headless.Run(async () =>
+    {
+        const string address = "https://gitlab.example.com/team/repo.git";
+        CidConfig.SetForUser(_store, "gitlab_hosts", new System.Text.Json.Nodes.JsonArray("gitlab.example.com"));
+        var git = new Git(_repo);
+        var bare = Path.Combine(_root, "remote.git");
+        await git.RunAsync(default, "clone", "-q", "--bare", _repo, bare);
+        await git.RunAsync(default, "remote", "add", "origin", address);
+        await git.RunAsync(default, "config", $"url.{bare.Replace('\\', '/')}.insteadOf", address);
+        await git.RunAsync(default, "fetch", "-q", "origin");
+        var state = await Pipeline.CreateRunAsync(_store, CidConfig.Load(_store, _repo), _repo, "Add greeting", default);
+        File.WriteAllText(Path.Combine(state.WorktreePath, "greeting.txt"), "hello\n");
+        await new Git(state.WorktreePath).CommitAllAsync("Add greeting", default);
+        foreach (var stage in state.Stages) stage.Status = StageStatus.Done;
+        state.Stage(StageId.Publish).Status = StageStatus.Skipped;
+        state.Status = RunStatus.Done;
+        state.PrTitle = "Add greeting";
+        _store.Write(state.Id, "pr.md", "## Summary\n\nAdds a greeting.\n");
+        _store.Save(state);
+
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var window = Headless.Show(widget.View);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 1, "the run on disk");
+        var run = page.Runs.Single();
+        run.Select.Execute(null);
+        Headless.Settle();
+        IReadOnlyList<Button> Openers() => window.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.IsEffectivelyVisible && button.Command == run.OpenPr).ToList();
+        Assert.True(run.CanPublish);
+        Assert.Empty(Openers());
+
+        // Published while it is in view: the played glab opens the merge request, and gh has no part in it.
+        run.Publish.Execute(null);
+        await Headless.Until(() => run.HasPrUrl, "the merge request", () => run.PublishError);
+        Headless.Settle();
+        Assert.Equal(FakeGlab.Url, run.PrUrl);
+        Assert.Equal(["POST projects/team%2Frepo/merge_requests"], _glab.Calls.Where(call => call.Method != "GET").Select(call => $"{call.Method} {call.Endpoint}"));
+        Assert.All(_glab.Calls, call => Assert.Equal("gitlab.example.com", call.Hostname));
+        Assert.Empty(_gh.Calls);
+        Assert.NotEqual("", await new Git(bare).LineAsync(default, "rev-parse", state.Branch));
+
+        // The buttons that came with the address say what it is, at once.
+        Assert.Equal("Done · MR !1", run.Chip);
+        Assert.Equal(2, Openers().Count);
+        Assert.All(Openers(), button => Assert.Equal("Open MR", button.Content));
+        Assert.DoesNotContain("Open PR", window.Texts());
+        Headless.Picture(window, "gitlab-published-from-the-page");
+
+        window.Close();
+        await widget.StopAsync(default);
     });
 
     [Fact]

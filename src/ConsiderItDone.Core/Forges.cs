@@ -85,8 +85,13 @@ public sealed class Forges(GhRunner? gh = null, GlabRunner? glab = null)
 
         // As git uses the address, then as it was set, before a rewrite of the user's.
         var git = new Git(repository);
-        var (host, path) = Remotes.Parse(await git.TryLineAsync(ct, "remote", "get-url", config.Remote) ?? "");
-        if (host.Length == 0) (host, path) = Remotes.Parse(await git.TryLineAsync(ct, "config", "--get", $"remote.{config.Remote}.url") ?? "");
+        var address = await git.TryLineAsync(ct, "remote", "get-url", config.Remote) ?? "";
+        var (host, path) = Remotes.Parse(address);
+        if (host.Length == 0)
+        {
+            address = await git.TryLineAsync(ct, "config", "--get", $"remote.{config.Remote}.url") ?? "";
+            (host, path) = Remotes.Parse(address);
+        }
 
         var gitLab = named == ForgeKind.GitLab
             || host.Equals("gitlab.com", StringComparison.OrdinalIgnoreCase)
@@ -94,6 +99,16 @@ public sealed class Forges(GhRunner? gh = null, GlabRunner? glab = null)
         if (!gitLab) return new GitHubForge(Gh);
         if (host.Length == 0 || path.Length == 0)
             throw new PipelineException($"{config.Remote} has no address on a server, so cid cannot tell which GitLab project it is.");
+
+        // The port of an SSH address is not the one of the API, but that of http and https is: glab
+        // is not sent to another port of the machine than the one the repository is served on.
+        if (Uri.TryCreate(address.Trim(), UriKind.Absolute, out var served)
+            && (served.Scheme == Uri.UriSchemeHttps || served.Scheme == Uri.UriSchemeHttp) && !served.IsDefaultPort)
+        {
+            throw new PipelineException(
+                $"{config.Remote} is on port {served.Port} of {host}, and cid does not reach a GitLab on a port of its own yet.");
+        }
+
         return new GitLabForge(Glab, host, path);
     }
 
@@ -217,13 +232,33 @@ public sealed class GitLabForge(GlabRunner glab, string host, string project) : 
         var input = await InputAsync(bodyPath, ct, ("source_branch", head), ("target_branch", target), ("title", title));
         onActivity($"glab api POST {endpoint}");
         var result = await RunAsync([endpoint, "--method", "POST", "--header", "Content-Type: application/json", "--input", input], directory, failed, ct);
-        if (result.Code != 0) throw new PipelineException(failed + Reason(result));
+        if (result.Code != 0)
+        {
+            // GitLab refuses a second open merge request of a branch: where an attempt before this one
+            // was cut off after GitLab had opened it, that one is the merge request of the run.
+            if (await OpenedBeforeAsync(head, target, directory, ct) is not { } before) throw new PipelineException(failed + Reason(result));
+            await UpdateAsync(before, title, bodyPath, directory, onActivity, ct);
+            return before;
+        }
 
         // The address is opened for the user and asked about later: only one of a merge request on the host that was asked.
         var url = Parsed(result.Out) is { } created ? PullRequests.Text(created, "web_url") : "";
-        if (!TryParse(url, out var answered, out _, out _) || !answered.Equals(host, StringComparison.OrdinalIgnoreCase))
+        if (Endpoint(url) is null)
             throw new PipelineException($"The branch is pushed, but GitLab answered without the address of a merge request on {host}.");
         return url;
+    }
+
+    /// <summary>
+    /// The address of the open merge request from one branch to another, where the project has one;
+    /// null where it has none, where glab cannot tell, or where what it names is no merge request on this host.
+    /// </summary>
+    private async Task<string?> OpenedBeforeAsync(string head, string target, string directory, CancellationToken ct)
+    {
+        var endpoint = $"{Project(project)}/merge_requests?state=opened"
+            + $"&source_branch={Uri.EscapeDataString(head)}&target_branch={Uri.EscapeDataString(target)}";
+        var result = await PullRequests.TryAsync(() => glab(["api", endpoint, "--hostname", host], directory, ct));
+        if (result is null || Parsed(result) is not { ValueKind: JsonValueKind.Array } found) return null;
+        return found.EnumerateArray().Select(request => PullRequests.Text(request, "web_url")).FirstOrDefault(url => Endpoint(url) is not null);
     }
 
     public async Task UpdateAsync(string url, string title, string bodyPath, string directory, Action<string> onActivity, CancellationToken ct)
@@ -283,7 +318,8 @@ public sealed class GitLabForge(GlabRunner glab, string host, string project) : 
         (host, project, number) = ("", "", "");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var address)
             || (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp)
-            || address.Host.Length == 0)
+            || address.Host.Length == 0
+            || !address.IsDefaultPort)
         {
             return false;
         }

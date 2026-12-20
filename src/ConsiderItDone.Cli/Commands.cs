@@ -6,6 +6,9 @@ namespace ConsiderItDone.Cli;
 
 public static class Commands
 {
+    /// <summary>The tools that speak to the hosts of the pull requests: those installed, and played ones in tests.</summary>
+    internal static Forges Forges { get; set; } = Forges.Installed;
+
     private const string Help = """
         consider-it-done (cid): hand a task to a pipeline of agents and get a pull request.
 
@@ -194,7 +197,7 @@ public static class Commands
     private static async Task<int> WorkRunAsync(RunStore store, CidConfig config, RunState state)
     {
         var tui = new Tui();
-        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, state);
+        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, state, forges: Forges);
         return await tui.RunAsync(pipeline, state, pipeline.RunAsync);
     }
 
@@ -470,7 +473,7 @@ public static class Commands
 
         var config = CidConfig.Load(store, run.RepoPath);
         var tui = new Tui();
-        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, run);
+        var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, run, forges: Forges);
         return await tui.RunAsync(pipeline, run, pipeline.ResumeAsync);
     }
 
@@ -489,12 +492,14 @@ public static class Commands
             var root = TryRoot() ?? throw new PipelineException("--all means the runs of the repository of the current folder, and this folder is in none.");
             var mine = store.List().Where(run => run is { Status: RunStatus.Done, PrUrl: not null } && RunStats.SamePath(run.RepoPath, root)).ToList();
             var settings = CidConfig.Load(store, root);
-            Forges.KindNamed(settings.Forge);
-            var kind = await KindOfAsync(root, settings);
+
+            // Where the repository is hosted cannot be told: why is said, and nobody is asked.
+            var forge = await Forges.OfRepositoryAsync(root, settings, default);
+            var kind = forge.Kind;
             var (noun, host, tool) = (PullRequests.Noun(kind), kind == ForgeKind.GitLab ? "GitLab" : "GitHub", kind == ForgeKind.GitLab ? "glab" : "gh");
             if (mine.Count == 0) return Print($"No run here has a {noun} open.");
 
-            var open = await AnsiConsole.Status().StartAsync($"Asking {host} how the {noun}s stand…", _ => PullRequests.OpenAsync(root, settings, default));
+            var open = await AnsiConsole.Status().StartAsync($"Asking {host} how the {noun}s stand…", _ => forge.OpenAsync(root, default));
             if (open is null) return Print($"{tool} could not say how the {noun}s stand. Name a run to bring it up to date anyway.", 1);
             runs = mine.Where(run => open.TryGetValue(run.PrUrl!, out var mergeable) && mergeable == Mergeable.Conflicting).ToList();
             if (runs.Count == 0) return Print($"No {noun} of a run here has conflicts.");
@@ -511,31 +516,18 @@ public static class Commands
         {
             // A run that cannot be brought up to date, as one whose pull request was merged, stays as it
             // was, and why is said before anything starts.
-            await Pipeline.CheckUpdateAsync(run, default);
+            await Pipeline.CheckUpdateAsync(run, default, Forges);
             if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected)
                 return Print("cid needs a terminal: the implementer may ask you on the way.", 2);
 
             var config = CidConfig.Load(store, run.RepoPath);
             var tui = new Tui();
-            var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, run);
+            var pipeline = new Pipeline(store, config, new ClaudeCodeRunner(config, store.SaveUsage), tui, run, forges: Forges);
             var code = await tui.RunAsync(pipeline, run, pipeline.UpdateAsync);
             if (code != 0) return code;
         }
 
         return 0;
-    }
-
-    /// <summary>Where a repository is hosted, for the words said of it; GitHub where that cannot be told.</summary>
-    private static async Task<ForgeKind> KindOfAsync(string root, CidConfig config)
-    {
-        try
-        {
-            return (await Forges.Installed.OfRepositoryAsync(root, config, default)).Kind;
-        }
-        catch (PipelineException)
-        {
-            return ForgeKind.GitHub;
-        }
     }
 
     /// <returns>Null when the user would rather not start.</returns>
@@ -734,7 +726,7 @@ public static class Commands
         if (!AnsiConsole.Confirm($"Push {run.Branch} and open this pull request?", defaultValue: false)) return 1;
 
         var config = CidConfig.Load(store, run.RepoPath);
-        var (url, told) = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default);
+        var (url, told) = await Publisher.PublishLaterAsync(store, config, run, line => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(line)}[/]"), default, forges: Forges);
         AnsiConsole.MarkupLine($"[green]Done.[/] {Markup.Escape(url)}");
         Views.QueueTold(told);
         return 0;
