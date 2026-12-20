@@ -469,7 +469,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         var plan = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.Result && entry.Stage == StageId.Analysis).Text;
         Assert.Contains("Hot paths:\n" + hot, plan);
         var requirements = File.ReadAllText(_store.FilePath(state.Id, "requirements.md")).ReplaceLineEndings("\n");
-        Assert.Contains("### Hot paths, each with how often or on how much it runs\n\n" + hot, requirements);
+        Assert.Contains("### Hot paths, each with what its work grows with\n\n" + hot, requirements);
 
         // The implementer is told the base commit to measure before on, beside its worktree.
         var implementation = Regex.Replace(agent.Calls.First(call => call.Name == "implementation").Prompt, @"\s+", " ");
@@ -481,22 +481,61 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         const string measured = "Measured listing 1000 greetings: 120 ms before, 8 ms after (the median of 20 calls of greet --list on 1000 files)";
         Assert.Contains(measured, _store.ReadJournal(state.Id).Select(entry => entry.Text));
         Assert.Contains("Hot path H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once", _store.ReadJournal(state.Id).Select(entry => entry.Text));
-        Assert.Contains(measured, agent.Calls.Single(call => call.Name == "report").Prompt);
+        Assert.Contains(": " + measured, agent.Calls.Single(call => call.Name == "report").Prompt);
+    }
+
+    [Fact]
+    public async Task A_hot_path_whose_time_was_not_measured_goes_to_the_reporter_as_its_test_alone_and_a_run_without_one_as_nothing()
+    {
+        const string counted = "Hot path H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once";
+        var agent = new FakeAgent
+        {
+            HotPaths = ["Listing the greetings, on every request, over all greetings"],
+            AcceptanceTests = [new AcceptanceTest { Criterion = "H1", Test = "tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once" }],
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // One line for the hot path, and no time: nothing was measured, so there is nothing for a table.
+        Assert.Equal(RunStatus.Done, state.Status);
+        var journal = _store.ReadJournal(state.Id).Select(entry => entry.Text).ToList();
+        Assert.Single(journal, text => text == counted);
+        Assert.DoesNotContain(journal, text => text.StartsWith(Texts.MeasuredPrefix, StringComparison.Ordinal));
+        var report = agent.Calls.Single(call => call.Name == "report").Prompt;
+        Assert.Contains(counted, report);
+        Assert.DoesNotContain(": " + Texts.MeasuredPrefix, report);
+
+        // Without a hot path the reporter is given none, and so writes no section on performance.
+        var none = new FakeAgent();
+        var plain = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), none, new ScriptedUser(), plain).RunAsync(_ct);
+        Assert.Equal(RunStatus.Done, plain.Status);
+        Assert.DoesNotContain("Hot path H", none.Calls.Single(call => call.Name == "report").Prompt);
+        Assert.DoesNotContain(_store.ReadJournal(plain.Id), entry => entry.Text.StartsWith(Texts.MeasuredPrefix, StringComparison.Ordinal));
     }
 
     [Fact]
     public void The_agents_are_asked_for_the_hot_paths_a_test_that_counts_the_work_the_times_and_a_look_at_cost()
     {
         static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
-        Assert.Contains("`hot_paths`: empty as a rule. Only where the change touches code that runs often or on much data", Flat("analysis"));
+        var analysis = Flat("analysis");
+        Assert.Contains("`hot_paths`: empty as a rule, and \"none\" is a good answer. A hot path is code whose work grows with the amount of data (rows, runs, files, requests at once), or that runs per item inside a loop or per request of many.", analysis);
+        Assert.Contains("Code that runs once per action of a user, or once a minute over a handful of items, is not a hot path", analysis);
         var implementation = Flat("implementation");
         Assert.Contains("For each hot path of the requirements (H1, H2, …), write a test that counts the work", implementation);
         Assert.Contains("No test with a limit on the time", implementation);
-        Assert.Contains("`measurements`: one per hot path", implementation);
+        Assert.Contains("Add no counter to the code of the product only so that a test can read it.", implementation);
+        Assert.Contains("Measure the time before and after your change only where the hot path says \"measure the time\", or where the count of the work went up with your change", implementation);
+        Assert.Contains("`measurements`: only for a hot path whose time you measured", implementation);
         var review = Flat("review");
         Assert.Contains("a hot path without a test that counts its work.", review);
         Assert.Contains("Such a finding names the size at which it hurts", review);
-        Assert.Contains("`## Performance`: only where the requirements have hot paths", Flat("report"));
+        Assert.Contains("A counter, a flag or a hook added to the code of the product only so that a test can read it is a finding too", review);
+        var report = Flat("report");
+        Assert.Contains("`## Performance`: only where the requirements have hot paths; leave the section out otherwise. One line per hot path (H1, H2, …): what was counted and the test that counts it", report);
+        Assert.Contains("No table. A time appears only where the journal has a `Measured` note for that hot path", report);
+        Assert.Contains("never where the difference is within the spread of the measurement", report);
         Assert.Contains("\"hot_paths\"", Schemas.Analysis);
         Assert.Contains("\"measurements\"", Schemas.Implementation);
     }

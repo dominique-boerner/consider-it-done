@@ -17,16 +17,11 @@ public sealed class Projects(QueueStore store)
     /// <summary>The lookup every task without a repository makes: by the primary key, so that it does not grow with the table.</summary>
     internal const string ByName = "SELECT name, repository FROM projects WHERE name = $name";
 
-    private long _statements;
-
-    /// <summary>How many statements this object ran on the table so far, for the tests that count what a request costs.</summary>
-    internal long Statements => Interlocked.Read(ref _statements);
-
     /// <summary>The projects, by their names.</summary>
     public IReadOnlyList<Project> All()
     {
         using var connection = store.Open();
-        using var command = Command(connection, "SELECT name, repository FROM projects ORDER BY name COLLATE NOCASE");
+        using var command = QueueStore.Command(connection, "SELECT name, repository FROM projects ORDER BY name COLLATE NOCASE");
         using var row = command.ExecuteReader();
         var projects = new List<Project>();
         while (row.Read()) projects.Add(new Project(row.GetString(0), row.GetString(1)));
@@ -49,7 +44,7 @@ public sealed class Projects(QueueStore store)
         using var connection = store.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         var created = Find(connection, name) is null;
-        using (var command = Command(connection, """
+        using (var command = QueueStore.Command(connection, """
                    INSERT INTO projects (name, repository) VALUES ($name, $repository)
                    ON CONFLICT (name) DO UPDATE SET name = excluded.name, repository = excluded.repository
                    """,
@@ -70,7 +65,7 @@ public sealed class Projects(QueueStore store)
         using var connection = store.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         if (Find(connection, name) is not { } project) return null;
-        using (var command = Command(connection, "DELETE FROM projects WHERE name = $name", ("$name", name)))
+        using (var command = QueueStore.Command(connection, "DELETE FROM projects WHERE name = $name", ("$name", name)))
         {
             command.ExecuteNonQuery();
         }
@@ -102,14 +97,8 @@ public sealed class Projects(QueueStore store)
 
     private Project? Find(SqliteConnection connection, string name)
     {
-        using var command = Command(connection, ByName, ("$name", name));
+        using var command = QueueStore.Command(connection, ByName, ("$name", name));
         using var row = command.ExecuteReader();
         return row.Read() ? new Project(row.GetString(0), row.GetString(1)) : null;
-    }
-
-    private SqliteCommand Command(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
-    {
-        Interlocked.Increment(ref _statements);
-        return QueueStore.Command(connection, sql, values);
     }
 }

@@ -134,7 +134,7 @@ public static partial class Texts
 
         if (HotPaths(analysis) is { Count: > 0 } hot)
         {
-            text.AppendLine("### Hot paths, each with how often or on how much it runs").AppendLine();
+            text.AppendLine("### Hot paths, each with what its work grows with").AppendLine();
             foreach (var path in hot) text.AppendLine(path);
             text.AppendLine();
         }
@@ -228,7 +228,7 @@ public static partial class Texts
                 + $"Protection: {OneLine(threat.Protection)}. Test: {OneLine(threat.Test)}")
             .ToList();
 
-    /// <summary>The hot paths with their names, "H1. …", each with how often or on how much it runs.</summary>
+    /// <summary>The hot paths with their names, "H1. …", each with what its work grows with.</summary>
     public static IReadOnlyList<string> HotPaths(AnalysisResult analysis) =>
         analysis.HotPaths.Where(path => path.Trim().Length > 0).Select((path, i) => $"H{i + 1}. {OneLine(path)}").ToList();
 

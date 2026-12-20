@@ -35,7 +35,7 @@ Do not commit or push; the pipeline commits.
   guards against a threat, checks a criterion of accessibility or counts the work of a hot path,
   such as for a finding that it had none, that criterion with its `test`, as in your
   implementation. Only those; empty otherwise.
-- `measurements`: where a fix changed a hot path, its time before and after, as in your
-  implementation. Empty otherwise.
+- `measurements`: where a fix changed a hot path whose time you measured in your
+  implementation, its time before and after, as there. Empty otherwise.
 - `verification`: what you built and which tests ran when, near a fix or the whole suite, and
   with what result.
