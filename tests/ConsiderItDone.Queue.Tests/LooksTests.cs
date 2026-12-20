@@ -60,6 +60,21 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
+    public async Task The_dot_of_the_machine_stays_in_its_row_and_only_the_dots_of_the_statistics_are_placed_by_hand()
+    {
+        var sheet = await _server.CreateClient().GetStringAsync("/app.css");
+        var wide = sheet[..sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)];
+
+        // A rule for every dot that takes it out of its row would move the dot of the machine to a corner of the list.
+        foreach (Match rule in Regex.Matches(wide, @"(?m)^\.dot(\.\w+)?\s*\{(?<in>[^}]*)\}"))
+        {
+            Assert.DoesNotMatch(@"position:\s*(absolute|fixed)", rule.Groups["in"].Value);
+        }
+
+        Assert.Matches(@"(?m)^\.rows \.dot\s*\{[^}]*position:\s*absolute", wide);
+    }
+
+    [Fact]
     public async Task On_a_narrow_screen_the_opened_list_is_shown_above_what_dims_the_page_and_fields_have_text_a_phone_does_not_zoom_into()
     {
         var sheet = await _server.CreateClient().GetStringAsync("/app.css");
