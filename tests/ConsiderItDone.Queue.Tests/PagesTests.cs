@@ -400,7 +400,7 @@ public sealed class PagesTests : IDisposable
         Act(() => page.Find("#repository").KeyDown(Key("Home")));
         Act(() => page.Find("#repository").KeyDown(Key("ArrowUp")));
         Assert.Equal("shop", Marked(page, "repository"));
-        Assert.Contains("at", page.Find("#repository-option-0").ClassList);
+        Assert.Contains("marked", page.Find("#repository-option-0").ClassList);
 
         // A letter goes to the next row that starts with it, round from the one below.
         Act(() => page.Find("#repository").KeyDown(Key("w")));

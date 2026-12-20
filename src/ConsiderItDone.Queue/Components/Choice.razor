@@ -34,7 +34,7 @@
                 {
                     var index = IndexOf(option);
                     var mine = option.Value == Value;
-                    <li role="option" id="@($"{Id}-option-{index}")" aria-selected="@(mine ? "true" : "false")" class="@(shown.IndexOf(option) == _at ? "at" : "")" @onclick="() => Choose(option)">
+                    <li role="option" id="@($"{Id}-option-{index}")" aria-selected="@(mine ? "true" : "false")" class="@(shown.IndexOf(option) == _at ? "marked" : "")" @onclick="() => Choose(option)">
                         <span class="mark" aria-hidden="true">@(mine ? RunLines.Check : "")</span>
                         <span class="what">
                             <span class="name">@option.Name</span>

@@ -223,7 +223,7 @@
             };
             pop.cidPlace = place;
             place();
-            const marked = pop.querySelector('li.at');
+            const marked = pop.querySelector('li.marked');
             if (marked) marked.scrollIntoView({ block: 'nearest' });
         },
         // The look of the pages: System, Light or Dark, kept by this browser alone (theme.js).

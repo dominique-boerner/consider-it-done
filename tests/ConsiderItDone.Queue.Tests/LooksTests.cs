@@ -163,7 +163,7 @@ public sealed class LooksTests : IDisposable
 
         // The popover and its rows are drawn with these, and nothing else.
         Assert.Matches(@"\.choice \.pop \{[^}]*background: var\(--card\);[^}]*border: 1px solid var\(--border\);[^}]*color: var\(--text\);", sheet);
-        Assert.Matches(@"\.choice li\[role=option\]:hover, \.choice li\.at \{ background: var\(--hover\); \}", sheet);
+        Assert.Matches(@"\.choice li\[role=option\]:hover, \.choice li\.marked \{ background: var\(--hover\); \}", sheet);
         Assert.Matches(@"\.choice li small \{[^}]*color: var\(--muted\);", sheet);
         Assert.Matches(@"\.choice li \.mark \{[^}]*color: var\(--accent\);", sheet);
 

@@ -349,7 +349,7 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .choice .find input::-webkit-search-cancel-button { display: none; }
 .choice ul { list-style: none; margin: 0; padding: 0; max-height: 392px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .choice li[role=option] { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 40px; padding: 7px 10px 8px 8px; border-radius: 8px; cursor: pointer; }
-.choice li[role=option]:hover, .choice li.at { background: var(--hover); }
+.choice li[role=option]:hover, .choice li.marked { background: var(--hover); }
 .choice li .mark { font: 12px/1 CidIcons; color: var(--accent); }
 .choice li .what { display: grid; gap: 1px; min-width: 0; }
 .choice li .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
