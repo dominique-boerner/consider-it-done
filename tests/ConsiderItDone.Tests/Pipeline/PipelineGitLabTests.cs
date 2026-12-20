@@ -322,6 +322,43 @@ public sealed class PipelineGitLabTests : PipelineTestBase
     }
 
     [Fact]
+    public async Task A_merge_request_found_open_already_stays_the_one_of_the_run_where_giving_it_the_text_fails()
+    {
+        await WithGitLabRemoteAsync();
+        var config = OnOwnGitLab();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, config, new FakeAgent { PassesAtOnce = true }, new ScriptedUser(), state).RunAsync(_ct);
+        var glab = new FakeGlab { OpenAlready = true, UpdateFails = true };
+        var said = new List<string>();
+
+        var (url, _) = await Publisher.PublishLaterAsync(_store, config, state, said.Add, _ct, forges: new Forges(new FakeGh().RunAsync, glab.RunAsync));
+
+        // The address was read, so the run has it; what did not work is said.
+        Assert.Equal(FakeGlab.Url, url);
+        Assert.Equal(FakeGlab.Url, _store.Load(state.Id)!.PrUrl);
+        Assert.Equal(["POST", "GET", "PUT"], glab.Calls.Select(call => call.Method));
+        Assert.Contains(
+            $"{FakeGlab.Url} is open already, with the title and text of an earlier attempt: "
+            + "The new commits are pushed, but glab could not update the merge request: glab: 502 Bad Gateway (HTTP 502)",
+            said);
+    }
+
+    [Theory]
+    [InlineData("""{"forge":null,"gitlab_hosts":null}""")]
+    [InlineData("""{"forge":null}""")]
+    public async Task A_key_of_the_configuration_set_to_null_says_nothing_as_one_left_out(string repositorys)
+    {
+        await WithGitLabRemoteAsync();
+        File.WriteAllText(Path.Combine(_repo, ".cid.json"), repositorys);
+
+        var config = CidConfig.Load(_store, _repo);
+
+        Assert.Equal(("", 0), (config.Forge, config.GitlabHosts.Count));
+        Assert.Equal(ForgeKind.GitHub, (await new Forges(new FakeGh().RunAsync, new FakeGlab().RunAsync).OfRepositoryAsync(_repo, config, _ct)).Kind);
+        Assert.NotNull(await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct));
+    }
+
+    [Fact]
     public async Task A_repository_that_names_a_host_of_its_own_does_not_send_glab_there()
     {
         var git = await WithGitLabRemoteAsync();

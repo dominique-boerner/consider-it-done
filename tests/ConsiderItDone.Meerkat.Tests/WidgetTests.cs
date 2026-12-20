@@ -1545,6 +1545,42 @@ public sealed class WidgetTests : IDisposable
     });
 
     [Fact]
+    public Task A_configuration_with_a_value_of_the_wrong_type_in_one_repository_leaves_the_others_asked() => Headless.Run(async () =>
+    {
+        // Two repositories with a run each whose pull request is open; one names its GitLab as a text where a list belongs.
+        var broken = Path.Combine(_root, "broken");
+        TestRepository.CopyTo(broken);
+        File.WriteAllText(Path.Combine(broken, ".cid.json"), """{"gitlab_hosts": "gitlab.example.com"}""");
+        async Task<RunState> DoneAsync(string repository, string url)
+        {
+            var made = await Pipeline.CreateRunAsync(_store, new CidConfig(), repository, "Add greeting", default);
+            foreach (var stage in made.Stages) stage.Status = StageStatus.Done;
+            made.Status = RunStatus.Done;
+            made.PrUrl = url;
+            made.PrTitle = "Add greeting";
+            _store.Save(made);
+            return made;
+        }
+
+        var state = await DoneAsync(_repo, FakeGh.Url);
+        await DoneAsync(broken, "https://github.com/example/other/pull/7");
+        _gh.Mergeable = "CONFLICTING";
+        var widget = Widget();
+        await widget.StartAsync(default);
+        var page = widget.Page;
+        await Headless.Until(() => page.Runs.Count == 2, "the runs on disk");
+        var run = page.Runs.Single(one => one.Id == state.Id);
+
+        // The one that can be read is asked about, and its conflicts are shown.
+        await widget.CheckPullRequestsAsync();
+        await Headless.Until(() => run.ShowsConflicts, "GitHub to say that the pull request has conflicts");
+        Assert.Contains("pr list", _gh.Calls);
+        Assert.Empty(_glab.Calls);
+
+        await widget.StopAsync(default);
+    });
+
+    [Fact]
     public Task Runs_work_side_by_side_and_what_ended_unseen_is_at_the_top_until_it_was_looked_at() => Headless.Run(async () =>
     {
         _settings.Save(CidWidget.WidgetId, new CidSettings { Repositories = [_repo] });

@@ -188,6 +188,10 @@ public sealed class CidConfig
         if (repoRoot is not null) Overlay(merged, Path.Combine(repoRoot, ".cid.json"), except: UsersOwn);
         var config = merged.Deserialize<CidConfig>(Json.Indented) ?? new CidConfig();
 
+        // A key set to null says nothing, as one that is left out.
+        config.Forge ??= "";
+        config.GitlabHosts ??= [];
+
         // From the user's file alone, however a repository writes the keys: where the token goes is the user's to say.
         config.QueueUrl = users.QueueUrl;
         config.QueueToken = users.QueueToken;

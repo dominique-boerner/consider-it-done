@@ -430,6 +430,9 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>Whether the branch has its merge request open already, as after an attempt that was cut off: GitLab then refuses to open another.</summary>
         public bool OpenAlready { get; set; }
 
+        /// <summary>Whether giving a merge request a new title and text fails, as with a network that drops.</summary>
+        public bool UpdateFails { get; set; }
+
         /// <summary>Each call: its method, where it went, and what it sent, read while the call ran.</summary>
         public List<(string Method, string Endpoint, string Hostname, string Body)> Calls { get; } = [];
 
@@ -453,6 +456,7 @@ public abstract class PipelineTestBase : IDisposable
                 ("GET", _) when endpoint.StartsWith("projects/team%2Frepo/merge_requests?state=opened&source_branch=", StringComparison.Ordinal) =>
                     new ProcResult(0, OpenAlready ? $$"""[{"iid":1,"web_url":"{{WebUrl ?? url}}","state":"opened"}]""" : "[]", ""),
                 ("POST", "projects/team%2Frepo/merge_requests") => new ProcResult(0, JsonSerializer.Serialize(new Dictionary<string, object> { ["iid"] = 1, ["web_url"] = WebUrl ?? url }), ""),
+                ("PUT", "projects/team%2Frepo/merge_requests/1") when UpdateFails => new ProcResult(1, "", "glab: 502 Bad Gateway (HTTP 502)"),
                 ("PUT", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, "{}", ""),
                 ("GET", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, request, ""),
                 ("GET", "projects/team%2Frepo/merge_requests?state=opened&per_page=100&with_merge_status_recheck=true") =>

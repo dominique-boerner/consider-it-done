@@ -181,7 +181,7 @@ public sealed class CidWidget : IOverlayWidget
                 {
                     config = CidConfig.Load(_store, repository);
                 }
-                catch (PipelineException)
+                catch (Exception e) when (e is PipelineException or System.Text.Json.JsonException)
                 {
                     // A configuration that cannot be read does not say where the repository is hosted.
                     continue;

@@ -237,7 +237,16 @@ public sealed class GitLabForge(GlabRunner glab, string host, string project) : 
             // GitLab refuses a second open merge request of a branch: where an attempt before this one
             // was cut off after GitLab had opened it, that one is the merge request of the run.
             if (await OpenedBeforeAsync(head, target, directory, ct) is not { } before) throw new PipelineException(failed + Reason(result));
-            await UpdateAsync(before, title, bodyPath, directory, onActivity, ct);
+            try
+            {
+                await UpdateAsync(before, title, bodyPath, directory, onActivity, ct);
+            }
+            catch (PipelineException e)
+            {
+                // It is open, and the run keeps its address: the next round or cid update gives it the text.
+                onActivity($"{before} is open already, with the title and text of an earlier attempt: {e.Message}");
+            }
+
             return before;
         }
 
