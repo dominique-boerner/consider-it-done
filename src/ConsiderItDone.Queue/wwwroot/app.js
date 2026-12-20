@@ -204,6 +204,51 @@
             const hour = new Date().getHours();
             element.textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
         },
+        // The title of the tab, which carries the number of runs that need their user.
+        title(text) {
+            if (typeof text === 'string' && document.title !== text) document.title = text;
+        },
+        // Notifications of the browser for a run that came to need its user: wanted by this browser
+        // alone, under one key, and shown only with its permission and while nobody looks at the page.
+        notify: (() => {
+            const key = 'cid.notify';
+            const there = () => 'Notification' in window;
+            const on = () => { try { return localStorage.getItem(key) === 'on'; } catch { return false; } };
+            const keep = wanted => { try { if (wanted) localStorage.setItem(key, 'on'); else localStorage.removeItem(key); } catch { /* A browser that keeps nothing. */ } };
+            // 'none' without notifications, 'blocked' where the browser refuses them for this site, else 'on' or 'off'.
+            const state = () => !there() ? 'none' : Notification.permission === 'denied' ? 'blocked' : on() && Notification.permission === 'granted' ? 'on' : 'off';
+            return {
+                state,
+                wanted: () => state() === 'on',
+                // Asked for on the press of the switch, never by itself.
+                async ask() {
+                    if (!there()) return 'none';
+                    let allowed = Notification.permission;
+                    if (allowed === 'default') {
+                        try { allowed = await Notification.requestPermission(); } catch { allowed = 'default'; }
+                    }
+                    keep(allowed === 'granted');
+                    return allowed === 'granted' ? 'on' : allowed === 'denied' ? 'blocked' : 'off';
+                },
+                off() {
+                    keep(false);
+                },
+                // Whether nobody looks at the page: only then a notification says something the page does not.
+                away: () => !(document.visibilityState === 'visible' && document.hasFocus()),
+                // One per run: its id is its tag, so that two tabs of the pages give one notification.
+                tell(id, title, text, address) {
+                    if (state() !== 'on') return;
+                    try {
+                        const note = new Notification(title, { body: text, tag: id });
+                        note.onclick = () => {
+                            window.focus();
+                            note.close();
+                            window.location.assign(address);
+                        };
+                    } catch { /* A browser that shows them only from a service worker: nothing is shown. */ }
+                },
+            };
+        })(),
         // The popover of a choice: below its button, or above where there is no room below, and inside
         // the edges of the window. It is placed against the window, as the frame it stands in cuts
         // off what reaches past it.

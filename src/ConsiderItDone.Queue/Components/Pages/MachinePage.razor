@@ -39,6 +39,17 @@
             <label><input type="radio" name="theme" id="@($"theme-{look}")" value="@look" checked="@(_look == look)" @onchange="() => Choose(look)" /> @name</label>
         }
     </fieldset>
+    @* Whether this browser tells of a run that needs one: asked of it on the press of the switch, and kept there. *@
+    <fieldset class="looks" id="notifications">
+        <legend>Notifications</legend>
+        <label><input type="checkbox" role="switch" id="notify" checked="@(_notify == "on")" disabled="@(_notify == "none")" aria-describedby="notify-says" @onchange="Notify" /> Tell me when a run needs me</label>
+        <p class="muted small says" id="notify-says">@(_notify switch
+        {
+            "none" => "This browser has no notifications.",
+            "blocked" => "The browser blocks notifications for this site. Allow them again in the site settings of the browser: the lock beside the address.",
+            _ => "A notification comes while a tab of these pages is open and you are not looking at it.",
+        })</p>
+    </fieldset>
     @if (Me?.IsAdmin == true)
     {
         <h2>Everyone's machines</h2>
@@ -60,6 +71,9 @@
 
     /// <summary>The look chosen in this browser: as the system until the browser said otherwise.</summary>
     private string _look = "system";
+
+    /// <summary>Notifications in this browser: "on", "off", "blocked" by it for this site, or "none" where it has none.</summary>
+    private string _notify = "off";
 
     private Machine? _mine;
     private IReadOnlyList<Machine> _all = [];
@@ -85,15 +99,36 @@
         try
         {
             var kept = await Script.InvokeAsync<string?>("cid.theme");
-            if (kept is "light" or "dark")
+            var notify = await Script.InvokeAsync<string?>("cid.notify.state");
+            if (kept is "light" or "dark" || notify is "on" or "blocked" or "none")
             {
-                _look = kept;
+                _look = kept is "light" or "dark" ? kept : _look;
+                _notify = notify is "on" or "blocked" or "none" ? notify : _notify;
                 StateHasChanged();
             }
         }
         catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
         {
             // Without the browser's note the look is the system's.
+        }
+    }
+
+    /// <summary>The switch: turning it on asks the browser, which may refuse; turning it off is kept at once.</summary>
+    private async Task Notify(ChangeEventArgs change)
+    {
+        var on = change.Value is true or "true" or "on";
+        try
+        {
+            if (on) _notify = await Script.InvokeAsync<string?>("cid.notify.ask") is { } answer && answer is "on" or "blocked" or "none" ? answer : "off";
+            else
+            {
+                await Script.InvokeVoidAsync("cid.notify.off");
+                _notify = "off";
+            }
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            _notify = "off";
         }
     }
 
