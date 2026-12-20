@@ -198,6 +198,12 @@
     // A panel that closed gives the focus back to the button that opened it. The server asks for
     // that a moment after the panel is gone: where its user is in a field by then, they stay there.
     window.cid = {
+        // The greeting of the start page by the hour of the day where the browser is.
+        greet(element) {
+            if (!element) return;
+            const hour = new Date().getHours();
+            element.textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+        },
         focusBack(button) {
             const at = document.activeElement;
             const lost = !at || at === document.body || !at.isConnected || at.closest('#side') !== null;

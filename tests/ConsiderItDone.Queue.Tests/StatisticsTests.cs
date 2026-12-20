@@ -87,4 +87,36 @@ public sealed class StatisticsTests : IDisposable
         statistics.Keep("kim", Report("r1", Now, new ReportedFigures { Minor = 2 }));
         Assert.Equal(2, Assert.Single(statistics.Of("kim", Now.AddDays(-1))).Figures.Minor);
     }
+
+    private static KeptRun Run(int daysAgo, ReportedFigures figures) => new($"r{daysAgo}", "shop", Now.AddDays(-daysAgo), figures);
+
+    [Fact]
+    public void A_span_is_summed_and_split_by_the_day_each_run_began_on()
+    {
+        KeptRun[] runs =
+        [
+            Run(6, new ReportedFigures { Minor = 2, FaultsTried = 4, FaultsNoticed = 1 }),
+            Run(0, new ReportedFigures { ReviewRounds = 2, Minor = 3, Blocking = 1, Corrections = 2, RetestSteps = 0, LinesAdded = 10, LinesRemoved = 4 }),
+            Run(0, new ReportedFigures { ReviewRounds = 1, LeftOut = true, Corrections = 0, FaultsTried = 2, FaultsNoticed = 2 }),
+            Run(7, new ReportedFigures { Minor = 50 }),
+        ];
+
+        var week = Summary.OfDays(runs, Now, 7);
+
+        // Seven days end today: the run of seven days ago is outside.
+        Assert.Equal((new DateOnly(2026, 12, 14), new DateOnly(2026, 12, 20), 7), (week.Dates[0], week.Dates[^1], week.Dates.Count));
+        Assert.Equal((3, 1, 1, 2, 1), (week.Runs, week.LeftOut, week.Corrected, week.Counted, week.NoCorrection));
+        Assert.Equal((3, 5, 1, 6, 6, 3, 3), (week.ReviewRounds, week.Minor, week.Blocking, week.Findings, week.FaultsTried, week.FaultsNoticed, week.FaultsMissed));
+        Assert.Equal((0, 1, 10, 4), (week.RetestSteps, week.RetestRuns, week.LinesAdded, week.LinesRemoved));
+        Assert.Equal([1, 0, 0, 0, 0, 0, 2], week.RunsPerDay);
+        Assert.Equal([2, 0, 0, 0, 0, 0, 3], week.MinorPerDay);
+        Assert.Equal([0, 0, 0, 0, 0, 0, 1], week.BlockingPerDay);
+        Assert.Equal([1, 0, 0, 0, 0, 0, 2], week.NoticedPerDay);
+        Assert.Equal([3, 0, 0, 0, 0, 0, 0], week.MissedPerDay);
+
+        // The week of cid stats begins on its Monday: 2026-12-20 is a Sunday, so the 14th is in it and the 13th is not.
+        Assert.Equal((new DateOnly(2026, 12, 14), 3), (Summary.OfThisWeek(runs, Now).Dates[0], Summary.OfThisWeek(runs, Now).Runs));
+        Assert.Equal(new DateOnly(2026, 12, 21), Summary.OfThisWeek(runs, Now.AddDays(1)).Dates[0]);
+        Assert.Equal((58, 100, null), (Summary.Share(102, 175), Summary.Share(18, 18), Summary.Share(0, 0)));
+    }
 }

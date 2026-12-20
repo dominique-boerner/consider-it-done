@@ -1,0 +1,134 @@
+@* A line for each series over the days of a span, the first one filled below, drawn as the mockup of the statistics has it. *@
+<figure class="chart" id="@Id">
+    <figcaption>
+        <h3>@Title</h3>
+        @if (Series.Count > 1)
+        {
+            <ul class="legend">
+                @foreach (var series in Series)
+                {
+                    <li><span class="swatch" style="background: var(@series.Colour)" aria-hidden="true"></span>@series.Name</li>
+                }
+            </ul>
+        }
+    </figcaption>
+    <svg viewBox="0 0 @Width @Height" role="img" aria-label="@Spoken">
+        <defs>
+            <linearGradient id="@($"{Id}-fill")" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0" stop-color="var(@Series[0].Colour)" stop-opacity="0.28" />
+                <stop offset="1" stop-color="var(@Series[0].Colour)" stop-opacity="0" />
+            </linearGradient>
+        </defs>
+        @for (var tick = 0; tick <= Ticks; tick++)
+        {
+            var y = Y(tick * Step);
+            <g>
+
+                <line class="grid" x1="@Left" x2="@(Width - Right)" y1="@F(y)" y2="@F(y)" />
+
+                <g><text class="axis" x="@(Left - 14)" y="@F(y + 4)" text-anchor="end">@(tick * Step)</text></g>
+
+            </g>
+        }
+        @if (Dates.Count > 0)
+        {
+            <g><text class="axis" x="@Left" y="@(Height - 6)" text-anchor="start">@Day(Dates[0])</text></g>
+            @if (Dates.Count > 2)
+            {
+                <g><text class="axis" x="@F(X((Dates.Count - 1) / 2))" y="@(Height - 6)" text-anchor="middle">@Day(Dates[(Dates.Count - 1) / 2])</text></g>
+            }
+            <g><text class="axis" x="@(Width - Right)" y="@(Height - 6)" text-anchor="end">@Day(Dates[^1])</text></g>
+        }
+        <path d="@(Path(Series[0].Values) + $" L {F(X(Series[0].Values.Length - 1))} {F(Y(0))} L {F(X(0))} {F(Y(0))} Z")" fill="url(#@($"{Id}-fill"))" />
+        @foreach (var series in Series)
+        {
+            <path class="line" d="@Path(series.Values)" stroke="var(@series.Colour)" />
+        }
+    </svg>
+</figure>
+
+@code {
+    /// <summary>A line of the chart: its name, the CSS variable of its colour, and a value for each day.</summary>
+    public sealed record Line(string Name, string Colour, int[] Values);
+
+    private const int Width = 620;
+    private const int Height = 290;
+    private const int Left = 42;
+    private const int Right = 4;
+    private const int Top = 10;
+    private const int Bottom = 34;
+    private const int Ticks = 3;
+
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<Line> Series { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<DateOnly> Dates { get; set; } = [];
+
+    /// <summary>The distance of two lines of the grid: the smallest round one with which three of them reach the highest value.</summary>
+    private int Step
+    {
+        get
+        {
+            var need = Math.Max(1, (int)Math.Ceiling(Series.SelectMany(series => series.Values).DefaultIfEmpty(0).Max() / (double)Ticks));
+            for (var scale = 1; ; scale *= 10)
+            {
+                foreach (var round in new[] { 1, 2, 4, 5 })
+                {
+                    if (round * scale >= need) return round * scale;
+                }
+            }
+        }
+    }
+
+    /// <summary>What a screen reader says in place of the picture.</summary>
+    private string Spoken => Dates.Count == 0
+        ? Title
+        : $"{Title}, {Day(Dates[0])} to {Day(Dates[^1])}: " + string.Join("; ", Series.Select(series =>
+            $"{series.Name} {series.Values.Sum()} in all, at most {series.Values.DefaultIfEmpty(0).Max()} a day"));
+
+    private static string Day(DateOnly day) => day.ToString("MMM dd", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
+
+    private static string F(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private double X(int day) => Dates.Count <= 1 ? Left : Left + (Width - Left - Right) * (double)day / (Dates.Count - 1);
+
+    private double Y(double value) => Height - Bottom - (Height - Top - Bottom) * value / (Step * Ticks);
+
+    /// <summary>A curve through the values that never swings past them, so that it does not dip below nothing between two days.</summary>
+    private string Path(int[] values)
+    {
+        var count = values.Length;
+        if (count == 0) return "";
+        if (count == 1) return $"M {F(X(0))} {F(Y(values[0]))}";
+        var slopes = new double[count - 1];
+        for (var i = 0; i < count - 1; i++) slopes[i] = values[i + 1] - values[i];
+        var tangents = new double[count];
+        tangents[0] = slopes[0];
+        tangents[^1] = slopes[^1];
+        for (var i = 1; i < count - 1; i++) tangents[i] = slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2;
+        for (var i = 0; i < count - 1; i++)
+        {
+            if (slopes[i] == 0)
+            {
+                tangents[i] = tangents[i + 1] = 0;
+                continue;
+            }
+
+            var a = tangents[i] / slopes[i];
+            var b = tangents[i + 1] / slopes[i];
+            var length = Math.Sqrt(a * a + b * b);
+            if (length <= 3) continue;
+            tangents[i] = 3 / length * a * slopes[i];
+            tangents[i + 1] = 3 / length * b * slopes[i];
+        }
+
+        var path = new System.Text.StringBuilder($"M {F(X(0))} {F(Y(values[0]))}");
+        for (var i = 0; i < count - 1; i++)
+        {
+            var third = (X(i + 1) - X(i)) / 3;
+            path.Append($" C {F(X(i) + third)} {F(Y(values[i] + tangents[i] / 3))} {F(X(i + 1) - third)} {F(Y(values[i + 1] - tangents[i + 1] / 3))} {F(X(i + 1))} {F(Y(values[i + 1]))}");
+        }
+
+        return path.ToString();
+    }
+}

@@ -1,0 +1,151 @@
+@page "/statistics"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inherits LivePage
+@inject Statistics Kept
+
+<PageTitle>Statistics · cid</PageTitle>
+
+@* What the runs of whoever is signed in came to, over 7, 30 or 90 days: the figures of cid stats, as their machine reported them. *@
+@if (Me is { } me)
+{
+    var all = _summary;
+    <Shell Me="me" View="View" Now="Time.GetUtcNow()">
+        <div class="start wide">
+            <section class="card stats" aria-labelledby="stats-title">
+                <header>
+                    <h1 id="stats-title"><span class="muted">Statistics /</span> All my projects</h1>
+                    <div class="switches">
+                        <div class="segments" role="group" aria-label="How far back">
+                            @foreach (var days in Spans)
+                            {
+                                <button type="button" id="@($"days-{days}")" aria-pressed="@(_days == days ? "true" : "false")" @onclick="() => Span(days)">@days days</button>
+                            }
+                        </div>
+                        <div class="segments" role="group" aria-label="What to look at">
+                            @foreach (var view in Views)
+                            {
+                                <button type="button" id="@($"view-{view.ToLowerInvariant()}")" aria-pressed="@(_view == view ? "true" : "false")" @onclick="() => _view = view">@view</button>
+                            }
+                        </div>
+                    </div>
+                </header>
+
+                <div class="split">
+                    <div class="lead">
+                        @if (_view == "Runs")
+                        {
+                            <p class="big" id="big">@all.Runs</p>
+                            <p class="muted of">@(all.Runs == 1 ? "run" : "runs") in @_days days</p>
+                            <dl class="rows">
+                                <div><dt><span class="dot a" aria-hidden="true"></span>No correction<small>@Share(all.NoCorrection, all.Counted, "of ended runs")</small></dt><dd>@all.NoCorrection</dd></div>
+                                <div><dt><span class="dot b" aria-hidden="true"></span>Corrected<small>after their end</small></dt><dd>@all.Corrected</dd></div>
+                                <div><dt><span class="dot c" aria-hidden="true"></span>Not told apart<small>written to after their end</small></dt><dd>@all.LeftOut</dd></div>
+                            </dl>
+                        }
+                        else if (_view == "Review")
+                        {
+                            <p class="big" id="big">@all.Findings</p>
+                            <p class="muted of">review @(all.Findings == 1 ? "finding" : "findings") in @_days days</p>
+                            <dl class="rows">
+                                <div><dt><span class="dot a" aria-hidden="true"></span>Minor<small>@Share(all.Minor, all.Findings, "of findings")</small></dt><dd>@all.Minor</dd></div>
+                                <div><dt><span class="dot b" aria-hidden="true"></span>Blocking<small>@Share(all.Blocking, all.Findings, "of findings")</small></dt><dd>@all.Blocking</dd></div>
+                                <div><dt><span class="dot c" aria-hidden="true"></span>Review rounds<small>@(all.Runs > 0 ? $"about {(all.ReviewRounds / (double)all.Runs).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} per run" : "no run yet")</small></dt><dd>@all.ReviewRounds</dd></div>
+                            </dl>
+                        }
+                        else
+                        {
+                            <p class="big" id="big">@(Summary.Share(all.FaultsNoticed, all.FaultsTried) is { } share ? $"{share}%" : "–")</p>
+                            <p class="muted of">of faults noticed by the tests at first, @_days days</p>
+                            <dl class="rows">
+                                <div><dt><span class="dot a" aria-hidden="true"></span>Noticed<small>by the tests at first</small></dt><dd>@all.FaultsNoticed</dd></div>
+                                <div><dt><span class="dot b" aria-hidden="true"></span>Not noticed at first<small>went back to the implementer</small></dt><dd>@all.FaultsMissed</dd></div>
+                                <div><dt><span class="dot c" aria-hidden="true"></span>Retest steps<small>left to a person, in @all.RetestRuns of @all.Runs @(all.Runs == 1 ? "run" : "runs")</small></dt><dd>@all.RetestSteps</dd></div>
+                            </dl>
+                        }
+                    </div>
+
+                    @if (_view == "Runs")
+                    {
+                        <LineChart Id="chart-runs" Title="Runs per day" Dates="all.Dates" Series="@([new LineChart.Line("Runs", "--chart-a", all.RunsPerDay)])" />
+                    }
+                    else if (_view == "Review")
+                    {
+                        <LineChart Id="chart-review" Title="Findings per day" Dates="all.Dates"
+                                   Series="@([new LineChart.Line("Minor", "--chart-a", all.MinorPerDay), new LineChart.Line("Blocking", "--chart-b", all.BlockingPerDay)])" />
+                    }
+                    else
+                    {
+                        <LineChart Id="chart-faults" Title="Faults tried per day" Dates="all.Dates"
+                                   Series="@([new LineChart.Line("Noticed", "--chart-a", all.NoticedPerDay), new LineChart.Line("Not noticed at first", "--chart-b", all.MissedPerDay)])" />
+                    }
+                </div>
+
+                <h2>Totals</h2>
+                <dl class="totals" id="totals">
+                    <div><dt>Runs</dt><dd>@all.Runs</dd></div>
+                    <div><dt>No correction</dt><dd>@all.NoCorrection of @all.Counted</dd></div>
+                    <div><dt>Review rounds</dt><dd>@all.ReviewRounds</dd></div>
+                    <div><dt>Findings</dt><dd>@all.Findings</dd></div>
+                    <div><dt>Faults noticed</dt><dd>@all.FaultsNoticed of @all.FaultsTried</dd></div>
+                    <div><dt>Retest steps</dt><dd>@all.RetestSteps</dd></div>
+                </dl>
+
+                <div class="bars">
+                    <div>
+                        <h2>Faults by outcome</h2>
+                        <div class="bar" aria-hidden="true">
+                            @if (all.FaultsNoticed > 0) { <span class="a" style="flex-grow: @all.FaultsNoticed"></span> }
+                            @if (all.FaultsMissed > 0) { <span class="b" style="flex-grow: @all.FaultsMissed"></span> }
+                        </div>
+                        <ul class="legend">
+                            <li><span class="swatch a" aria-hidden="true"></span>Noticed by the tests <strong>@all.FaultsNoticed</strong></li>
+                            <li><span class="swatch b" aria-hidden="true"></span>Not noticed at first <strong>@all.FaultsMissed</strong></li>
+                        </ul>
+                    </div>
+                    <div>
+                        <h2>Findings by kind</h2>
+                        <div class="bar" aria-hidden="true">
+                            @if (all.Minor > 0) { <span class="a" style="flex-grow: @all.Minor"></span> }
+                            @if (all.Blocking > 0) { <span class="b" style="flex-grow: @all.Blocking"></span> }
+                        </div>
+                        <ul class="legend">
+                            <li><span class="swatch a" aria-hidden="true"></span>Minor <strong>@all.Minor</strong></li>
+                            <li><span class="swatch b" aria-hidden="true"></span>Blocking <strong>@all.Blocking</strong></li>
+                        </ul>
+                    </div>
+                </div>
+
+                @if (all.Runs == 0)
+                {
+                    <p class="muted none" id="no-figures">No run of yours ended done in these @_days days. A run counts once its machine, with cid as new as this server, has reported it.</p>
+                }
+            </section>
+        </div>
+    </Shell>
+}
+
+@code {
+    private static readonly int[] Spans = [7, 30, 90];
+    private static readonly string[] Views = ["Runs", "Review", "Faults"];
+
+    private int _days = 30;
+    private string _view = "Runs";
+    private Summary _summary = Summary.OfDays([], DateTimeOffset.UtcNow, 30);
+
+    protected override void Read()
+    {
+        base.Read();
+        if (Me is not { } me) return;
+        var now = Time.GetUtcNow();
+        _summary = Summary.OfDays(Kept.Of(me.Id, now.AddDays(-_days)), now, _days);
+    }
+
+    private void Span(int days)
+    {
+        _days = days;
+        Read();
+    }
+
+    private static string Share(int part, int of, string what) => Summary.Share(part, of) is { } share ? $"{share}% {what}" : $"none {what} yet";
+}

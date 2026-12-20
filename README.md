@@ -440,6 +440,17 @@ or from a server on the machine itself.
   the team works as before.
 - `/machine` shows a developer their machine, when it was last seen, and withdraws it; an admin
   sees and withdraws everyone's. A withdrawn token gets 401.
+- `/statistics` shows a developer what their runs came to over 7, 30 or 90 days, in three views:
+  the runs and how many needed no correction after their end, the findings of the review by kind,
+  and the faults of mutation testing the tests noticed at first, each with a line for every day,
+  and below them the totals. The start page shows the same for this week, from its Monday on:
+  the runs, the lines their changes added and removed, the share without a correction, and the
+  findings. They are the figures of `cid stats`, which the runner of a machine tells the server for
+  each run that ended done: numbers only, nothing of the task or the code. The server keeps them,
+  so a run still counts when its folder is gone from the machine. A run counts on the day it began
+  (UTC), and only once a machine with cid at least as new as the server reported it; the runner
+  tells its 60 newest runs, so older ones are not in it. Runs that failed, were aborted or are
+  still at work are in no figure, as in `cid stats`.
 
 | | |
 |---|---|

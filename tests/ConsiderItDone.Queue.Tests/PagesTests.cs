@@ -52,12 +52,102 @@ public sealed class PagesTests : IDisposable
         }
     }
 
+    private Statistics Kept => _server.Services.GetRequiredService<Statistics>();
+
+    /// <summary>A run that ended done some days ago, as the machine of its developer reported it.</summary>
+    private void Ended(Person person, string id, int daysAgo, ReportedFigures figures) => Kept.Keep(person.Id, new RunReport
+    {
+        State = new RunState { Id = id, Status = RunStatus.Done, CreatedAt = DateTimeOffset.UtcNow.AddDays(-daysAgo) },
+        Repository = "shop",
+        Figures = figures,
+    });
+
+    [Fact]
+    public void The_page_of_statistics_shows_what_the_runs_of_its_reader_came_to_for_the_span_and_the_view_they_pick()
+    {
+        Ended(Alex, "r1", 0, new ReportedFigures { ReviewRounds = 2, Minor = 9, Blocking = 1, FaultsTried = 10, FaultsNoticed = 6, RetestSteps = 3 });
+        Ended(Alex, "r2", 3, new ReportedFigures { ReviewRounds = 1, Minor = 1, Corrections = 1, FaultsTried = 2, FaultsNoticed = 1 });
+        Ended(Alex, "r3", 5, new ReportedFigures { ReviewRounds = 1, LeftOut = true });
+        Ended(Alex, "r4", 40, new ReportedFigures { ReviewRounds = 4, Minor = 2 });
+        Ended(Kim, "r5", 1, new ReportedFigures { ReviewRounds = 7, Blocking = 7 });
+        using var pages = Pages(Alex);
+
+        var page = pages.Render<StatisticsPage>();
+
+        // Thirty days and the runs at first: three runs, one corrected, one left out of the share. Nothing of Kim.
+        Assert.Equal(("true", "true"), (page.Find("#days-30").GetAttribute("aria-pressed"), page.Find("#view-runs").GetAttribute("aria-pressed")));
+        Assert.Equal("3", page.Find("#big").TextContent);
+        Assert.Contains("runs in 30 days", page.Find(".lead").TextContent);
+        Assert.Equal(["No correction50% of ended runs", "Correctedafter their end", "Not told apartwritten to after their end"], page.FindAll(".rows dt").Select(row => row.TextContent));
+        Assert.Equal(["1", "1", "1"], page.FindAll(".rows dd").Select(row => row.TextContent));
+        Assert.Equal(["3", "1 of 2", "4", "11", "7 of 12", "3"], page.FindAll("#totals dd").Select(total => total.TextContent));
+        Assert.Contains("Runs 3 in all, at most 1 a day", page.Find("#chart-runs svg").GetAttribute("aria-label"));
+        Assert.Equal(["Noticed by the tests 7", "Not noticed at first 5", "Minor 10", "Blocking 1"], page.FindAll(".bars .legend li").Select(item => item.TextContent));
+
+        // The findings, with a line for each kind.
+        page.Find("#view-review").Click();
+        Assert.Equal("11", page.Find("#big").TextContent);
+        Assert.Equal(["Minor91% of findings", "Blocking9% of findings", "Review roundsabout 1.3 per run"], page.FindAll(".rows dt").Select(row => row.TextContent));
+        Assert.Equal(["Minor", "Blocking"], page.FindAll("#chart-review figcaption .legend li").Select(item => item.TextContent));
+        Assert.Equal(2, page.FindAll("#chart-review path.line").Count);
+
+        // The faults, and what was left to a person.
+        page.Find("#view-faults").Click();
+        Assert.Equal("58%", page.Find("#big").TextContent);
+        Assert.Contains("Retest stepsleft to a person, in 1 of 3 runs", page.FindAll(".rows dt").Select(row => row.TextContent));
+
+        // Further back, the older run counts as well; a week holds what began in it.
+        page.Find("#days-90").Click();
+        Assert.Equal(["4", "2 of 3", "8", "13", "7 of 12", "3"], page.FindAll("#totals dd").Select(total => total.TextContent));
+        page.Find("#days-7").Click();
+        Assert.Equal("3", page.FindAll("#totals dd")[0].TextContent);
+        Assert.Empty(page.FindAll("#no-figures"));
+    }
+
+    [Fact]
+    public void The_page_of_statistics_says_so_where_no_run_ended_yet()
+    {
+        using var pages = Pages(Alex);
+
+        var page = pages.Render<StatisticsPage>();
+
+        Assert.Equal("0", page.Find("#big").TextContent);
+        Assert.Contains("No run of yours ended done in these 30 days.", page.Find("#no-figures").TextContent);
+        Assert.Equal(["0", "0 of 0", "0", "0", "0 of 0", "0"], page.FindAll("#totals dd").Select(total => total.TextContent));
+        Assert.Contains("none of ended runs yet", page.Find(".rows dt").TextContent);
+    }
+
+    [Fact]
+    public void The_start_page_greets_its_reader_and_shows_what_their_runs_came_to_this_week()
+    {
+        Ended(Alex, "r1", 0, new ReportedFigures { ReviewRounds = 2, Minor = 9, Blocking = 1, LinesAdded = 1284, LinesRemoved = 412 });
+        Ended(Alex, "r2", 20, new ReportedFigures { ReviewRounds = 5, Minor = 30 });
+        Runner(Alex, Shop);
+        Runners.Run(Alex, Alex.Id + "-connection", Report("waiting", RunStatus.Waiting, "Add a greeting"));
+        using var pages = Pages(Alex);
+
+        var page = pages.Render<Home>();
+
+        // The browser puts the time of day in place of "Hello" once the page is drawn.
+        Assert.Equal($"Hello, {Alex.Name}", page.Find("#greeting").TextContent);
+        page.WaitForAssertion(() => Assert.Contains(pages.JSInterop.Invocations, call => call.Identifier == "cid.greet"));
+        Assert.StartsWith("One run is waiting for you. Here is what your agents did this week, and how well it held.", page.Find("#intro").TextContent);
+        Assert.Equal("/statistics", page.Find("#intro a").GetAttribute("href"));
+        Assert.Equal("1", page.Find("#week-runs").TextContent);
+        Assert.Equal("+1,284 −412", page.Find("#week-lines").TextContent);
+        Assert.Equal("1 of 1", page.Find("#week-held").TextContent);
+        Assert.Equal("10", page.Find("#week-findings").TextContent);
+        Assert.Equal(["this week", "lines this week", "100% of ended runs", "1 blocking, 9 minor, in 2 rounds"], page.FindAll("#week dd.sub").Select(sub => sub.TextContent));
+        Assert.Equal("What should be done?", page.Find("h2.ask").TextContent);
+    }
+
     private BunitContext Pages(Person person)
     {
         var pages = new BunitContext();
         pages.JSInterop.Mode = JSRuntimeMode.Loose;
         pages.Services.AddSingleton(Runners);
         pages.Services.AddSingleton(Store);
+        pages.Services.AddSingleton(Kept);
         pages.Services.AddSingleton(_server.Services.GetRequiredService<Machines>());
         pages.Services.AddSingleton(TimeProvider.System);
         pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(SignIn.Principal(person).Claims.ToArray());
