@@ -79,9 +79,12 @@ public sealed class LooksTests : IDisposable
         var folded = Regex.Match(wide, @"(?m)^\s*(?<for>\.shell\.folded [^{]*)\{(?<in>[^}]*visibility: hidden[^}]*)\}");
         Assert.True(folded.Success, "The folded list hides nothing.");
         Assert.Contains(".shell.folded .side .runs", folded.Groups["for"].Value);
-        Assert.Contains(".shell.folded .side .search", folded.Groups["for"].Value);
+        Assert.Contains(".shell.folded .side .finder", folded.Groups["for"].Value);
+        // The search field opens to its height in 150 ms, and at once for who asked for less motion.
+        Assert.Matches(@"(?m)^\.finder \{[^}]*height: 0;[^}]*transition: height 0\.15s ease-out; \}", sheet);
+        Assert.Matches(@"@media \(prefers-reduced-motion: reduce\) \{ \.finder \{ transition: none; \} \}", sheet);
         Assert.Contains("visibility 0s 0.2s", folded.Groups["in"].Value);
-        Assert.DoesNotContain("display: none", wide);
+        Assert.DoesNotMatch(@"\.(runs|finder|search|me)\b[^{}]*\{[^}]*display: none", wide);
         // Who asked for less motion gets the change at once.
         Assert.Matches(@"\.shell, [^{]*\.shell\.folded \.side \.runs[^{]*\{ transition: none; \}", still);
         Assert.Matches(@"@media \(prefers-reduced-motion: reduce\) \{ \.group h2 \.chevron::before \{ transition: none; \} \}", sheet);

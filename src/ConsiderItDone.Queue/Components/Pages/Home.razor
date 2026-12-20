@@ -9,7 +9,7 @@
 
 @if (Me is { } me)
 {
-    <Shell Me="me" View="View" Now="Time.GetUtcNow()">
+    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Start="true">
         <div class="start">
             @{
                 var waiting = View.Runs.Count(run => RunLines.Group(run) == RunGroup.NeedsYou);

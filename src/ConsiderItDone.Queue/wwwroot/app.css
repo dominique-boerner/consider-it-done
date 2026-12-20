@@ -178,8 +178,17 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .topbar, .backdrop, .popover, #runs-close { display: none; }
 
 .side { background: var(--side); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.side .top { display: flex; align-items: center; justify-content: space-between; padding: 20px 14px 18px 16px; }
+.side .top { display: flex; align-items: center; gap: 6px; padding: 20px 14px 18px 14px; }
 .side .top button { color: var(--muted); }
+.side .top .gap { flex: 1; }
+/* The way to the start page, drawn as the buttons beside it. */
+.side .top .home { display: grid; place-items: center; padding: 4px; border-radius: 6px; color: var(--muted); transition: background-color 0.12s; }
+.side .top .home:hover, .side .top .home[aria-current] { color: var(--text); }
+.side .top .home:hover { background: var(--hover); }
+/* The search field is there once it is asked for: what holds it opens to its height, and the list below moves with it. */
+.finder { flex: none; height: 0; overflow: hidden; transition: height 0.15s ease-out; }
+.finder.shown { height: 34px; }
+@media (prefers-reduced-motion: reduce) { .finder { transition: none; } }
 .side svg { width: 16px; height: 16px; display: block; }
 
 .search { margin: 0 8px 0 6px; display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 12px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--card) 60%, var(--page)); color: var(--muted); }
@@ -242,18 +251,19 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
     .shell { transition: grid-template-columns 0.2s ease-out; }
     .shell.folded { grid-template-columns: 53px minmax(0, 1fr); }
     .side { overflow: hidden; }
-    .side .top { position: relative; justify-content: flex-end; min-height: 62px; }
-    .side .top .brand { position: absolute; left: 16px; top: 22px; }
-    .side .search { width: 305px; flex: none; }
+    .side .search { width: 305px; }
+    /* Folded, the magnifier, the house and the fold button stand below one another in the middle. */
+    .shell.folded .side .top { flex-direction: column; padding-left: 0; padding-right: 0; }
+    .shell.folded .side .top .gap { display: none; }
     .side .runs, .side .me { width: 319px; }
     .side .me { transition: padding 0.2s ease-out; }
-    .side .brand, .side .search, .side .runs, .me .name, .me .dot, .me .gear { transition: opacity 0.1s ease-out 0.1s, visibility 0s; }
-    .shell.folded .side .brand, .shell.folded .side .search, .shell.folded .side .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { opacity: 0; visibility: hidden; transition: opacity 0.1s ease-out, visibility 0s 0.2s; }
+    .side .finder, .side .runs, .me .name, .me .dot, .me .gear { transition: opacity 0.1s ease-out 0.1s, visibility 0s, height 0.15s ease-out; }
+    .shell.folded .side .finder, .shell.folded .side .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { opacity: 0; visibility: hidden; transition: opacity 0.1s ease-out, visibility 0s 0.2s; }
     .shell.folded .side .me { padding-left: 13px; }
 }
 @media (min-width: 861px) and (prefers-reduced-motion: reduce) {
-    .shell, .side .me, .side .brand, .side .search, .side .runs, .me .name, .me .dot, .me .gear,
-    .shell.folded .side .brand, .shell.folded .side .search, .shell.folded .side .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { transition: none; }
+    .shell, .side .me, .side .finder, .side .runs, .me .name, .me .dot, .me .gear,
+    .shell.folded .side .finder, .shell.folded .side .runs, .shell.folded .me .name, .shell.folded .me .dot, .shell.folded .me .gear { transition: none; }
 }
 
 /* The page beside the list, with the dots behind it. */
@@ -538,7 +548,9 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
     /* The list of runs: a panel over the page, out of sight and out of reach until it is opened. */
     .side { position: fixed; inset: 0 auto 0 0; z-index: 8; width: min(320px, 86vw); max-height: none; transform: translateX(-100%); visibility: hidden; transition: transform 0.18s, visibility 0s 0.18s; }
     .shell.listing .side { transform: none; visibility: visible; transition: transform 0.18s; box-shadow: 0 0 40px rgba(0, 0, 0, 0.35); }
-    .side .top { padding: 6px 8px 10px 16px; }
+    .side .top { padding: 6px 8px 10px 8px; gap: 0; }
+    .side .top .bare, .side .top .home { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; }
+    .side .top svg { width: 20px; height: 20px; }
     .side .me, #fold { display: none; }
 
     /* Beside what is open: a tap there closes it. Behind the list the page is dimmed. */
