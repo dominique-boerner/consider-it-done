@@ -185,7 +185,16 @@ public sealed class WidgetTests : IDisposable
         // to be read there and taken along as Markdown, title first, for a ticket or a message.
         var reporter = said.OfType<AgentMessage>().Last();
         Assert.True(reporter.HasAttachment);
-        Assert.Equal("# Add greeting\n\n## Summary\n\nAdds a greeting.\n", reporter.AttachmentCopy);
+        // The folds below it stand as their summary lines, as GitHub shows them closed.
+        const string none = "has no test (the implementer named no test, and gave no reason)";
+        Assert.Equal(
+            "# Add greeting\n\n## Changes\n\n- Adds a greeting.\n\n## Retest required\n\nNothing is left for a person to try.\n\n## Known issues\n\n"
+            + $"- A1 {none}: When the run is done, then greeting.txt says hello.\n"
+            + $"- T1 {none}: A greeting that runs a command\n"
+            + $"- W1 {none}: 4.1.2 Name, role, value: the greeting is read out by its text\n"
+            + $"- H1 {none}: Reading the greeting, on every tick\n\n"
+            + "Acceptance criteria: 0 of 3 tested\n\nPerformance: 1 hot path, none counted by a test\n",
+            reporter.AttachmentCopy);
         Assert.Contains("Adds a greeting.", window.Texts());
         Assert.Contains("Copy as Markdown", window.ButtonWith("Copy as Markdown").Content as string);
         ((PublishPrompt)page.Selected.Prompt!).KeepLocal.Execute(null);

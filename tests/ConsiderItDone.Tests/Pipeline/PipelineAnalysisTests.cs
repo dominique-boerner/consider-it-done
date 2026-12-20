@@ -346,6 +346,14 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("Acceptance criterion A1 is tested by tests/GreetingTests.cs: Says_hello", journal);
         Assert.Contains("Acceptance criterion A2 has no test: needs an editor on a display", journal);
         Assert.Contains("Acceptance criterion A2 has no test: needs an editor on a display", agent.Calls.Single(call => call.Name == "report").Prompt);
+
+        // The pull request folds them, each with the latest word of the journal on it.
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md")).ReplaceLineEndings("\n");
+        Assert.Contains(
+            "<details><summary>Acceptance criteria: 1 of 2 tested</summary>\n\n"
+            + "- A1. When the run is done, then greeting.txt says hello: tested by tests/GreetingTests.cs: Says_hello\n"
+            + "- A2. When greeting.txt is opened in an editor, then it shows one line: no test, needs an editor on a display\n\n</details>",
+            text);
     }
 
     [Fact]
@@ -374,7 +382,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("`acceptance_tests`: where you added or changed the test that proves an acceptance criterion", Flat("fix"));
         Assert.Contains("Such a finding is `blocking`, and names the criterion.", Flat("review"));
         var report = Flat("report");
-        Assert.Contains("`## Acceptance criteria`: only where the requirements have criteria, threats or criteria of accessibility", report);
+        Assert.Contains("It also names each criterion, threat, criterion of accessibility and hot path without a test under Known issues itself. Do not list any of these again.", report);
         Assert.Contains("Where the requirements have acceptance criteria, that is the criteria without a test, each with why it needs a person, and nothing else.", report);
         Assert.Contains("\"acceptance\"", Schemas.Analysis);
         Assert.Contains("\"acceptance_tests\"", Schemas.Implementation);
@@ -482,6 +490,14 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains(measured, _store.ReadJournal(state.Id).Select(entry => entry.Text));
         Assert.Contains("Hot path H1 is tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once", _store.ReadJournal(state.Id).Select(entry => entry.Text));
         Assert.Contains(measured, agent.Calls.Single(call => call.Name == "report").Prompt);
+
+        // The pull request folds the hot path with its test and the times, without a table.
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md")).ReplaceLineEndings("\n");
+        Assert.Contains(
+            "<details><summary>Performance: 1 hot path, counted by a test</summary>\n\n"
+            + "- H1. Listing the greetings, on every request, over all greetings: tested by tests/GreetingTests.cs: Listing_1000_greetings_reads_the_folder_once\n"
+            + $"- {measured}\n\n</details>",
+            text);
     }
 
     [Fact]
@@ -496,7 +512,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         var review = Flat("review");
         Assert.Contains("a hot path without a test that counts its work.", review);
         Assert.Contains("Such a finding names the size at which it hurts", review);
-        Assert.Contains("`## Performance`: only where the requirements have hot paths", Flat("report"));
+        Assert.Contains("the hot paths with the test that counts their work and the times measured", Flat("report"));
         Assert.Contains("\"hot_paths\"", Schemas.Analysis);
         Assert.Contains("\"measurements\"", Schemas.Implementation);
     }
@@ -587,7 +603,7 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
         Assert.Contains("injection (into a shell, SQL, a script, a page or the prompt of an agent)", review);
         Assert.Contains("Such a finding names the concrete input that does harm, and is `blocking`.", review);
         Assert.Contains("So is a threat of the requirements without a test that tries the attack,", review);
-        Assert.Contains("Where the journal has `Security scan` notes, the line also says which scanners ran and what they found.", Flat("report"));
+        Assert.Contains("Where the journal has `Security scan` notes, it also says which scanners ran and what they found.", Flat("report"));
         Assert.Contains("\"threats\"", Schemas.Analysis);
     }
 }

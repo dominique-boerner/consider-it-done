@@ -232,8 +232,8 @@ public static partial class Texts
             _ => AcceptancePrefix,
         };
         return test.Test.Trim().Length > 0
-            ? $"{prefix}{name} is tested by {test.Test.Trim()}"
-            : $"{prefix}{name} has no test: {(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
+            ? $"{prefix}{name}{IsTestedBy}{test.Test.Trim()}"
+            : $"{prefix}{name}{HasNoTest}{(test.Untested.Trim().Length > 0 ? test.Untested.Trim() : "the implementer gave no reason")}";
     }
 
     public const string AcceptancePrefix = "Acceptance criterion ";
@@ -241,14 +241,17 @@ public static partial class Texts
     public const string AccessibilityPrefix = "Accessibility criterion ";
     public const string HotPathPrefix = "Hot path ";
 
+    /// <summary>What stands after the name in a note of <see cref="AcceptanceNote"/>, before the test or the reason.</summary>
+    internal const string IsTestedBy = " is tested by ";
+
+    internal const string HasNoTest = " has no test: ";
+
     /// <summary>
-    /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
-    /// of the journal on each, as a later round may have added a test. Empty where the requirements
-    /// have no criteria.
+    /// The latest word of the journal on each criterion, threat, criterion of accessibility and hot
+    /// path, by its name, as a later round may have added a test: "A1 is tested by …", "A2 has no test: …".
     /// </summary>
-    public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
+    internal static Dictionary<string, string> LatestTestNotes(IEnumerable<JournalEntry> journal)
     {
-        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0 && analysis.Accessibility.Count == 0 && analysis.HotPaths.Count == 0)) return "";
         var latest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note))
         {
@@ -261,6 +264,18 @@ public static partial class Texts
             var rest = entry.Text[prefix.Length..];
             latest[rest.Split(' ', 2)[0]] = rest;
         }
+
+        return latest;
+    }
+
+    /// <summary>
+    /// How the implementer says each acceptance criterion is proven, for the reviewer: the latest word
+    /// of the journal on each. Empty where the requirements have no criteria.
+    /// </summary>
+    public static string AcceptanceTests(AnalysisResult? analysis, IReadOnlyList<JournalEntry> journal)
+    {
+        if (analysis is null || (analysis.Acceptance.Count == 0 && analysis.Threats.Count == 0 && analysis.Accessibility.Count == 0 && analysis.HotPaths.Count == 0)) return "";
+        var latest = LatestTestNotes(journal);
 
         var what = new List<string> { "acceptance criterion" };
         if (analysis.Threats.Count > 0) what.Add("threat");
@@ -303,6 +318,15 @@ public static partial class Texts
     }
 
     public const string ScanPrefix = "Security scan ";
+
+    /// <summary>The command and the exit code of a note of <see cref="Scanned"/>; null for any other text.</summary>
+    internal static (string Command, int Code)? ScanOf(string note) =>
+        ScanNote().Match(note) is { Success: true } match && int.TryParse(match.Groups[3].Value, CultureInfo.InvariantCulture, out var code)
+            ? (match.Groups[1].Value, code)
+            : null;
+
+    [GeneratedRegex(@"^Security scan `(.+?)` ran before review round (\d+): exit code (-?\d+);")]
+    private static partial Regex ScanNote();
 
     /// <summary>The journal's note on a picture the implementer looked at: "Looked at the picture usage-light.png: …".</summary>
     public const string LookedAtPrefix = "Looked at the picture ";
@@ -499,7 +523,7 @@ public static partial class Texts
             ? $"{Counted(file.Before, "line")} when it was added on {added.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}; {Counted(file.Commits, "commit")} since"
             : $"{Counted(file.Before, "line")} {Growth.Days} days ago; {Counted(file.Commits, "commit")} in those {Growth.Days} days";
 
-    private static string Counted(int count, string thing) => count == 1 ? $"1 {thing}" : $"{count} {thing}s";
+    internal static string Counted(int count, string thing) => count == 1 ? $"1 {thing}" : $"{count} {thing}s";
 
     public static string Requests(IEnumerable<Finding> requests) =>
         string.Join("\n", requests.Select(request => $"- {request.Id}: {request.Detail.Trim().ReplaceLineEndings("\n  ")}"));
@@ -532,6 +556,9 @@ public static partial class Texts
 
     /// <summary>What mutation testing rests on where an agent only read the tests.</summary>
     public const string MutationEstimated = "estimated by an agent that read the tests; nothing was run";
+
+    /// <summary>How the journal begins what it says of a fault the implementer fixed, where the tests notice it when it is tried again.</summary>
+    public const string NoticedNow = "Tried again after the implementer's fix: the tests notice it now.";
 
     /// <summary>
     /// Whether an entry of the journal marks the end of the run, as the pipeline has always written

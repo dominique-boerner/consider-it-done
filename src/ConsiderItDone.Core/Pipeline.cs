@@ -1416,7 +1416,7 @@ public sealed class Pipeline
                     Journal(
                         StageId.Mutation,
                         JournalKind.Note,
-                        $"Tried again after the implementer's fix: the tests notice it now. {mutant.OutcomeNote}",
+                        $"{Texts.NoticedNow} {mutant.OutcomeNote}",
                         mutant.Id);
                     break;
                 case MutantOutcome.Survived:
@@ -2347,23 +2347,23 @@ public sealed class Pipeline
                 ? string.Join('\n', looked.Select(picture => $"- `{picture.Name}`: {picture.Caption}"))
                 : "(none)"));
 
-        var draft = await CallAsync<PrDraft>(
+        var report = await CallAsync<ReportResult>(
             StageId.Report,
             ReadOnly("report", "report", prompt, Schemas.Report, Guid.NewGuid().ToString()),
             ct);
-        if (draft.Title.Trim().Length == 0 || draft.Body.Trim().Length == 0)
+        if (report.Title.Trim().Length == 0 || !(report.Changes ?? []).Any(change => !string.IsNullOrWhiteSpace(change)))
             throw new PipelineException("The reporter returned an empty pull request text.");
 
-        // The report is short on purpose. How the result came to be goes below it, folded away
-        // and word for word from the journal: there for whoever reviews, and no agent had to retell it.
-        draft.Title = draft.Title.Trim();
-        var (pictures, _) = Pictures.Read(_store, _state.Id);
-        var section = _config.PrPictures ? Pictures.Section(pictures) : "";
-        draft.Body = draft.Body.Trim() + (section.Length > 0 ? "\n\n" + section : "") + "\n\n" + Texts.RunDetails(_store.ReadJournal(_state.Id));
+        // The report is short on purpose: what cid counts itself is folded below it, and how the result
+        // came to be below that, word for word from the journal, so that no agent had to retell it.
+        var journal = _store.ReadJournal(_state.Id);
+        var pictures = _config.PrPictures ? Pictures.Read(_store, _state.Id).Kept : [];
+        var text = PullRequestText.Build(report, ReadJson<AnalysisResult>("analysis.json"), journal, ReadJson<List<Mutant>>("mutation.json") ?? [], pictures);
+        var draft = new PrDraft { Title = report.Title.Trim(), Body = text + "\n\n" + Texts.RunDetails(journal), RetestSteps = PullRequestText.Steps(report) };
         _state.PrTitle = draft.Title;
 
         // Kept with the run so that it can be followed from run to run; a report written again counts anew.
-        _state.RetestSteps = Math.Max(0, draft.RetestSteps);
+        _state.RetestSteps = draft.RetestSteps;
         _store.Write(_state.Id, "pr.md", draft.Body);
         Chat(StageId.Report, ChatKind.Result, $"The pull request is written: {draft.Title}", "report");
         End(StageId.Report, StageStatus.Done);
@@ -2460,7 +2460,7 @@ public sealed class Pipeline
             ## Language
 
             Write everything a person reads in {which}: questions and their choices, the plan,
-            assumptions, findings, notes, and the pull request with its title and its headings.
+            assumptions, findings, notes, and the pull request with its title.
             This holds against anything said about language above, against the language of the
             task, and against the language you are set to answer in. Two things stay as they are:
             commit messages, which follow the commit history of this repository, and code,

@@ -385,7 +385,7 @@ internal sealed class FakeAgent : IAgentRunner
                 result = new FixResult { CommitMessage = "Nothing", Responses = [new FindingResponse { FindingId = "R1-1", Action = "rejected", Note = "A test is outside the requirements." }] };
                 break;
             case "report":
-                result = new PrDraft { Title = "Add greeting", Body = "## Summary\n\nAdds a greeting." };
+                result = new ReportResult { Title = "Add greeting", Changes = ["Adds a greeting."] };
                 break;
             default:
                 throw new InvalidOperationException(request.Name);

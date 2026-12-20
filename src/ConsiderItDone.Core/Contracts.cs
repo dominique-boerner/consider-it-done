@@ -277,8 +277,38 @@ public sealed class PrDraft
     public string Title { get; set; } = "";
     public string Body { get; set; } = "";
 
-    /// <summary>How many numbered steps the reporter left under Retest required for a person to try: 0 where there are none.</summary>
+    /// <summary>How many steps Retest required leaves for a person to try: 0 where there are none.</summary>
     public int RetestSteps { get; set; }
+}
+
+/// <summary>
+/// What the reporter returns: the parts of the pull request a person reads first, each item a line.
+/// The pipeline puts them under its own headings and folds what it counts itself below them.
+/// </summary>
+public sealed class ReportResult
+{
+    public string Title { get; set; } = "";
+
+    /// <summary>What changed, one sentence each: what it does for its user first, how it is built after. Six at most are shown.</summary>
+    public List<string> Changes { get; set; } = [];
+
+    /// <summary>The steps only a person can try, without numbers; the pipeline numbers and counts them.</summary>
+    public List<string> Retest { get; set; } = [];
+
+    /// <summary>Where there are no steps: why nothing is left for a person, in a sentence.</summary>
+    public string NoRetest { get; set; } = "";
+
+    /// <summary>What is wrong or not done, one each. The criteria without a test the pipeline names itself.</summary>
+    public List<string> KnownIssues { get; set; } = [];
+
+    /// <summary>The result of the last run of the whole suite in numbers, such as "415 tests passed"; empty where nothing says.</summary>
+    public string Tests { get; set; } = "";
+
+    /// <summary>What was checked automatically and with what result: the text of its fold.</summary>
+    public string Checked { get; set; } = "";
+
+    /// <summary>Lines the task asks to be in the text that fit nowhere else, such as "Closes #76". Empty as a rule.</summary>
+    public List<string> Also { get; set; } = [];
 }
 
 public static class Schemas
@@ -403,7 +433,16 @@ public static class Schemas
          "required":["summary","findings"]}
         """;
 
-    public const string Report = """
-        {"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"retest_steps":{"type":"integer"}},"required":["title","body","retest_steps"]}
+    public const string Report = $$$"""
+        {"type":"object","properties":{
+          "title":{"type":"string"},
+          "changes":{"type":"array","items":{"type":"string"},"maxItems":6},
+          "retest":{{{Strings}}} ,
+          "no_retest":{"type":"string"},
+          "known_issues":{{{Strings}}} ,
+          "tests":{"type":"string"},
+          "checked":{"type":"string"},
+          "also":{{{Strings}}} },
+         "required":["title","changes","retest","known_issues","tests","checked"]}
         """;
 }

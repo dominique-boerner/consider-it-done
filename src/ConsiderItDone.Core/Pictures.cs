@@ -94,13 +94,13 @@ public static class Pictures
     }
 
     /// <summary>
-    /// The section of the pull request on what the agents looked at: each picture with its caption,
-    /// shown where it has an address, else named.
+    /// The fold of the pull request on what the agents looked at, which says how many pictures it
+    /// holds: each picture with its caption, shown where it has an address, else named.
     /// </summary>
     public static string Section(IReadOnlyList<KeptPicture> pictures, IReadOnlyDictionary<string, string>? addresses = null)
     {
         if (pictures.Count == 0) return "";
-        var text = new StringBuilder("## What the agents looked at\n\n");
+        var text = new StringBuilder();
         foreach (var picture in pictures)
         {
             text.Append(addresses is not null && addresses.TryGetValue(picture.Name, out var address)
@@ -108,7 +108,7 @@ public static class Pictures
                 : $"- `{picture.Name}`: {picture.Caption}\n");
         }
 
-        return text.ToString().TrimEnd();
+        return PullRequestText.Fold($"What the agents looked at: {Texts.Counted(pictures.Count, "picture")}", text.ToString());
     }
 
     /// <summary>
