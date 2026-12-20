@@ -516,7 +516,7 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 
 A task may then name `"project": "SHOP"` instead of `repository`. It may also name neither: the
 prefix of its key picks the project, so `SHOP-123` goes to the repository of `SHOP`, and
-`MY-APP-7` to the one of `MY-APP`. One rule of an issue tracker so does for every project. In
+`MY-APP-7` to the one of `MY-APP`. So one rule of an issue tracker does for every project. In
 Jira, its web request sends this body:
 
 ```
@@ -530,8 +530,11 @@ is refused with 400. A project the server does not know is answered with 422: th
 the projects it knows, and `projects` lists them for a tool to read. `PUT` on a name that is
 there replaces its address, and `DELETE /projects/SHOP` removes it. A task keeps the address it
 came in with: a project that is changed or removed later moves no task that is in the queue
-already. The token of a developer's machine reads the projects with `GET /projects` and changes
-none. For now they are edited through the API only; a page in CID Web comes later.
+already. An issue that is sent again after its project got another address therefore comes in as
+a new task at the new address, beside the one at the old address that is still open or taken:
+remove that one with `DELETE /tasks/<id>`, best before you change the project. The token of a
+developer's machine reads the projects with `GET /projects` and changes none. For now they are
+edited through the API only; a page in CID Web comes later.
 
 One task per key: while a task of the same repository has the key and is open or taken, a POST of
 it makes no second one, so an issue moved to that status twice is in the queue once. The key is

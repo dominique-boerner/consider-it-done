@@ -14,6 +14,9 @@ public sealed record Project(string Name, string Repository);
 /// </summary>
 public sealed class Projects(QueueStore store)
 {
+    /// <summary>The lookup every task without a repository makes: by the primary key, so that it does not grow with the table.</summary>
+    internal const string ByName = "SELECT name, repository FROM projects WHERE name = $name";
+
     private long _statements;
 
     /// <summary>How many statements this object ran on the table so far, for the tests that count what a request costs.</summary>
@@ -99,7 +102,7 @@ public sealed class Projects(QueueStore store)
 
     private Project? Find(SqliteConnection connection, string name)
     {
-        using var command = Command(connection, "SELECT name, repository FROM projects WHERE name = $name", ("$name", name));
+        using var command = Command(connection, ByName, ("$name", name));
         using var row = command.ExecuteReader();
         return row.Read() ? new Project(row.GetString(0), row.GetString(1)) : null;
     }

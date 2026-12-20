@@ -156,16 +156,24 @@ app.MapPost("/tasks", async (HttpRequest request) =>
         if ((project.Length > 0 ? project : Projects.OfKey(body.Key ?? "")) is not { } named)
             return Program.Json(Program.Error(needs), StatusCodes.Status400BadRequest);
 
-        if (projects.Find(named) is not { } found)
+        var found = projects.Find(named);
+        if (found is null)
         {
-            var known = projects.All().Select(one => one.Name).ToList();
-            var unknown = project.Length > 0
-                ? $"There is no project {named} on this server."
-                : $"The key {body.Key!.Trim()} names the project {named}, which this server does not know, and the task names no \"repository\".";
-            var knows = known.Count > 0
-                ? $"It knows {string.Join(", ", known)}."
-                : "It knows none yet: an admin adds one with PUT /projects/<name> and the token of the team.";
-            return Program.Json(new { Error = $"{unknown} {knows}", Projects = known }, StatusCodes.Status422UnprocessableEntity);
+            // The sentence and the list are of one reading of the table: a project that was added
+            // since the lookup is in it, and the task goes there after all.
+            var all = projects.All();
+            found = all.FirstOrDefault(one => Ascii.EqualsIgnoreCase(one.Name, named));
+            if (found is null)
+            {
+                var known = all.Select(one => one.Name).ToList();
+                var unknown = project.Length > 0
+                    ? $"There is no project {named} on this server."
+                    : $"The key {body.Key!.Trim()} names the project {named}, which this server does not know, and the task names no \"repository\".";
+                var knows = known.Count > 0
+                    ? $"It knows {string.Join(", ", known)}."
+                    : "It knows none yet: an admin adds one with PUT /projects/<name> and the token of the team.";
+                return Program.Json(new { Error = $"{unknown} {knows}", Projects = known }, StatusCodes.Status422UnprocessableEntity);
+            }
         }
 
         repository = found.Repository;
@@ -318,9 +326,9 @@ return 0;
 public partial class Program
 {
     /// <summary>
-    /// Whether a path is of the API, which asks for the token, and not of the pages: the tasks, the
-    /// projects and the runners. A page must not live under one of these paths, as it would be asked
-    /// for the token: a page for the projects goes elsewhere, such as /admin/projects.
+    /// Whether a path is of the API, which asks for the token, and not of the pages. A page must not
+    /// live under one of these paths, as it would be asked for the token: a page for the projects
+    /// goes elsewhere, such as /admin/projects.
     /// </summary>
     internal static bool IsApi(PathString path) =>
         path.StartsWithSegments("/tasks") || path.StartsWithSegments("/projects") || path.StartsWithSegments(RunnerProtocol.Path);

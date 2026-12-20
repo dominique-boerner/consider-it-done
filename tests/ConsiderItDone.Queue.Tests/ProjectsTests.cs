@@ -125,6 +125,11 @@ public sealed class ProjectsTests : IDisposable
         var again = await _http.DeleteAsync("/projects/Shop");
         Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
         Assert.Contains("There is no project Shop.", await again.Content.ReadAsStringAsync());
+
+        // The longest name there may be has 64 letters.
+        var longest = new string('a', 64);
+        Assert.Equal(HttpStatusCode.Created, (await PutAsync(longest, Shop)).StatusCode);
+        Assert.Contains(new Project(longest, Shop), await ProjectsAsync());
     }
 
     [Theory]
@@ -224,6 +229,10 @@ public sealed class ProjectsTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, again.StatusCode);
         Assert.Equal((first.Id, "Pay by invoice"), ((await Read<QueueTask>(again)).Id, (await Read<QueueTask>(again)).Title));
         Assert.Equal(3, (await TasksAsync()).Count);
+
+        // A rule that sends a field for the project and leaves it empty names none: the key does.
+        var blank = await _http.PostAsync("/tasks", Body("""{ "project": " ", "key": "WEB-8", "title": "With an empty project" }"""));
+        Assert.Equal((HttpStatusCode.Created, Web), (blank.StatusCode, (await Read<QueueTask>(blank)).Repository));
     }
 
     [Fact]
@@ -262,7 +271,9 @@ public sealed class ProjectsTests : IDisposable
         await _http.DeleteAsync("/projects/SHOP");
         var removed = await _http.PostAsync("/tasks", Body("""{ "key": "SHOP-3", "title": "Too late" }"""));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, removed.StatusCode);
-        Assert.Equal(["WEB"], (await Read<Unknown>(removed)).Projects);
+        var one = await Read<Unknown>(removed);
+        Assert.Equal(["WEB"], one.Projects);
+        Assert.EndsWith("It knows WEB.", one.Error);
         Assert.Equal((kept.Id, Shop), (Assert.Single(await TasksAsync()).Id, Assert.Single(await TasksAsync()).Repository));
     }
 
@@ -452,7 +463,7 @@ public sealed class ProjectsTests : IDisposable
     {
         var store = new QueueStore(Path.Combine(_root, "plan"));
         using var connection = store.Open();
-        using var command = QueueStore.Command(connection, "EXPLAIN QUERY PLAN SELECT name, repository FROM projects WHERE name = $name", ("$name", "shop"));
+        using var command = QueueStore.Command(connection, "EXPLAIN QUERY PLAN " + Projects.ByName, ("$name", "shop"));
         using var row = command.ExecuteReader();
         var plan = new List<string>();
         while (row.Read()) plan.Add(row.GetString(3));
