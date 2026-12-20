@@ -196,14 +196,4 @@ public sealed class PipelineLimitTests : PipelineTestBase
     /// Moves the clock on in steps until something happens: the run waits by it, and takes up its timer
     /// only some moments after it says it waits.
     /// </summary>
-    private static async Task AdvanceUntilAsync(FakeTimeProvider time, Func<bool> happened)
-    {
-        var waiting = System.Diagnostics.Stopwatch.StartNew();
-        while (!happened())
-        {
-            Assert.True(waiting.Elapsed < Waiting.AtMost, "The run did not go on.");
-            time.Advance(TimeSpan.FromMinutes(5));
-            await Task.Delay(10);
-        }
-    }
 }

@@ -86,7 +86,9 @@ steps. Empty where there are steps.
 a test that failed in the last run of the whole suite; a finding of a scanner in code this change
 touched; a fault the tests still do not notice, because it was refused or never handed on, or
 because the implementer says it fixed it and the tests still do not notice it when tried again,
-or because it could not be tried again; a finding of the reviewer that was not fixed or that the
+or because it could not be tried again; a fault whose code the fix removed, written as
+"M9: the code is gone, <reason>" with its id and the reason the journal gives, not as one that
+could not be tried again; a finding of the reviewer that was not fixed or that the
 implementer refused; a finding of the review of the fixes after the review, which was left for
 the pull request; a fix nobody reviewed; something that was meant to be done and is not. Not the
 criteria without a test: the pipeline names those. Empty where there is nothing; most runs have
@@ -104,7 +106,8 @@ what they found. Where the journal has an entry on mutation testing, it also say
 were tried and how many the tests noticed, and whether that was measured or estimated: an
 estimate is no result of a test run, so call it one. Where the journal shows that the faults the
 implementer says it fixed were tried again after its answer, it also says how many of them the
-tests notice now; where the journal says that its answer was not checked, it says that.
+tests notice now; a fault the journal says was placed anew, because the fix moved its code, counts
+as tried again. Where the journal says that its answer was not checked, it says that.
 
 `also`: lines the task asks to be in the text and that fit nowhere else, such as "Closes #76".
 Empty as a rule.
