@@ -114,7 +114,7 @@ public sealed class QueueViewModel : Observable
 {
     private readonly RunStore _store;
     private readonly HttpClient? _http;
-    private readonly Func<string, string, QueueLink, Task> _start;
+    private readonly Func<string, string, QueueLink, IReadOnlyList<string>, Task> _start;
     private readonly Action<Uri> _openUrl;
 
     /// <summary>The normal address of the remote of each repository, read once: it does not change under a checkout.</summary>
@@ -131,7 +131,7 @@ public sealed class QueueViewModel : Observable
 
     /// <param name="start">Starts a run in a repository with a task and the link to the task of the queue; throws with a reason where it cannot.</param>
     /// <param name="http">For tests; the client of the process otherwise.</param>
-    public QueueViewModel(RunStore store, Func<string, string, QueueLink, Task> start, Action<Uri> openUrl, HttpClient? http = null)
+    public QueueViewModel(RunStore store, Func<string, string, QueueLink, IReadOnlyList<string>, Task> start, Action<Uri> openUrl, HttpClient? http = null)
     {
         _store = store;
         _start = start;
@@ -344,7 +344,9 @@ public sealed class QueueViewModel : Observable
             var link = new QueueLink { Server = queue.Server, TaskId = entry.Task.Id, Key = entry.Task.Key, Link = entry.Task.Link, TakenBy = by };
             try
             {
-                await _start(entry.Repository.Path, entry.Task.RunTask(), link);
+                // The images its developer attached to it on the pages come with it.
+                using var images = await queue.FetchImagesAsync(take.Task, CancellationToken.None);
+                await _start(entry.Repository.Path, entry.Task.RunTask(), link, images.Paths);
             }
             catch (Exception e) when (e is PipelineException or IOException or UnauthorizedAccessException)
             {

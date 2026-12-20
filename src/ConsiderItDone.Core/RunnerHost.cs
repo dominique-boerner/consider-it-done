@@ -376,7 +376,9 @@ public sealed class RunnerHost(
                 var link = new QueueLink { Server = queue.Server, TaskId = task.Id, Key = task.Key, Link = task.Link, TakenBy = taken.Task.TakenBy ?? by };
                 try
                 {
-                    var state = await StartAsync(path, task.RunTask(), link);
+                    // Its images come with it: where one cannot be fetched, no run starts, and the task goes back.
+                    using var images = await queue.FetchImagesAsync(task, CancellationToken.None);
+                    var state = await StartAsync(path, task.RunTask(), link, images.Paths);
                     Said?.Invoke($"Started {state.Id} for {task.Name} in {path}.");
                 }
                 catch (Exception e) when (e is PipelineException or InvalidOperationException or IOException)

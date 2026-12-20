@@ -349,7 +349,9 @@ public static class Commands
         RunState state;
         try
         {
-            state = await Pipeline.CreateRunAsync(store, config, root, task.RunTask(), default, from);
+            // The images its developer attached to it on the pages come with it, as with cid run --image.
+            using var images = await queue.FetchImagesAsync(take.Task, default);
+            state = await Pipeline.CreateRunAsync(store, config, root, task.RunTask(), default, from, images.Paths);
             state.Queue = new QueueLink { Server = queue.Server, TaskId = task.Id, Key = task.Key, Link = task.Link, TakenBy = by };
             store.Save(state);
         }

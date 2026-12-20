@@ -131,7 +131,7 @@ public sealed class PageViewModel : Observable
         _openUrl = openUrl;
         _http = http;
         Start = new Command(() => _ = StartFromPageAsync(), () => CanStart);
-        Queue = new QueueViewModel(store, (repository, task, link) => StartAsync(repository, task, queue: link), openUrl, http);
+        Queue = new QueueViewModel(store, (repository, task, link, images) => StartAsync(repository, task, images, link), openUrl, http);
         Images.CollectionChanged += (_, _) => Raise(nameof(HasImages));
         Usage.PropertyChanged += (_, e) =>
         {

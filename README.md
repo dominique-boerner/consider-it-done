@@ -378,6 +378,7 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 |---|---|
 | `GET /tasks[?status=open]` | the tasks, the oldest first; `open`, `taken` or `done` narrows it |
 | `GET /tasks/<id>` | one task |
+| `GET /tasks/<id>/images/<name>` | one image of a task written on the pages, by a name the task lists under `images`; 404 for any other name, and for the machine of another developer than the one the task is assigned to or taken by |
 | `POST /tasks` | a new task: `title`, and `text`, `key`, `link` where there are some; its repository by `repository`, or by `project`, or by a `key` whose prefix is a project; 201 with it. 200 with the task that has the key already, while it is open or taken. 422 with the projects the server knows, for a project it does not know |
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
@@ -440,6 +441,17 @@ or from a server on the machine itself.
   the team works as before.
 - `/machine` shows a developer their machine, when it was last seen, and withdraws it; an admin
   sees and withdraws everyone's. A withdrawn token gets 401.
+- **Images with a task written on the start page.** The paperclip of the text field opens the
+  file chooser, several at once; an image can also be pasted into the field or dropped onto it.
+  Each shows under the text with its name, its size and a button that removes it. PNG, JPEG, GIF
+  and WebP are taken, up to 10 MB each and 10 for a task; what a file is the server decides by
+  its name and its first bytes, and anything else is refused with a sentence. The images are kept
+  on the server beside the database (`images/<task id>/` in the data folder), the task lists them
+  as `images`, and its card in the queue shows a paperclip with their number. A machine that takes
+  the task (`cid take`, Take in Meerkat, the runner) fetches them and starts the run with them as
+  `--attach` does in the terminal; where one cannot be fetched, no run starts and the task goes back.
+  They go from the server when the task is removed or done. A task that comes in by `POST /tasks`
+  has none.
 - **The tab counts what needs you.** On every page with the list of runs the title of the tab
   starts with the number of runs that need their developer, as the bell has it: `(1) cid`,
   `(3) Fix the login · cid`, `(99+)` above 99, and no brackets with none. It follows while the

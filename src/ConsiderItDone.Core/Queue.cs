@@ -19,10 +19,39 @@ namespace ConsiderItDone.Core;
 /// </summary>
 public enum QueueTaskStatus { Open, Assigned, Taken, Done }
 
+/// <summary>An image that came with a task: its name, by which the queue serves it, and how many bytes it has.</summary>
+public sealed class QueueImage
+{
+    public string Name { get; set; } = "";
+
+    public long Size { get; set; }
+}
+
+/// <summary>The images of a task, fetched into a folder of their own, which goes when they were handed on.</summary>
+public sealed class FetchedImages(string folder, IReadOnlyList<string> paths) : IDisposable
+{
+    public IReadOnlyList<string> Paths => paths;
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The temporary files are cleared by the system.
+        }
+    }
+}
+
 /// <summary>A task in the queue, as the server keeps it and hands it out.</summary>
 public sealed class QueueTask
 {
     public string Id { get; set; } = "";
+
+    /// <summary>The images its developer attached to it on the pages; none for a task that came from outside.</summary>
+    public List<QueueImage> Images { get; set; } = [];
 
     /// <summary>The repository the task is for, by the address it is cloned from. Local clones are found by the address of their remote.</summary>
     public string Repository { get; set; } = "";
@@ -243,6 +272,60 @@ public sealed class QueueClient(HttpClient http, string server, string token)
             HttpMethod.Delete, $"/tasks/{Uri.EscapeDataString(id)}{(force ? "?force=true" : "")}", null, ct,
             HttpStatusCode.OK, HttpStatusCode.Conflict, HttpStatusCode.NotFound);
         return task is null ? null : new QueueAnswer(status == HttpStatusCode.OK, task);
+    }
+
+    /// <summary>
+    /// Fetches the images of a task, for the run that is started for it. The folder they are in
+    /// goes when what is returned is disposed: the run keeps copies of its own.
+    /// </summary>
+    /// <exception cref="PipelineException">One could not be fetched; the sentence says which.</exception>
+    public async Task<FetchedImages> FetchImagesAsync(QueueTask task, CancellationToken ct)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "cid-task-images", Guid.NewGuid().ToString("N"));
+        var fetched = new FetchedImages(folder, []);
+        if (task.Images.Count == 0) return fetched;
+        var paths = new List<string>();
+        try
+        {
+            Directory.CreateDirectory(folder);
+            foreach (var image in task.Images)
+            {
+                // The name is the queue's word: only its last part names a file here, and only an image is kept.
+                var name = Path.GetFileName(image.Name.Replace('\\', '/'));
+                if (name.Length == 0 || !Attachments.IsImage(name) || paths.Any(path => string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase)))
+                    throw new PipelineException($"The image '{image.Name}' of {task.Name} cannot be taken: its name is not one of an image the agents can look at, or the task has it twice.");
+                if (!Uri.TryCreate($"{Server}/tasks/{Uri.EscapeDataString(task.Id)}/images/{Uri.EscapeDataString(image.Name)}", UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
+                    throw new PipelineException($"\"{Server}\" is no address of a queue. queue_url is one such as https://queue.example.com.");
+
+                using var request = new HttpRequestMessage(HttpMethod.Get, address);
+                if (token.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                try
+                {
+                    using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                    if (!response.IsSuccessStatusCode)
+                        throw new PipelineException($"The image '{image.Name}' of {task.Name} could not be fetched: the queue at {Server} answered {(int)response.StatusCode}.");
+
+                    var path = Path.Combine(folder, name);
+                    await using (var to = File.Create(path)) await response.Content.CopyToAsync(to, ct);
+                    paths.Add(path);
+                }
+                catch (Exception e) when (e is HttpRequestException or IOException)
+                {
+                    throw new PipelineException($"The image '{image.Name}' of {task.Name} could not be fetched from the queue at {Server}: {e.Message}");
+                }
+                catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new PipelineException($"The image '{image.Name}' of {task.Name} could not be fetched: the queue at {Server} did not answer in time.");
+                }
+            }
+        }
+        catch
+        {
+            fetched.Dispose();
+            throw;
+        }
+
+        return new FetchedImages(folder, paths);
     }
 
     /// <summary>

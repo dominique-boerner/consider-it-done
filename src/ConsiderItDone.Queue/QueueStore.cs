@@ -69,7 +69,57 @@ public sealed class QueueStore
         using var reader = command.ExecuteReader();
         var tasks = new List<QueueTask>();
         while (reader.Read()) tasks.Add(Read(reader));
+        Images(connection, tasks);
         return tasks;
+    }
+
+    /// <summary>Where the images of a task are kept: a folder of its own beside the database.</summary>
+    public string ImagesFolder(string id) => Path.Combine(Folder, "images", id);
+
+    /// <summary>Notes the images of a task, whose files are in its folder already. Null for a task that is not there.</summary>
+    public QueueTask? Attach(string id, IReadOnlyList<QueueImage> images)
+    {
+        QueueTask? task;
+        using (var connection = Open())
+        {
+            using var transaction = connection.BeginTransaction(deferred: false);
+            if (Find(connection, id) is null) return null;
+            var position = 0;
+            foreach (var image in images)
+            {
+                Execute(connection, "INSERT OR REPLACE INTO task_images (task_id, position, name, size) VALUES ($id, $position, $name, $size)",
+                    ("$id", id), ("$position", position++), ("$name", image.Name), ("$size", image.Size));
+            }
+
+            task = Find(connection, id);
+            transaction.Commit();
+        }
+
+        Changed?.Invoke();
+        return task;
+    }
+
+    /// <summary>The images of a task go with it: what the table says of them, and their files.</summary>
+    private void Forget(string id)
+    {
+        using (var connection = Open()) Execute(connection, "DELETE FROM task_images WHERE task_id = $id", ("$id", id));
+        // An id is made here, of letters and digits; anything else names no folder.
+        if (id.Length > 0 && id.All(char.IsAsciiLetterOrDigit)) TaskImages.Drop(ImagesFolder(id));
+    }
+
+    /// <summary>Reads the images of the tasks into them, in the order they were attached.</summary>
+    private static void Images(SqliteConnection connection, IReadOnlyList<QueueTask> tasks, string? only = null)
+    {
+        if (tasks.Count == 0) return;
+        var byId = tasks.ToLookup(task => task.Id);
+        using var command = only is null
+            ? Command(connection, "SELECT task_id, name, size FROM task_images ORDER BY task_id, position")
+            : Command(connection, "SELECT task_id, name, size FROM task_images WHERE task_id = $id ORDER BY position", ("$id", only));
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            foreach (var task in byId[reader.GetString(0)]) task.Images.Add(new QueueImage { Name = reader.GetString(1), Size = reader.GetInt64(2) });
+        }
     }
 
     public QueueTask? Get(string id)
@@ -187,8 +237,9 @@ public sealed class QueueStore
     /// more with its new pull request. Null for a task that is not there.
     /// </summary>
     /// <param name="person">Whoever asks with a token of their own: only while it is theirs, by their id, or was taken under their name before they had one.</param>
-    public QueueAnswer? Done(string id, string? by, string? runId, string? prUrl, string? person = null) =>
-        Change(id, $"""
+    public QueueAnswer? Done(string id, string? by, string? runId, string? prUrl, string? person = null)
+    {
+        var answer = Change(id, $"""
             UPDATE tasks SET status = 'done', run_id = COALESCE($run_id, run_id), pr_url = $pr_url
             WHERE id = $id AND {Theirs("'taken', 'done'")}
             """,
@@ -196,6 +247,15 @@ public sealed class QueueStore
             ("$person", person),
             ("$run_id", runId is { Length: > 0 } ? runId : null),
             ("$pr_url", prUrl is { Length: > 0 } ? prUrl : null));
+        // The run has its own copies since it was started: the folder does not grow for ever.
+        if (answer is { Accepted: true, Task.Images.Count: > 0 })
+        {
+            Forget(id);
+            answer.Task.Images.Clear();
+        }
+
+        return answer;
+    }
 
     /// <summary>
     /// Whether a task may be changed by whoever asks. With the token of the team: by anyone who
@@ -220,6 +280,7 @@ public sealed class QueueStore
         if (Find(connection, id) is not { } task) return null;
         var removed = Execute(connection, "DELETE FROM tasks WHERE id = $id AND ($force OR status <> 'taken')", ("$id", id), ("$force", force));
         transaction.Commit();
+        if (removed == 1 && task.Images.Count > 0) Forget(id);
         return new QueueAnswer(removed == 1, task);
     }
 
@@ -266,11 +327,30 @@ public sealed class QueueStore
         if (version < 2) CreatePeople(connection);
         if (version < 3) CreateProjects(connection);
         if (version < 4) CreateFigures(connection);
+        if (version < 5) CreateImages(connection);
         transaction.Commit();
     }
 
     /// <summary>The user_version of a file that has every table this server knows.</summary>
-    internal const long Newest = 4;
+    internal const long Newest = 5;
+
+    /// <summary>
+    /// Version 5: the images of the tasks written on the pages, a row an image: its name, by which
+    /// its file is found in the folder of the task, its size, and its place among the others.
+    /// </summary>
+    private static void CreateImages(SqliteConnection connection)
+    {
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS task_images (
+                task_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                PRIMARY KEY (task_id, name)
+            )
+            """);
+        Execute(connection, "PRAGMA user_version = 5");
+    }
 
     /// <summary>
     /// Version 4: what the runs of a developer came to, one row a run, as their machine reported it.
@@ -498,8 +578,10 @@ public sealed class QueueStore
     private static QueueTask? Find(SqliteConnection connection, string id)
     {
         using var command = Command(connection, $"SELECT {Columns} FROM tasks WHERE id = $id", ("$id", id));
-        using var reader = command.ExecuteReader();
-        return reader.Read() ? Read(reader) : null;
+        QueueTask? task;
+        using (var reader = command.ExecuteReader()) task = reader.Read() ? Read(reader) : null;
+        if (task is not null && Version(connection) >= 5) Images(connection, [task], id);
+        return task;
     }
 
     /// <summary>A task as a row has it, in the order of <see cref="Columns"/>; a new one for every answer.</summary>
