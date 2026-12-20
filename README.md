@@ -40,9 +40,11 @@ the next is a document, never a memory.
    what is worth protecting, where untrusted input comes in, what someone could do with it,
    the protection, and the test that shows it holds. Where the change touches a user interface,
    it names the criteria of WCAG 2.1 level AA it affects (W1, W2, …), such as contrast, the
-   keyboard and names for screen readers, each with how it will be checked. Where it touches
-   code that runs often or on much data (per tick, per request, per item of a list that grows),
-   it names these hot paths (H1, H2, …) with how often or on how much. The implementer's is as detailed as the task needs:
+   keyboard and names for screen readers, each with how it will be checked. Where the work of
+   the code grows with the amount of data (rows, runs, files, requests at once), or it runs
+   per item inside a loop or per request of many, it names these hot paths (H1, H2, …) with
+   what their work grows with. Code that runs once per action of a user, or once a minute over
+   a handful of items, is not one; most changes have none. The implementer's is as detailed as the task needs:
    files, types and how to go about each step. It is folded away under "Details for the
    implementer", at the terminal and in Meerkat, and opens when you want it. Nothing is
    implemented before you approve the plan; you can also send it back with what should change,
@@ -69,8 +71,10 @@ the next is a document, never a memory.
    tests that every control has a name, that Tab reaches everything, and that the colours keep
    their contrast in both looks, computed from the colours. For each hot path it writes a test
    that counts the work (queries, files read, items touched), which is the same on any machine,
-   and measures the time before the change, on the base commit checked out beside the worktree,
-   and after it. Where the
+   through what is there already (a played runner, a wrapped connection, a handler that counts
+   calls) and without a counter added to the product for the test. It measures the time before
+   the change, on the base commit checked out beside the worktree, and after it only where the
+   analyst asked for that or the count went up. Where the
    change has a state machine or a conversion, it adds a property-based test (CsCheck in .NET)
    that tries many sequences and shrinks a failing one to the shortest. Where the analysis
    names a file of a user interface (a `.razor`, `.axaml`, `.cshtml`, `.xaml`, `.html`, `.tsx`,
@@ -127,8 +131,8 @@ the next is a document, never a memory.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open. It lists the acceptance criteria, the threats and the criteria of
-   accessibility with the test of each; under Performance, the hot paths with the test that
-   counts their work and the times before and after. Retest required keeps only the steps that need a
+   accessibility with the test of each; under Performance, one line per hot path with what was
+   counted and its test, and a time only where one was measured for a reason. Retest required keeps only the steps that need a
    person, the criteria without a test, each saying why (a real Claude Code, a real tracker or
    remote service, an app on a display, a real screen reader and what to listen for), and
    names what the agents tried themselves and what they saw. Below it, "What the agents

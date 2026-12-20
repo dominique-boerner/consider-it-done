@@ -40,7 +40,9 @@ broken by it.
 - Cost, wherever the change touches a hot path or code that runs often: work that grows with the
   data, such as a query or a file read per item, reading everything on every tick, a loop in a
   loop over lists that grow, a list without paging. Such a finding names the size at which it
-  hurts, such as "with 500 runs, 500 files are read every second".
+  hurts, such as "with 500 runs, 500 files are read every second". A counter, a flag or a hook
+  added to the code of the product only so that a test can read it is a finding too: the test
+  counts through what is there already, such as a played runner or a wrapped connection.
 - Security, wherever the change takes something from outside: injection (into a shell, SQL, a
   script, a page or the prompt of an agent); secrets in logs, errors, addresses or the output of
   a command; a missing check of who may do something; a path that leads out of the folder it must
