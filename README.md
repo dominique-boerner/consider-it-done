@@ -801,6 +801,7 @@ answered its task, and in runs older than that field. `CID_HOME` moves the folde
   "mutation_test": "",
   "mutation_build": "",
   "mutation_timeout_minutes": 10,
+  "test_command": "",
   "branch_prefix": "cid/",
   "remote": "origin",
   "agent_timeout_minutes": 60,
@@ -820,6 +821,18 @@ Without `models`, the analyst and the mutation tester run on `opus`, the reporte
 reviewer on the default of your Claude Code. Name a stage to change that; an empty name
 (`"analysis": ""`) gives it the default of your Claude Code as well. The agents run with your Claude
 Code settings and the `CLAUDE.md` of the repository, so its conventions apply to them.
+
+`test_command` is the command that runs the whole test suite of a repository, such as
+`dotnet test --configuration Release`; it belongs in the `.cid.json` of the repository. Where
+it is set, cid runs the suite itself, with no agent waiting on it: once after the last review
+and before the report, with its output kept as `suite.log` in the folder of the run. A fix
+round then builds and runs only the tests near its fixes. A suite that fails is run once more.
+Where it passes then, a test in it is flaky, which the pull request says under Known issues,
+and the run goes on. Where it fails again, the end of its output goes to the implementer as a
+blocking finding of a round of its own, the fix is reviewed, and the suite runs again. The same
+command tests what came in on the main branch without a conflict: the implementer is asked only
+where there are conflicts or the suite fails on the two together. Without `test_command`, the
+implementer runs the whole suite in every round, and after every catch-up.
 
 `language` is what the agents write in for you: questions, the plan, the journal, and the pull
 request with its title. Without it, all of that is written in the language of the repository,

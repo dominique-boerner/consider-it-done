@@ -94,6 +94,14 @@ public sealed class CidConfig
     public string MutationTest { get; set; } = "";
 
     /// <summary>
+    /// The command that runs the whole test suite, such as <c>dotnet test -c Release</c>. Where it is
+    /// set, cid runs it itself once the review has ended and before the report, with no agent
+    /// waiting on it, and a fix round runs only the tests near its fixes. Empty: the implementer
+    /// runs the whole suite in every round, as before.
+    /// </summary>
+    public string TestCommand { get; set; } = "";
+
+    /// <summary>
     /// A command run before <see cref="MutationTest"/>, with the same placeholders. A fault with
     /// which it fails does not build and counts for nothing; without it, such a fault looks like
     /// one the tests noticed.
