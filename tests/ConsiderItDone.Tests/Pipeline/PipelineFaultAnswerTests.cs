@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
+using Microsoft.Extensions.Time.Testing;
+using static ConsiderItDone.Tests.Waiting;
 
 namespace ConsiderItDone.Tests;
 
@@ -281,10 +283,12 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
         JsonSerializer.Deserialize<List<Mutant>>(File.ReadAllText(_store.FilePath(state.Id, "mutation-retry.json")), Json.Indented)!;
 
     // SpaceTests notices a space left in front, wherever the trimming is; GreetingTests does not look at it.
+    // A placement that names no file keeps the fault in the file it was in.
     [Theory]
-    [InlineData("SpaceTests", true)]
-    [InlineData("GreetingTests", false)]
-    public async Task A_fault_whose_code_the_fix_moved_is_placed_anew_and_tried_again_under_its_id(string named, bool noticed)
+    [InlineData("SpaceTests", true, "greeting.cs")]
+    [InlineData("GreetingTests", false, "greeting.cs")]
+    [InlineData("SpaceTests", true, "")]
+    public async Task A_fault_whose_code_the_fix_moved_is_placed_anew_and_tried_again_under_its_id(string named, bool noticed, string file)
     {
         var agent = new FakeAgent
         {
@@ -292,7 +296,7 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
             Mutants = TwoMutants(),
             MutantTests = [new MutantTest { File = $"tests/{named}.cs", Selector = named }],
             FixMoves = MoveTheTrimming,
-            Placement = PlacedAt(),
+            Placement = PlacedAt(file),
         };
         var config = Measuring();
         var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
@@ -386,8 +390,11 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
         await AssertNoFaultStayedAsync(state, Moved);
     }
 
-    [Fact]
-    public async Task A_fault_whose_code_is_gone_is_not_tried_and_the_pull_request_says_why()
+    // Where the mutation tester gives no reason, the pull request says so rather than break off after the comma.
+    [Theory]
+    [InlineData("the fix moved the greeting into a resource file.", "The code is gone, the fix moved the greeting into a resource file.")]
+    [InlineData(" ", "The code is gone, the mutation tester gave no reason.")]
+    public async Task A_fault_whose_code_is_gone_is_not_tried_and_the_pull_request_says_why(string reason, string text)
     {
         var agent = new FakeAgent
         {
@@ -395,7 +402,7 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
             Mutants = TwoMutants(),
             MutantTests = [SpaceTests],
             FixMoves = MoveTheTrimming,
-            Placement = new MutantPlacement { Gone = true, Reason = "the fix moved the greeting into a resource file." },
+            Placement = new MutantPlacement { Gone = true, Reason = reason },
         };
         var config = Measuring();
         var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
@@ -409,15 +416,15 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
         Assert.Equal(6, commands.Count);
 
         var said = Assert.Single(SaidAfterTheAnswer(state, "M2"));
-        Assert.Equal((JournalKind.Open, "The code is gone, the fix moved the greeting into a resource file."), (said.Kind, said.Text));
+        Assert.Equal((JournalKind.Open, text), (said.Kind, said.Text));
         Assert.DoesNotContain(_store.ReadJournal(state.Id), e => e.Ref == "M2" && e.Text.Contains("Could not be tried again"));
-        Assert.Contains("- *open M2:* The code is gone, the fix moved the greeting into a resource file.", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
+        Assert.Contains($"- *open M2:* {text}", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
 
         // The reporter lists it under Known issues as gone, with its id and the reason.
         var report = agent.Calls.Single(call => call.Name == "report").Prompt;
-        Assert.Contains("Mutation / Open (M2): The code is gone, the fix moved the greeting into a resource file.", report);
+        Assert.Contains($"Mutation / Open (M2): {text}", report);
         Assert.Contains("\"M9: the code is gone, <reason>\"", report);
-        Assert.Equal(("M2", "invalid", "The code is gone, the fix moved the greeting into a resource file."), Retried(state).Select(mutant => (mutant.Id, mutant.Outcome, mutant.OutcomeNote)).Single());
+        Assert.Equal(("M2", "invalid", text), Retried(state).Select(mutant => (mutant.Id, mutant.Outcome, mutant.OutcomeNote)).Single());
 
         await AssertNoFaultStayedAsync(state, Moved);
     }
@@ -444,6 +451,170 @@ public sealed class PipelineFaultAnswerTests : PipelineTestBase
 
         // What the failed call cost is counted all the same.
         Assert.Equal(0.01 * agent.Calls.Count, state.CostUsd, 6);
+    }
+
+    [Fact]
+    public async Task A_run_interrupted_while_a_fault_is_placed_anew_stops_there_and_does_not_say_the_fault_was_not_tried()
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants(), MutantTests = [SpaceTests], FixMoves = MoveTheTrimming, Placement = PlacedAt() };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+        using var cancel = new CancellationTokenSource();
+        var first = new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns(commands));
+        agent.During = request =>
+        {
+            if (PlacingAnew(request)) throw Killed(first, cancel);
+        };
+
+        await first.RunAsync(cancel.Token);
+
+        // The process ended: the run is interrupted there, and nothing is said of the fault.
+        Assert.Equal(RunStatus.Interrupted, _store.Load(state.Id)!.Status);
+        Assert.Empty(SaidAfterTheAnswer(state, "M2"));
+        Assert.Equal(6, commands.Count);
+
+        // Taken up again, it says that the answers were being tried again when it stopped, as for any run stopped there.
+        agent.During = null;
+        var saved = _store.Load(state.Id)!;
+        await new Pipeline(_store, config, agent, new ScriptedUser(), saved, TestRuns(commands)).ResumeAsync(_ct);
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Contains(_store.ReadJournal(state.Id), e => e is { Stage: StageId.Mutation, Kind: JournalKind.Open }
+            && e.Text.StartsWith("The implementer's answers to the faults the tests did not notice were being tried again when the run stopped.", StringComparison.Ordinal));
+        Assert.Empty(SaidAfterTheAnswer(saved, "M2"));
+        await AssertNoFaultStayedAsync(saved, Moved);
+    }
+
+    [Fact]
+    public async Task A_fault_whose_file_the_fix_renamed_is_placed_anew_in_the_file_its_code_moved_to()
+    {
+        const string Greeter = "return \"helo\";\nreturn word.Trim(Blank);\nconst char Blank = ' ';\n";
+        var agent = new FakeAgent
+        {
+            WritesCode = true,
+            Mutants = TwoMutants(),
+            MutantTests = [SpaceTests],
+            FixMoves = worktree =>
+            {
+                File.Delete(Path.Combine(worktree, "greeting.cs"));
+                File.WriteAllText(Path.Combine(worktree, "greeter.cs"), Greeter);
+            },
+            Placement = PlacedAt("greeter.cs", line: 2),
+        };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+
+        // The played tests read the greeting in the file it is in.
+        await new Pipeline(_store, config, agent, new ScriptedUser(), state, (line, directory, _) =>
+        {
+            commands.Add(line);
+            var code = File.ReadAllText(Path.Combine(directory, File.Exists(Path.Combine(directory, "greeter.cs")) ? "greeter.cs" : "greeting.cs"));
+            var fails = line.StartsWith("test", StringComparison.Ordinal)
+                && (!code.Contains("\"helo\"") || (line.Contains("--only SpaceTests") && code.Contains("TrimEnd(")));
+            return Task.FromResult(new ProcResult(fails ? 1 : 0, "ran", ""));
+        }).RunAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, state.Status);
+
+        // The mutation tester is told that the file is gone and where to look for its code, not given a path that is not there.
+        var placing = Assert.Single(agent.Calls, PlacingAnew);
+        Assert.Contains("The file `greeting.cs` is not there any more; the diff shows where its code went.", placing.Prompt);
+        Assert.DoesNotContain("The file as it is now", placing.Prompt);
+
+        Assert.Equal("1 of 2 not noticed; tried again: 1 of 1 noticed now", state.Stage(StageId.Mutation).Detail);
+        Assert.Equal(
+            "Tried again after the implementer's fix: the tests notice it now. SpaceTests failed. "
+            + "Placed anew where the fix moved its code: greeter.cs:2, `Trim(Blank)` changed to `TrimEnd(Blank)`.",
+            Assert.Single(SaidAfterTheAnswer(state, "M2")).Text);
+        Assert.Equal(Greeter, File.ReadAllText(Path.Combine(state.WorktreePath, "greeter.cs")));
+        Assert.Equal("", (await new Git(state.WorktreePath).RunAsync(_ct, "status", "--porcelain")).Trim());
+    }
+
+    [Fact]
+    public async Task A_run_taken_up_again_after_its_mutation_testing_gives_the_mutation_tester_the_diff_since_the_faults_were_first_tried()
+    {
+        var agent = new FakeAgent { WritesCode = true, Mutants = TwoMutants(), MutantTests = [SpaceTests], FixMoves = MoveTheTrimming, Placement = PlacedAt() };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+        using var cancel = new CancellationTokenSource();
+        var first = new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns(commands));
+
+        // The process ends in the first review, after the faults were tried.
+        agent.During = request =>
+        {
+            if (request.Name == "review") throw Killed(first, cancel);
+        };
+        await first.RunAsync(cancel.Token);
+        Assert.Equal(RunStatus.Interrupted, _store.Load(state.Id)!.Status);
+
+        agent.During = null;
+        var saved = _store.Load(state.Id)!;
+        await new Pipeline(_store, config, agent, new ScriptedUser(), saved, TestRuns(commands)).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Single(agent.Calls, PlacingAnew);
+
+        // What the fix changed, and not what the implementation had changed before the faults were tried.
+        var diff = File.ReadAllText(_store.FilePath(state.Id, "mutation-anew.diff"));
+        Assert.Contains("+static string Clean(string word) => word.Trim(Blank);", diff);
+        Assert.DoesNotContain("Tests.csproj", diff);
+        Assert.StartsWith("Tried again after the implementer's fix: the tests notice it now.", Assert.Single(SaidAfterTheAnswer(saved, "M2")).Text);
+    }
+
+    [Fact]
+    public async Task A_fault_placed_anew_when_the_limit_of_the_plan_is_reached_is_asked_for_again_once_the_plan_starts_anew_and_tried()
+    {
+        var start = new DateTimeOffset(2026, 12, 19, 13, 12, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(start);
+        var resets = start.AddHours(1);
+        var agent = new FakeAgent
+        {
+            WritesCode = true,
+            Mutants = TwoMutants(),
+            MutantTests = [SpaceTests],
+            FixMoves = MoveTheTrimming,
+            Placement = PlacedAt(),
+            PlacingLimits = 1,
+            LimitHit = new UsageLimit("session", resets),
+        };
+        var asked = new List<DateTimeOffset>();
+        agent.During = request =>
+        {
+            if (PlacingAnew(request)) lock (asked) asked.Add(time.GetUtcNow());
+        };
+        var config = Measuring();
+        var state = await Pipeline.CreateRunAsync(_store, config, _repo, "Add a greeting", _ct);
+        var commands = new List<string>();
+        var run = new Pipeline(_store, config, agent, new ScriptedUser(), state, TestRuns(commands), time: time).RunAsync(_ct);
+
+        // It waits in the stage where it was refused, with nothing tried yet.
+        await UntilAsync(() => state.Limit is not null, "the run to wait");
+        Assert.Equal(StageStatus.Running, state.Stage(StageId.Mutation).Status);
+        Assert.Equal(6, commands.Count);
+
+        await AdvanceUntilAsync(time, () => run.IsCompleted);
+        await run;
+
+        // Asked once more, in a session of its own, after the plan had started anew; the fault was then tried under its id.
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Null(state.Limit);
+        var placing = agent.Calls.Where(PlacingAnew).ToList();
+        Assert.Equal(2, placing.Count);
+        Assert.NotEqual(placing[0].SessionId, placing[1].SessionId);
+        Assert.False(placing[1].Resume);
+        Assert.True(asked[1] >= resets.AddMinutes(1), $"Asked again at {asked[1]}.");
+        Assert.Equal("1 of 2 not noticed; tried again: 1 of 1 noticed now", state.Stage(StageId.Mutation).Detail);
+        Assert.Equal(
+            "Tried again after the implementer's fix: the tests notice it now. SpaceTests failed. "
+            + "Placed anew where the fix moved its code: greeting.cs:4, `Trim(Blank)` changed to `TrimEnd(Blank)`.",
+            Assert.Single(SaidAfterTheAnswer(state, "M2")).Text);
+
+        var journal = _store.ReadJournal(state.Id);
+        Assert.Contains(journal, e => e is { Stage: StageId.Mutation, Kind: JournalKind.Note } && e.Text.StartsWith("Stopped by the session limit of the plan at ", StringComparison.Ordinal));
+        Assert.DoesNotContain(journal, e => e.Text.Contains("were being tried again when the run stopped"));
+        await AssertNoFaultStayedAsync(state, Moved);
     }
 
     // An agent that reads a task written by others can be steered to name a file that is not the repository's.

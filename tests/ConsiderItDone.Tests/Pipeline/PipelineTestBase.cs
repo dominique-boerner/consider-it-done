@@ -580,6 +580,10 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The call that asks the mutation tester to place a fault anew fails, as one does that ran into its time.</summary>
         public bool PlacingFails { get; init; }
 
+        /// <summary>In how many calls to place a fault anew the mutation tester runs into the limit of the plan, as <see cref="LimitHit"/>.</summary>
+        public int PlacingLimits { get; init; }
+        private int _placingLimited;
+
         /// <summary>The lesson the implementer gives with each answer to what the user asks, asked for or not.</summary>
         public string Lesson { get; init; } = "";
 
@@ -632,10 +636,16 @@ public abstract class PipelineTestBase : IDisposable
                 foreach (var call in AsksFor) Answers.Add(leave(call, ct).GetAwaiter().GetResult());
             if (request.Resume && Forgotten.Contains(request.SessionId))
                 return Task.FromResult(new AgentResult(false, null, "", 0, $"No conversation found with session ID: {request.SessionId}"));
+            const string said = "You've hit your 5-hour limit · resets 3:50pm (Europe/Berlin)";
             if (request.Name == LimitOn && _limited < Limits)
             {
                 _limited++;
-                const string said = "You've hit your 5-hour limit · resets 3:50pm (Europe/Berlin)";
+                return Task.FromResult(new AgentResult(false, null, said, 0.5, said) { Limit = LimitHit });
+            }
+
+            if (request.Name == "mutation" && request.Prompt.Contains(PlacingAnew) && _placingLimited < PlacingLimits)
+            {
+                _placingLimited++;
                 return Task.FromResult(new AgentResult(false, null, said, 0.5, said) { Limit = LimitHit });
             }
 

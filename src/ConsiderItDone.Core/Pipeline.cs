@@ -1411,22 +1411,23 @@ public sealed class Pipeline
         // Where the fix moved or reworded the code of a fault, the mutation tester is asked once to place
         // the same fault where that code is now. The copy takes the place of the fault under its id.
         var root = _state.WorktreePath;
-        var moved = new Dictionary<string, (Mutant First, string? Gone, string? Failed)>();
+        var moved = new Dictionary<string, MutantMove>();
         foreach (var first in again.Where(mutant => !MutationRunner.Places(root, mutant)).ToList())
         {
             if (moved.Count == 0)
                 _store.Write(_state.Id, "mutation-anew.diff", await _git.RunAsync(ct, "diff", _mutatedAt.Length > 0 ? _mutatedAt : _state.BaseCommit, "HEAD"));
+            MutantMove move;
             try
             {
-                var placement = await PlaceAnewAsync(first, ct);
-                var reason = Texts.OneLine(placement.Reason);
-                moved[first.Id] = (first, placement.Gone ? (reason.Length > 0 ? reason : "the mutation tester gave no reason.") : null, null);
-                if (!placement.Gone) again[again.IndexOf(first)] = first.PlacedAnew(placement);
+                move = new MutantMove(first, await PlaceAnewAsync(first, ct));
             }
             catch (PipelineException e)
             {
-                moved[first.Id] = (first, null, e.Message);
+                move = new MutantMove(first, null, e.Message);
             }
+
+            moved[first.Id] = move;
+            again[again.IndexOf(first)] = move.Fault;
         }
 
         // A runner of its own: the tests are run with nothing changed once more, on the code as it is now.
@@ -1437,18 +1438,12 @@ public sealed class Pipeline
             _shell,
             line => Activity(StageId.Mutation, line),
             (id, text) => File.AppendAllText(Path.Combine(logs, $"mutation-retry-{id}.log"), text));
-        var tried = again.Where(mutant => !moved.TryGetValue(mutant.Id, out var at) || (at is { Gone: null, Failed: null } && MutationRunner.Places(root, mutant))).ToList();
+        var tried = again.Where(mutant => !moved.TryGetValue(mutant.Id, out var move) || move.Tried(root)).ToList();
         await runner.RunAsync(tried, ct);
         foreach (var mutant in again.Except(tried))
         {
             mutant.Outcome = MutantOutcome.Invalid;
-            mutant.OutcomeNote = moved[mutant.Id] switch
-            {
-                { Gone: { } reason } => $"The code is gone, {reason}",
-                { Failed: { } failure } => $"Its code was not where it was, and asking the mutation tester to place it anew failed: {failure.TrimEnd('.')}.",
-                _ when !MutationRunner.Inside(root, mutant.File) => "Its code was not where it was, and the mutation tester placed it anew in a file outside the repository, which cid does not write.",
-                _ => "Its code was not where it was, and where the mutation tester placed it anew it was not found either.",
-            };
+            mutant.OutcomeNote = moved[mutant.Id].Note(root);
         }
 
         _store.Write(_state.Id, "mutation-retry.json", JsonSerializer.Serialize(again, Json.Indented));
@@ -1456,11 +1451,12 @@ public sealed class Pipeline
         foreach (var mutant in again)
         {
             // A fault placed anew is said with both places: where it was first, and where it was placed now.
-            var first = moved.TryGetValue(mutant.Id, out var at) ? at.First : mutant;
+            var move = moved.GetValueOrDefault(mutant.Id);
+            var first = move?.First ?? mutant;
             var anew = first == mutant ? ""
                 : tried.Contains(mutant) ? $" Placed anew where the fix moved its code: {Texts.Mutant(mutant)}"
                 : $" Placed anew: {Texts.Mutant(mutant)}";
-            if (at.Gone is not null)
+            if (move is { Gone: true })
             {
                 Journal(StageId.Mutation, JournalKind.Open, mutant.OutcomeNote, mutant.Id);
                 continue;
@@ -1506,7 +1502,8 @@ public sealed class Pipeline
     /// <summary>
     /// Asks the mutation tester, in a session of its own, where the same fault goes in the code as the
     /// implementer's fix left it, or whether that code is gone. What changed since the faults were
-    /// first tried is in <c>mutation-anew.diff</c> of the run.
+    /// first tried is in <c>mutation-anew.diff</c> of the run. Where the limit of the plan refuses the
+    /// call, it waits here for the plan to start anew and asks again.
     /// </summary>
     private async Task<MutantPlacement> PlaceAnewAsync(Mutant mutant, CancellationToken ct)
     {
@@ -1523,11 +1520,28 @@ public sealed class Pipeline
                 ? $"The file as it is now: `{path}`"
                 : $"The file `{mutant.File}` is not there any more; the diff shows where its code went."),
             ("diff_path", _store.FilePath(_state.Id, "mutation-anew.diff")));
-        var request = ReadOnly("mutation", "mutation", prompt, MutationSchema.Placement, Guid.NewGuid().ToString()) with
+        while (true)
         {
-            ExtraDirectories = [_store.RunDir(_state.Id)],
-        };
-        return await CallAsync<MutantPlacement>(StageId.Mutation, request, ct);
+            var request = ReadOnly("mutation", "mutation", prompt, MutationSchema.Placement, Guid.NewGuid().ToString()) with
+            {
+                ExtraDirectories = [_store.RunDir(_state.Id)],
+            };
+            try
+            {
+                return await CallAsync<MutantPlacement>(StageId.Mutation, request, ct);
+            }
+            catch (LimitReachedException hit) when (!ct.IsCancellationRequested)
+            {
+                // The call gave no answer, so it is still the one attempt. Left to the run, the limit would
+                // cost the retry of every fault handed back, those still in place too: a run taken up in
+                // this stage does not try them again.
+                _pastKnownLimit = false;
+                _continueAsked = false;
+                var pause = Pause(hit.Limit);
+                await WaitForLimitAsync(pause, ct);
+                WentOn(pause);
+            }
+        }
     }
 
     // ---- Review -----------------------------------------------------------------------------

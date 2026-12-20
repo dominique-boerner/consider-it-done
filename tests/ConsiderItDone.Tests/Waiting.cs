@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Time.Testing;
 
 namespace ConsiderItDone.Tests;
 
@@ -19,6 +20,18 @@ internal static class Waiting
         while (!condition())
         {
             Assert.True(waiting.Elapsed < AtMost, $"Waited in vain for {what}.");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>Lets the time of a run go on, five minutes at a step, until something happened, as a run that waits for the limit of the plan needs.</summary>
+    public static async Task AdvanceUntilAsync(FakeTimeProvider time, Func<bool> happened)
+    {
+        var waiting = Stopwatch.StartNew();
+        while (!happened())
+        {
+            Assert.True(waiting.Elapsed < AtMost, "The run did not go on.");
+            time.Advance(TimeSpan.FromMinutes(5));
             await Task.Delay(10);
         }
     }

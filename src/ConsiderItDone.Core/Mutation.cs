@@ -105,6 +105,31 @@ public sealed class MutantPlacement
     public string Replacement { get; set; } = "";
 }
 
+/// <summary>
+/// A fault whose code the implementer's fix moved or reworded, and what came of asking the mutation
+/// tester to place it anew: a new place, that the code is gone, or, without a placement, why asking failed.
+/// </summary>
+public sealed record MutantMove(Mutant First, MutantPlacement? Placement, string? Failed = null)
+{
+    /// <summary>The fault to try: in its new place where the mutation tester gave it one, as it was first otherwise.</summary>
+    public Mutant Fault { get; } = Placement is { Gone: false } placed ? First.PlacedAnew(placed) : First;
+
+    public bool Gone => Placement is { Gone: true };
+
+    /// <summary>Whether the fault is tried: it was placed anew, and can be put in place there.</summary>
+    public bool Tried(string root) => Placement is { Gone: false } && MutationRunner.Places(root, Fault);
+
+    /// <summary>Why a fault that is not tried is not, in a sentence.</summary>
+    public string Note(string root) => Placement switch
+    {
+        { Gone: true } gone => $"The code is gone, {(Texts.OneLine(gone.Reason) is { Length: > 0 } reason ? reason : "the mutation tester gave no reason.")}",
+        null => $"Its code was not where it was, and asking the mutation tester to place it anew failed: {Failed?.TrimEnd('.')}.",
+        _ when !MutationRunner.Inside(root, Fault.File) =>
+            "Its code was not where it was, and the mutation tester placed it anew in a file outside the repository, which cid does not write.",
+        _ => "Its code was not where it was, and where the mutation tester placed it anew it was not found either.",
+    };
+}
+
 public static class MutantOutcome
 {
     public const string Killed = "killed";
