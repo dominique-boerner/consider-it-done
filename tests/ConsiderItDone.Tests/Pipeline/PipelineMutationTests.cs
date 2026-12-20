@@ -59,12 +59,9 @@ public sealed class PipelineMutationTests : PipelineTestBase
         Assert.Equal("M2", missed.Ref);
         Assert.Contains("`Trim()` changed to `TrimEnd()`", missed.Text);
 
-        // The first reviewer reads it and is told not to report it again; the implementer gets it with the first findings.
+        // It works beside the first reviewer, who is told nothing of it; the implementer gets it with the first findings.
         var reviews = agent.Calls.Where(call => call.Name == "review").ToList();
-        Assert.Contains("## Faults the tests do not notice", reviews[0].Prompt);
-        Assert.Contains("- M2 [minor] greeting.cs:2", reviews[0].Prompt);
-        Assert.DoesNotContain("M1", reviews[0].Prompt);
-        Assert.DoesNotContain("## Faults the tests do not notice", reviews[1].Prompt);
+        Assert.All(reviews, review => Assert.DoesNotContain("## Faults the tests do not notice", review.Prompt));
         var fixes = agent.Calls.Where(call => call.Name == "fix").ToList();
         Assert.Contains("- M2 [minor]", fixes[0].Prompt);
         Assert.DoesNotContain("M2", fixes[1].Prompt);

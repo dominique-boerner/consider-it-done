@@ -249,6 +249,11 @@ public sealed class PipelineResumeTests : PipelineTestBase
 
         // A hard kill skips the step that takes a fault out again: one stays in the committed code.
         File.WriteAllText(Path.Combine(state.WorktreePath, "greeting.cs"), "return \"bye\";\nreturn word.Trim();\n");
+
+        // It worked beside the first round of the review, in a second worktree, which the kill left behind as well.
+        Assert.Equal(1, saved.Stage(StageId.Review).Round);
+        var second = state.WorktreePath.TrimEnd('/', '\\') + "-mutation";
+        await new Git(state.WorktreePath).RunAsync(_ct, "worktree", "add", "--quiet", "--detach", second, "HEAD");
         var seen = new List<string>();
         var commands = new List<string>();
         var runs = TestRuns(commands);
@@ -266,6 +271,10 @@ public sealed class PipelineResumeTests : PipelineTestBase
         var mutants = JsonSerializer.Deserialize<List<Mutant>>(File.ReadAllText(_store.FilePath(state.Id, "mutation.json")), Json.Indented)!;
         Assert.Equal([("M1", "killed"), ("M2", "survived")], mutants.Select(mutant => (mutant.Id, mutant.Outcome)));
         Assert.Contains(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Note, Text: "Resumed after an interruption at mutation testing." });
+
+        // The round of the review it stopped in came again as the first, and the second worktree is gone.
+        Assert.True(File.Exists(_store.FilePath(state.Id, "review-1.json")));
+        Assert.False(Directory.Exists(second));
 
         // No fault stayed, in what was committed or in the worktree.
         Assert.Equal(CodeAsWritten, await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:greeting.cs"));

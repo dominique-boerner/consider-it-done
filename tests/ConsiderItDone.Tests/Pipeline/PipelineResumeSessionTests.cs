@@ -236,14 +236,14 @@ public sealed class PipelineResumeSessionTests : PipelineTestBase
         agent.During = null;
         await new Pipeline(_store, config, agent, new ScriptedUser(), saved, TestRuns([])).ResumeAsync(_ct);
 
-        // The first round, again: its reviewer reads what mutation testing found, and the implementer gets it with the findings.
+        // The first round, again, with mutation testing where that was cut off beside it: the implementer
+        // gets what mutation testing found with the findings of the review, in the one fix round after both.
         Assert.Null(saved.Error);
         Assert.Equal(RunStatus.Done, saved.Status);
-        var review = agent.Calls[before];
-        Assert.Equal("review", review.Name);
-        Assert.Contains("## Faults the tests do not notice", review.Prompt);
-        Assert.Contains("- M2 [minor]", review.Prompt);
-        var fix = agent.Calls.Skip(before + 1).First(call => call.Name != "review-failures");
+        var after = agent.Calls.Skip(before).ToList();
+        Assert.Equal("review", after.First(call => call.Name != "mutation").Name);
+        Assert.InRange(after.Count(call => call.Name == "mutation"), 0, 1);
+        var fix = after.First(call => call.Name is not ("review" or "review-failures" or "mutation"));
         Assert.Equal("fix", fix.Name);
         Assert.Contains("R1-1", fix.Prompt);
         Assert.Contains("- M2 [minor]", fix.Prompt);

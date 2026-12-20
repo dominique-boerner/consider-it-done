@@ -250,8 +250,67 @@ public sealed class Pipeline
     private async Task FromImplementationAsync(string requirements, Stopped? stopped, CancellationToken ct)
     {
         await ImplementAsync(requirements, ct, stopped);
-        var unnoticed = await MutateAsync(requirements, ct);
-        await FinishAsync(requirements, unnoticed, ct);
+
+        // Mutation testing works beside the first round of the review, on the change as it is
+        // once the branch was brought up to date: neither needs what the other finds.
+        _mutateBeside = true;
+        await FinishAsync(requirements, [], ct);
+    }
+
+    /// <summary>Whether mutation testing is still to come, beside the first round that reviews the whole change.</summary>
+    private bool _mutateBeside;
+
+    /// <summary>
+    /// A round of the whole review with mutation testing beside it. Where the review fails or is
+    /// stopped, mutation testing is stopped with it, and both come again when the run goes on.
+    /// </summary>
+    private async Task<(ReviewResult Review, List<Finding> Unnoticed)> ReviewBesideMutationAsync(string requirements, int round, CancellationToken ct)
+    {
+        _mutateBeside = false;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var mutation = MutateAsync(requirements, stop.Token, beside: true);
+        ReviewResult review;
+        try
+        {
+            review = await ReviewRoundAsync(requirements, round, [], ct);
+        }
+        catch
+        {
+            await stop.CancelAsync();
+            try
+            {
+                await mutation;
+            }
+            catch (Exception)
+            {
+                // What stopped the review is what the run stops for.
+            }
+
+            throw;
+        }
+
+        return (review, await mutation);
+    }
+
+    /// <summary>The second worktree of the run, in which faults are tried while the review reads the first.</summary>
+    private string MutationWorktree => _state.WorktreePath.TrimEnd('/', '\\') + "-mutation";
+
+    /// <summary>Removes the second worktree, whatever state it was left in. A folder that cannot be removed now is removed by the next tidying.</summary>
+    private async Task RemoveMutationWorktreeAsync()
+    {
+        var path = MutationWorktree;
+        if (!Directory.Exists(path)) return;
+        await _git.TryRunAsync(CancellationToken.None, "worktree", "remove", "--force", path);
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A build server may still hold a file in it.
+        }
+
+        await _git.TryRunAsync(CancellationToken.None, "worktree", "prune");
     }
 
     /// <summary>What the user writes to the run while it works.</summary>
@@ -676,8 +735,12 @@ public sealed class Pipeline
                 break;
             }
 
-            case StageId.Mutation when _state.Stage(StageId.Review).Round == 0:
+            case StageId.Mutation when _state.Stage(StageId.Review).Round == 0 || !File.Exists(_store.FilePath(_state.Id, "mutation.json")):
             {
+                // Stopped while it worked beside the first round of the review, that round comes again as well.
+                var review = _state.Stage(StageId.Review);
+                review.Round = 0;
+                review.Status = StageStatus.Pending;
                 // A fault may still be in place, where the process was killed while the tests ran
                 // with it. Everything of the implementer is committed by now.
                 await _git.RunAsync(ct, "reset", "--quiet", "--hard", "HEAD");
@@ -745,6 +808,7 @@ public sealed class Pipeline
     /// <returns>Whether a merge or rebase was undone, and whether the commit the run starts from was put back.</returns>
     private async Task<(bool Undone, bool Repaired)> TidyAsync(CancellationToken ct)
     {
+        await RemoveMutationWorktreeAsync();
         var undone = false;
         foreach (var folder in new[] { "rebase-merge", "rebase-apply" })
         {
@@ -1304,7 +1368,8 @@ public sealed class Pipeline
     /// </summary>
     /// <param name="resumed">Done again in a run taken up where it stopped in it: the round stays.</param>
     /// <returns>What the tests did not notice, as findings for the implementer.</returns>
-    private async Task<List<Finding>> MutateAsync(string requirements, CancellationToken ct, bool resumed = false)
+    /// <param name="beside">The review reads the worktree of the run meanwhile: faults are tried in a second one.</param>
+    private async Task<List<Finding>> MutateAsync(string requirements, CancellationToken ct, bool resumed = false, bool beside = false)
     {
         var mode = _config.Mutation.Trim().ToLowerInvariant();
         if (mode == MutationMode.Off || _state.Stages.All(stage => stage.Id != StageId.Mutation)) return [];
@@ -1353,13 +1418,29 @@ public sealed class Pipeline
         {
             var logs = Path.GetDirectoryName(_store.FilePath(_state.Id, Path.Combine("logs", "mutation.jsonl")))!;
             Directory.CreateDirectory(logs);
-            var runner = new MutationRunner(
-                _state.WorktreePath,
-                _config,
-                _shell,
-                line => Activity(StageId.Mutation, line),
-                (id, text) => File.AppendAllText(Path.Combine(logs, $"mutation-{id}.log"), text));
-            await runner.RunAsync(mutants, ct);
+            var root = _state.WorktreePath;
+            if (beside)
+            {
+                // The review must never read a file with a fault in it.
+                await RemoveMutationWorktreeAsync();
+                root = MutationWorktree;
+                await _git.RunAsync(ct, "worktree", "add", "--quiet", "--detach", root, "HEAD");
+            }
+
+            try
+            {
+                var runner = new MutationRunner(
+                    root,
+                    _config,
+                    _shell,
+                    line => Activity(StageId.Mutation, line),
+                    (id, text) => File.AppendAllText(Path.Combine(logs, $"mutation-{id}.log"), text));
+                await runner.RunAsync(mutants, ct);
+            }
+            finally
+            {
+                if (beside) await RemoveMutationWorktreeAsync();
+            }
         }
         else
         {
@@ -1699,6 +1780,10 @@ public sealed class Pipeline
                     Begin(StageId.Review, "the whole test suite fails");
                     review = new ReviewResult { Summary = "The whole test suite fails.", Findings = [broken] };
                     Keep(round, review);
+                }
+                else if (passedAt is null && _mutateBeside)
+                {
+                    (review, unnoticed) = await ReviewBesideMutationAsync(requirements, round, ct);
                 }
                 else review = passedAt is null
                     ? await ReviewRoundAsync(requirements, round, unnoticed, ct)
@@ -3086,11 +3171,20 @@ public sealed class Pipeline
         // Another run, or an agent of this one, found the limit of the plan reached: this one does not run
         // into it again. Nothing was asked of the agent yet, so the call is made as it was, once the limit
         // has started anew.
-        while (!_pastKnownLimit && _store.LoadUsage()?.ReachedAt(_time.GetUtcNow()) is { } known)
+        // Two agents may begin side by side: one of them waits and says so, and the other goes on with it.
+        await _limitGate.WaitAsync(ct);
+        try
         {
-            var pause = Pause(new UsageLimit(known.Name, known.ResetsAt));
-            await WaitForLimitAsync(pause, ct);
-            WentOn(pause);
+            while (!_pastKnownLimit && _store.LoadUsage()?.ReachedAt(_time.GetUtcNow()) is { } known)
+            {
+                var pause = Pause(new UsageLimit(known.Name, known.ResetsAt));
+                await WaitForLimitAsync(pause, ct);
+                WentOn(pause);
+            }
+        }
+        finally
+        {
+            _limitGate.Release();
         }
 
         var result = Picked(await _agent.RunAsync(request, line => Activity(stage, line), ct), request);
@@ -3127,6 +3221,7 @@ public sealed class Pipeline
     }
 
     private readonly Lock _costs = new();
+    private readonly SemaphoreSlim _limitGate = new(1, 1);
 
     /// <summary>What a call cost, added under a lock: two reviewers end side by side.</summary>
     private void AddCost(double cost)
