@@ -1530,7 +1530,7 @@
                                                             IsVisible="{Binding IsPrOpen}"
                                                             VerticalAlignment="Center"
                                                             ToolTip.Tip="{Binding PrLink}"
-                                                            Content="Open PR" />
+                                                            Content="{Binding OpenPrLabel}" />
                                                     <!-- Brings the pull request up to date with what was merged since, where that left it with conflicts. -->
                                                     <Button x:Name="CatchUpButton" Theme="{StaticResource Primary}" Content="Resolve conflicts" Command="{Binding CatchUp}" IsVisible="{Binding CanCatchUp}" VerticalAlignment="Center" />
                                                     <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" IsVisible="{Binding CanPublish}" VerticalAlignment="Center" />
@@ -2341,7 +2341,7 @@
                                                         </StackPanel>
                                                         <WrapPanel>
                                                             <Button Theme="{StaticResource Primary}" Content="Resolve conflicts" Command="{Binding CatchUp}" IsVisible="{Binding CanCatchUp}" Margin="0,0,8,0" />
-                                                            <Button Theme="{StaticResource Primary}" Content="Open PR" Command="{Binding OpenPr}" IsVisible="{Binding IsPrOpen}" ToolTip.Tip="{Binding PrLink}" Margin="0,0,8,0" />
+                                                            <Button Theme="{StaticResource Primary}" Content="{Binding OpenPrLabel}" Command="{Binding OpenPr}" IsVisible="{Binding IsPrOpen}" ToolTip.Tip="{Binding PrLink}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" IsVisible="{Binding CanPublish}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Resume" Command="{Binding Resume}" IsVisible="{Binding CanResume}" Margin="0,0,8,0" />
                                                             <Button Content="Retry" Command="{Binding Retry}" IsVisible="{Binding CanRetry}" Margin="0,0,8,0" />

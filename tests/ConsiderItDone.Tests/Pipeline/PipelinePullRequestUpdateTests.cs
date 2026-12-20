@@ -27,7 +27,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
         var gh = new FakeGh();
         var run = _store.Load(published.Id)!;
 
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(gh.RunAsync)).UpdateAsync(_ct);
 
         Assert.Null(run.Error);
         Assert.Equal(RunStatus.Done, run.Status);
@@ -58,7 +58,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
         var agent = new FakeAgent { PassesAtOnce = true, RequestKind = "correction" };
         var published = await PublishedAsync(git, agent);
         var run = _store.Load(published.Id)!;
-        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: new FakeGh().RunAsync);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(new FakeGh().RunAsync));
 
         // Nothing came in, so no implementer is at work to read it: it is a request of its own.
         pipeline.Say("The greeting is misspelt.");
@@ -84,7 +84,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
         var gh = new FakeGh();
         var run = _store.Load(published.Id)!;
 
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(gh.RunAsync)).UpdateAsync(_ct);
 
         // The implementer built and tested the two together and changed nothing: the change is the one reviewed.
         Assert.Null(run.Error);
@@ -129,7 +129,7 @@ public sealed class PipelinePullRequestUpdateTests : PipelineTestBase
         var gh = new FakeGh();
         var run = _store.Load(published.Id)!;
 
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(gh.RunAsync)).UpdateAsync(_ct);
 
         // The first merge fit as it was; the second did not, so the change was reviewed and written up before it went out.
         Assert.Null(run.Error);

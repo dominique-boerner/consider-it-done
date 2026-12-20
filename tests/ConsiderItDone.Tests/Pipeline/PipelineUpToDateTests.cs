@@ -21,7 +21,7 @@ public sealed class PipelineUpToDateTests : PipelineTestBase
         var gh = new FakeGh();
         var run = _store.Load(published.Id)!;
 
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(gh.RunAsync)).UpdateAsync(_ct);
 
         Assert.Equal(RunStatus.Done, run.Status);
         Assert.Equal(before, agent.Calls.Count);
@@ -53,7 +53,7 @@ public sealed class PipelineUpToDateTests : PipelineTestBase
         var gh = new FakeGh();
         var run = _store.Load(published.Id)!;
 
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: gh.RunAsync).UpdateAsync(_ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(gh.RunAsync)).UpdateAsync(_ct);
 
         // It failed, and nothing went to the pull request.
         Assert.Equal(RunStatus.Failed, run.Status);
@@ -61,7 +61,7 @@ public sealed class PipelineUpToDateTests : PipelineTestBase
         Assert.Equal(pushed, await Remote().LineAsync(_ct, "rev-parse", run.Branch));
 
         var saved = _store.Load(run.Id)!;
-        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved, gh: gh.RunAsync).ResumeAsync(_ct);
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), saved, forges: new Forges(gh.RunAsync)).ResumeAsync(_ct);
 
         // The merge left halfway was undone and done again, and what came of it went to the pull request.
         Assert.Null(saved.Error);
@@ -86,7 +86,7 @@ public sealed class PipelineUpToDateTests : PipelineTestBase
         var run = _store.Load(published.Id)!;
 
         var refused = await Assert.ThrowsAsync<PipelineException>(
-            () => new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, gh: new FakeGh { State = state }.RunAsync).UpdateAsync(_ct));
+            () => new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), run, forges: new Forges(new FakeGh { State = state }.RunAsync)).UpdateAsync(_ct));
 
         // Nothing of the run changed: it is done as it was, and nothing was asked of an agent.
         Assert.Equal(said, refused.Message);
@@ -118,7 +118,7 @@ public sealed class PipelineUpToDateTests : PipelineTestBase
             0,
             """[{"url":"https://github.com/o/r/pull/1","mergeable":"CONFLICTING"},{"url":"https://github.com/o/r/pull/2","mergeable":"MERGEABLE"},{"url":"https://github.com/o/r/pull/3","mergeable":"UNKNOWN"}]""",
             ""));
-        var open = await PullRequests.OpenAsync(_repo, _ct, gh);
+        var open = await PullRequests.OpenAsync(_repo, new CidConfig(), _ct, new Forges(gh));
 
         Assert.NotNull(open);
         Assert.Equal(Mergeable.Conflicting, open["https://github.com/o/r/pull/1"]);
@@ -126,8 +126,8 @@ public sealed class PipelineUpToDateTests : PipelineTestBase
         Assert.Equal(Mergeable.Unknown, open["https://github.com/o/r/pull/3"]);
 
         // Without gh, or where it fails, nothing is known, and nothing is taken for a conflict.
-        Assert.Null(await PullRequests.OpenAsync(_repo, _ct, (_, _, _) => throw new PipelineException("'gh' was not found. Is it installed and on the PATH?")));
-        Assert.Null(await PullRequests.OpenAsync(_repo, _ct, (_, _, _) => Task.FromResult(new ProcResult(1, "", "not logged in"))));
-        Assert.Null(await PullRequests.StatusAsync(PrUrl, _repo, _ct, (_, _, _) => Task.FromResult(new ProcResult(1, "", "not logged in"))));
+        Assert.Null(await PullRequests.OpenAsync(_repo, new CidConfig(), _ct, new Forges((_, _, _) => throw new PipelineException("'gh' was not found. Is it installed and on the PATH?"))));
+        Assert.Null(await PullRequests.OpenAsync(_repo, new CidConfig(), _ct, new Forges((_, _, _) => Task.FromResult(new ProcResult(1, "", "not logged in")))));
+        Assert.Null(await PullRequests.StatusAsync(PrUrl, _repo, _ct, new Forges((_, _, _) => Task.FromResult(new ProcResult(1, "", "not logged in")))));
     }
 }

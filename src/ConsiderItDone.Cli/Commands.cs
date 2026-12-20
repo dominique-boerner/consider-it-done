@@ -488,12 +488,16 @@ public static class Commands
         {
             var root = TryRoot() ?? throw new PipelineException("--all means the runs of the repository of the current folder, and this folder is in none.");
             var mine = store.List().Where(run => run is { Status: RunStatus.Done, PrUrl: not null } && RunStats.SamePath(run.RepoPath, root)).ToList();
-            if (mine.Count == 0) return Print("No run here has a pull request open.");
+            var settings = CidConfig.Load(store, root);
+            Forges.KindNamed(settings.Forge);
+            var kind = await KindOfAsync(root, settings);
+            var (noun, host, tool) = (PullRequests.Noun(kind), kind == ForgeKind.GitLab ? "GitLab" : "GitHub", kind == ForgeKind.GitLab ? "glab" : "gh");
+            if (mine.Count == 0) return Print($"No run here has a {noun} open.");
 
-            var open = await AnsiConsole.Status().StartAsync("Asking GitHub how the pull requests stand…", _ => PullRequests.OpenAsync(root, default));
-            if (open is null) return Print("gh could not say how the pull requests stand. Name a run to bring it up to date anyway.", 1);
+            var open = await AnsiConsole.Status().StartAsync($"Asking {host} how the {noun}s stand…", _ => PullRequests.OpenAsync(root, settings, default));
+            if (open is null) return Print($"{tool} could not say how the {noun}s stand. Name a run to bring it up to date anyway.", 1);
             runs = mine.Where(run => open.TryGetValue(run.PrUrl!, out var mergeable) && mergeable == Mergeable.Conflicting).ToList();
-            if (runs.Count == 0) return Print("No pull request of a run here has conflicts.");
+            if (runs.Count == 0) return Print($"No {noun} of a run here has conflicts.");
         }
         else
         {
@@ -519,6 +523,19 @@ public static class Commands
         }
 
         return 0;
+    }
+
+    /// <summary>Where a repository is hosted, for the words said of it; GitHub where that cannot be told.</summary>
+    private static async Task<ForgeKind> KindOfAsync(string root, CidConfig config)
+    {
+        try
+        {
+            return (await Forges.Installed.OfRepositoryAsync(root, config, default)).Kind;
+        }
+        catch (PipelineException)
+        {
+            return ForgeKind.GitHub;
+        }
     }
 
     /// <returns>Null when the user would rather not start.</returns>
@@ -708,7 +725,7 @@ public static class Commands
     {
         var store = new RunStore();
         var run = Find(store, args.FirstOrDefault());
-        if (run.PrUrl is not null) return Print($"This run already has a pull request: {run.PrUrl}");
+        if (run.PrUrl is not null) return Print($"This run already has a {PullRequests.Noun(run.PrUrl)}: {run.PrUrl}");
 
         var body = store.FilePath(run.Id, "pr.md");
         if (run.PrTitle is null || !File.Exists(body)) return Print("This run did not get as far as a pull request text.", 1);

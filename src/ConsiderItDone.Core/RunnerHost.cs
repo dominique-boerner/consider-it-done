@@ -23,7 +23,7 @@ public sealed class RunnerHost(
     string version,
     QueueClient? queue = null,
     string by = "",
-    GhRunner? gh = null,
+    Forges? forges = null,
     HttpClient? http = null,
     TimeProvider? time = null)
 {
@@ -488,7 +488,7 @@ public sealed class RunnerHost(
         var config = CidConfig.Load(store, done.RepoPath);
         var state = store.Load(done.Id) ?? done;
         // What stands in the way is said before the run is shown at work.
-        await Pipeline.CheckUpdateAsync(state, CancellationToken.None, gh);
+        await Pipeline.CheckUpdateAsync(state, CancellationToken.None, forges);
         var (pipeline, hosted) = Host(config, state);
         hosted.Work = Ended(Task.Run(() => pipeline.UpdateAsync(hosted.Cancel.Token)));
     }
@@ -497,7 +497,7 @@ public sealed class RunnerHost(
     {
         var config = CidConfig.Load(store, kept.RepoPath);
         var state = store.Load(kept.Id) ?? kept;
-        await Publisher.PublishLaterAsync(store, config, state, _ => { }, CancellationToken.None, Queue(config, state));
+        await Publisher.PublishLaterAsync(store, config, state, _ => { }, CancellationToken.None, Queue(config, state), forges);
         lock (_gate) _runs.Remove(state.Id); // The disk has it as it is now.
     }
 
@@ -531,7 +531,7 @@ public sealed class RunnerHost(
     private (Pipeline Pipeline, Hosted Hosted) Host(CidConfig config, RunState state)
     {
         var hosted = new Hosted(state);
-        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, hosted), state, gh: gh, queue: Queue(config, state));
+        var pipeline = new Pipeline(store, config, agents(config), new Interaction(this, hosted), state, forges: forges, queue: Queue(config, state));
         pipeline.Changed += _ => Wake();
         hosted.Pipeline = pipeline;
         lock (_gate) _runs[state.Id] = hosted;

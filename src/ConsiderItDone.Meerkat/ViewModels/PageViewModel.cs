@@ -897,7 +897,11 @@ public sealed class PageViewModel : Observable
             if (_caughtUp.TryGetValue(run.Id, out var since) && since >= asked) continue;
             var pulls = open.FirstOrDefault(repository => Same(repository.Key, run.State.RepoPath)).Value;
             if (pulls is null) continue;
-            var conflicts = pulls.TryGetValue(run.PrUrl, out var mergeable) && mergeable == Mergeable.Conflicting;
+            var listed = pulls.TryGetValue(run.PrUrl, out var mergeable);
+
+            // GitLab checks a merge request anew when it is asked, and says meanwhile that it is checking: what it said before holds until it knows.
+            if (listed && mergeable == Mergeable.Unknown && PullRequests.KindOf(run.PrUrl) == ForgeKind.GitLab) continue;
+            var conflicts = listed && mergeable == Mergeable.Conflicting;
             if (run.HasConflicts == conflicts) continue;
             run.HasConflicts = conflicts;
             changed = true;
@@ -961,7 +965,7 @@ public sealed class PageViewModel : Observable
             {
                 var config = CidConfig.Load(_store, state.RepoPath);
                 var queue = state.Queue is { } link ? QueueClient.To(link.Server, config, _http) : null;
-                await Publisher.PublishLaterAsync(_store, config, state, _ => { }, CancellationToken.None, queue);
+                await Publisher.PublishLaterAsync(_store, config, state, _ => { }, CancellationToken.None, queue, _host.Forges);
             });
         }
         catch (PipelineException e)

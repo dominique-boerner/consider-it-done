@@ -107,6 +107,21 @@ public abstract class PipelineTestBase : IDisposable
         return await git.LineAsync(_ct, "rev-parse", "HEAD");
     }
 
+    /// <summary>
+    /// Gives the repository a remote on a server, as a clone from GitLab or GitHub has it: git is told
+    /// where it really is, a folder beside the repository.
+    /// </summary>
+    protected async Task<Git> WithGitLabRemoteAsync(string address = "https://gitlab.example.com/team/repo.git")
+    {
+        var git = new Git(_repo);
+        var bare = Path.Combine(_root, "remote.git");
+        await git.RunAsync(_ct, "clone", "-q", "--bare", _repo, bare);
+        await git.RunAsync(_ct, "remote", "add", "origin", address);
+        await git.RunAsync(_ct, "config", $"url.{bare.Replace('\\', '/')}.insteadOf", address);
+        await git.RunAsync(_ct, "fetch", "-q", "origin");
+        return git;
+    }
+
     protected const string PrUrl = "https://github.com/example/repo/pull/1";
 
     /// <summary>A run that is done, whose branch was pushed and its pull request opened, as on the user's word.</summary>
@@ -374,7 +389,7 @@ public abstract class PipelineTestBase : IDisposable
         }
     }
 
-    /// <summary>Plays gh for a pull request that is open: says how it stands, and takes its new text.</summary>
+    /// <summary>Plays gh for a pull request: opens it, says how it stands, and takes its new text.</summary>
     protected sealed class FakeGh
     {
         public string State { get; init; } = "OPEN";
@@ -382,14 +397,60 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The first two words of each call, such as "pr view".</summary>
         public List<string> Calls { get; } = [];
 
+        /// <summary>The arguments of each call that opened a pull request.</summary>
+        public List<IReadOnlyList<string>> Created { get; } = [];
+
         public Task<ProcResult> RunAsync(IReadOnlyList<string> args, string directory, CancellationToken ct)
         {
             Calls.Add(string.Join(' ', args.Take(2)));
+            if (args is ["pr", "create", ..]) Created.Add(args);
             return Task.FromResult(args switch
             {
                 ["pr", "view", PrUrl, ..] => new ProcResult(0, $$"""{"state":"{{State}}","mergeable":"CONFLICTING"}""", ""),
                 ["pr", "edit", PrUrl, ..] => new ProcResult(0, "", ""),
+                ["pr", "create", ..] => new ProcResult(0, "https://github.com/example/repo/pull/2\n", ""),
                 _ => new ProcResult(1, "", $"unexpected: gh {string.Join(' ', args)}"),
+            });
+        }
+    }
+
+    /// <summary>Plays glab for one project on GitLab, team/repo: opens its merge request, says how it stands, and takes its new text.</summary>
+    protected sealed class FakeGlab
+    {
+        /// <summary>The merge request it opens on gitlab.example.com; on another host, the same on that host.</summary>
+        public const string Url = "https://gitlab.example.com/team/repo/-/merge_requests/1";
+
+        public string State { get; set; } = "opened";
+        public bool HasConflicts { get; set; }
+        public string DetailedStatus { get; set; } = "mergeable";
+
+        /// <summary>What it answers as the address of the merge request it opened, where that is not its own: what a server one cannot trust would say.</summary>
+        public string? WebUrl { get; set; }
+
+        /// <summary>Each call: its method, where it went, and what it sent, read while the call ran.</summary>
+        public List<(string Method, string Endpoint, string Hostname, string Body)> Calls { get; } = [];
+
+        public Task<ProcResult> RunAsync(IReadOnlyList<string> args, string directory, CancellationToken ct)
+        {
+            if (args is not ["api", var endpoint, "--hostname", var hostname, ..])
+                return Task.FromResult(new ProcResult(1, "", $"unexpected: glab {string.Join(' ', args)}"));
+
+            string? After(string flag) => args.ToList().IndexOf(flag) is >= 0 and var at && at + 1 < args.Count ? args[at + 1] : null;
+            var method = After("--method") ?? "GET";
+            var body = After("--input") is { } input ? File.ReadAllText(input) : "";
+            lock (Calls) Calls.Add((method, endpoint, hostname, body));
+
+            var url = $"https://{hostname}/team/repo/-/merge_requests/1";
+            var request = $$"""{"iid":1,"web_url":"{{url}}","state":"{{State}}","has_conflicts":{{(HasConflicts ? "true" : "false")}},"detailed_merge_status":"{{DetailedStatus}}"}""";
+            return Task.FromResult((method, endpoint) switch
+            {
+                ("GET", "projects/team%2Frepo") => new ProcResult(0, """{"default_branch":"main"}""", ""),
+                ("POST", "projects/team%2Frepo/merge_requests") => new ProcResult(0, JsonSerializer.Serialize(new Dictionary<string, object> { ["iid"] = 1, ["web_url"] = WebUrl ?? url }), ""),
+                ("PUT", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, "{}", ""),
+                ("GET", "projects/team%2Frepo/merge_requests/1") => new ProcResult(0, request, ""),
+                ("GET", "projects/team%2Frepo/merge_requests?state=opened&per_page=100&with_merge_status_recheck=true") =>
+                    new ProcResult(0, State == "opened" ? $"[{request}]" : "[]", ""),
+                _ => new ProcResult(1, "", $"unexpected: glab {string.Join(' ', args)}"),
             });
         }
     }

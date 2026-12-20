@@ -143,7 +143,20 @@ public sealed class CidConfig
 
     /// <summary>What the implementer may never do. Publishing stays with the user.</summary>
     public List<string> ImplementerDeniedTools { get; set; } =
-        ["Bash(git push *)", "Bash(gh *)", "PowerShell(git push *)", "PowerShell(gh *)"];
+        ["Bash(git push *)", "Bash(gh *)", "Bash(glab *)", "PowerShell(git push *)", "PowerShell(gh *)", "PowerShell(glab *)"];
+
+    /// <summary>
+    /// The GitLab servers of one's own, by their host, such as <c>gitlab.example.com</c>: a
+    /// repository whose remote is on one of them gets merge requests, through glab. gitlab.com
+    /// needs no entry. It only says which tool speaks to the host of the remote, never which host.
+    /// </summary>
+    public List<string> GitlabHosts { get; set; } = [];
+
+    /// <summary>
+    /// Where the repository is hosted, where the address of its remote does not tell: "github" or
+    /// "gitlab". Empty goes by the address and <see cref="GitlabHosts"/>.
+    /// </summary>
+    public string Forge { get; set; } = "";
 
     /// <summary>
     /// The address of the queue the user takes tasks from, such as <c>https://queue.example.com</c>;

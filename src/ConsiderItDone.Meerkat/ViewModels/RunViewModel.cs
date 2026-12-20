@@ -114,7 +114,7 @@ public sealed partial class StageRow : Observable
         left = status == StageStatus.Done ? left : 0;
 
         // Of the address of a pull request its number is enough.
-        detail = PullRequestNumber().Match(detail) is { Success: true } pull ? $"#{pull.Groups[1].Value}" : detail;
+        detail = PullRequestNumber().IsMatch(detail) ? PullRequests.Reference(detail) ?? detail : detail;
         var duration = Durations.Text(frozen ? stage.Seconds : stage.Elapsed);
         var mark = status switch
         {
@@ -741,11 +741,15 @@ public sealed partial class RunViewModel : Observable
         get => _prUrl;
         private set
         {
-            if (Set(ref _prUrl, value)) Raise(nameof(HasPrUrl), nameof(PrLink), nameof(IsPrOpen), nameof(IsPrNotOpen));
+            if (Set(ref _prUrl, value)) Raise(nameof(HasPrUrl), nameof(PrLink), nameof(IsPrOpen), nameof(IsPrNotOpen), nameof(OpenPrLabel));
         }
     }
 
     public bool HasPrUrl => PrUrl.Length > 0;
+
+    /// <summary>What the buttons that open the request say: "Open PR", or "Open MR" on GitLab.</summary>
+    public string OpenPrLabel => $"Open {PullRequests.Short(PrUrl)}";
+
     public string PrLink => PrUrl.Replace("https://", "", StringComparison.Ordinal);
 
     public string Cost
@@ -936,7 +940,7 @@ public sealed partial class RunViewModel : Observable
                 null,
                 0),
             _ when ShowsConflicts => (
-                "Pull request",
+                Capitalised(PullRequests.Noun(PrUrl)),
                 $"{PrName()} has conflicts with {_state.BaseBranch} · Resolve conflicts brings it up to date",
                 StageMark.Alert,
                 null,
@@ -1009,7 +1013,7 @@ public sealed partial class RunViewModel : Observable
     /// <summary>What came of a run that is done: its last word, where that was said, and where the result is.</summary>
     private (string, string, StageMark, string?, int) Finished(ChatEntry? last)
     {
-        var facts = PullRequest().Match(PrUrl) is { Success: true } pull ? $"PR #{pull.Groups[1].Value} open"
+        var facts = PullRequests.Name(PrUrl) is { } pull ? $"{pull} open"
             : _state.IsAnswer ? "nothing changed"
             : "kept local";
         if (_state.FilesChanged > 0) facts += $" · {Plural(_state.FilesChanged, "file")}";
@@ -1218,7 +1222,7 @@ public sealed partial class RunViewModel : Observable
     private string OutcomeFacts()
     {
         var parts = new List<string>();
-        if (PullRequest().Match(PrUrl) is { Success: true } pull) parts.Add($"PR #{pull.Groups[1].Value} open");
+        if (PullRequests.Name(PrUrl) is { } pull) parts.Add($"{pull} open");
         else if (Kind == RunKind.Done) parts.Add(_state.IsAnswer ? "nothing changed" : "kept local");
         if (_state.FilesChanged > 0) parts.Add($"{_state.FilesChanged} file{(_state.FilesChanged == 1 ? "" : "s")}");
         if (_deviations > 0) parts.Add($"{_deviations} deviation{(_deviations == 1 ? "" : "s")}");
@@ -1227,8 +1231,8 @@ public sealed partial class RunViewModel : Observable
     }
 
     /// <summary>What came out of a run that is done, in a sentence: what the checks found, and where the result is.</summary>
-    /// <summary>"PR #7", or "The pull request" where its address has no number.</summary>
-    private string PrName() => PullRequest().Match(PrUrl) is { Success: true } pull ? $"PR #{pull.Groups[1].Value}" : "The pull request";
+    /// <summary>"PR #7", "MR !7" on GitLab, or "The pull request" where its address has no number.</summary>
+    private string PrName() => PullRequests.Name(PrUrl) ?? $"The {PullRequests.Noun(PrUrl)}";
 
     private string Summary()
     {
@@ -1237,7 +1241,7 @@ public sealed partial class RunViewModel : Observable
             parts.Add($"mutation testing: {mutation}");
         if (_state.Stages.FirstOrDefault(stage => stage.Id == StageId.Review) is { Detail: { Length: > 0 } review })
             parts.Add($"review: {review}");
-        parts.Add(PullRequest().Match(PrUrl) is { Success: true } pull ? $"pull request #{pull.Groups[1].Value} is open" : $"kept local on {_state.Branch}");
+        parts.Add(PullRequests.Reference(PrUrl) is { } pull ? $"{PullRequests.Noun(PrUrl)} {pull} is open" : $"kept local on {_state.Branch}");
         var text = string.Join("; ", parts);
         return char.ToUpperInvariant(text[0]) + text[1..] + ".";
     }
@@ -1289,7 +1293,7 @@ public sealed partial class RunViewModel : Observable
             _ when WaitsForLimit => "Waiting for the usage limit",
             RunKind.Running => currentName,
             RunKind.Waiting => "Waits for you",
-            RunKind.Done => HasPrUrl ? "Pull request open" : _state.IsAnswer ? "Answered" : "Done",
+            RunKind.Done => HasPrUrl ? $"{Capitalised(PullRequests.Noun(PrUrl))} open" : _state.IsAnswer ? "Answered" : "Done",
             RunKind.Aborted => "Aborted",
             RunKind.Interrupted => "Interrupted",
             _ => "Failed",
@@ -1301,7 +1305,7 @@ public sealed partial class RunViewModel : Observable
             RunKind.Running when _state.Stages.IndexOf(current) is >= 0 and var at => Stages[at].Caption,
             RunKind.Waiting => $"Waits for you · {currentName}",
             RunKind.Done when ShowsConflicts => $"{PrName()} · conflicts",
-            RunKind.Done when PullRequest().Match(PrUrl) is { Success: true } pull => $"Done · PR #{pull.Groups[1].Value}",
+            RunKind.Done when PullRequests.Name(PrUrl) is { } pull => $"Done · {pull}",
             RunKind.Running or RunKind.Done => StatusLabel,
             _ => StatusText,
         };
@@ -1325,7 +1329,7 @@ public sealed partial class RunViewModel : Observable
             RunKind.Done when ShowsConflicts =>
                 $"{PrName()} has conflicts with {_state.BaseBranch}: what was merged there since it was opened changes the same lines, "
                 + "so it cannot be merged as it stands. Resolve conflicts has the implementer merge that in and resolve them; where that "
-                + $"changes the change, the review and the report follow again, and the pull request gets the new commits.\n\n{Summary()}",
+                + $"changes the change, the review and the report follow again, and the {PullRequests.Noun(PrUrl)} gets the new commits.\n\n{Summary()}",
             RunKind.Done => Summary(),
             RunKind.Aborted => $"The run was aborted. Its branch {_state.Branch} keeps what was committed.",
             RunKind.Failed or RunKind.Interrupted when MessageIsBad => Message,
@@ -1341,7 +1345,7 @@ public sealed partial class RunViewModel : Observable
     private string Meta()
     {
         var parts = new List<string>();
-        if (PullRequest().Match(PrUrl) is { Success: true } pull) parts.Add($"#{pull.Groups[1].Value}");
+        if (PullRequests.Reference(PrUrl) is { } pull) parts.Add(pull);
         if (Closes().Match(PrBody) is { Success: true } closes) parts.Add($"{closes.Groups[1].Value} #{closes.Groups[2].Value}");
         if (_state.Commits > 0)
             parts.Add($"{_state.Commits} commit{(_state.Commits == 1 ? "" : "s")} {_state.HeadCommit}".TrimEnd());
@@ -1364,9 +1368,6 @@ public sealed partial class RunViewModel : Observable
     }
 
     private static DateTime Stamp(string path) => File.Exists(path) ? File.GetLastWriteTimeUtc(path) : default;
-
-    [GeneratedRegex(@"/(?:pull|merge_requests)/(\d+)/?$")]
-    private static partial Regex PullRequest();
 
     [GeneratedRegex(@"\b(Closes|Fixes|Resolves) #(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex Closes();

@@ -31,23 +31,23 @@ public sealed class Pipeline
     private readonly Prompts _prompts;
     private readonly Git _git;
     private readonly ShellRunner _shell;
-    private readonly GhRunner _gh;
+    private readonly Forges _forges;
     private readonly QueueClient? _queue;
     private DateTimeOffset _lastSave;
 
     /// <param name="shell">Runs the commands of the configuration; the shell of the system where none is given.</param>
-    /// <param name="gh">Runs gh for a pull request that is open; gh as it is installed where none is given.</param>
+    /// <param name="forges">The tools that speak to the host of the pull request; those installed where none are given.</param>
     /// <param name="queue">
     /// The queue a run of one of its tasks tells how it ended; where none is given, the one the
     /// task came from, with the token of the configuration.
     /// </param>
     public Pipeline(
-        RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null, GhRunner? gh = null,
+        RunStore store, CidConfig config, IAgentRunner agent, IRunInteraction ui, RunState state, ShellRunner? shell = null, Forges? forges = null,
         QueueClient? queue = null, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
         _shell = shell ?? Shell.RunAsync;
-        _gh = gh ?? PullRequests.Gh;
+        _forges = forges ?? Forges.Installed;
         _queue = queue;
         _store = store;
         _config = config;
@@ -84,6 +84,8 @@ public sealed class Pipeline
             throw new PipelineException(
                 "\"mutation\" is \"measured\", which runs the tests, and \"mutation_test\" does not say how. "
                 + "Set it to the command that runs one test, such as \"dotnet test {module} --filter {test}\", or set \"mutation\" to \"estimated\".");
+
+        Forges.KindNamed(config.Forge);
 
         var here = new Git(directory);
         var root = Path.GetFullPath(await here.LineAsync(ct, "rev-parse", "--show-toplevel"));
@@ -348,7 +350,7 @@ public sealed class Pipeline
     /// </exception>
     public async Task UpdateAsync(CancellationToken ct)
     {
-        await CheckUpdateAsync(_state, ct, _gh);
+        await CheckUpdateAsync(_state, ct, _forges);
         await WorkAsync(() => UpdateWorkAsync(ct), ct);
     }
 
@@ -357,7 +359,7 @@ public sealed class Pipeline
     /// asks before it shows the run at work.
     /// </summary>
     /// <exception cref="PipelineException">The run has no pull request, is not done, or its pull request was merged or closed.</exception>
-    public static async Task CheckUpdateAsync(RunState state, CancellationToken ct, GhRunner? gh = null)
+    public static async Task CheckUpdateAsync(RunState state, CancellationToken ct, Forges? forges = null)
     {
         if (state.PrUrl is null) throw new PipelineException("This run has no pull request to bring up to date.");
         if (state.Status != RunStatus.Done)
@@ -370,9 +372,9 @@ public sealed class Pipeline
             });
         }
 
-        // A pull request that was merged or closed is past changing. Where gh cannot tell, the push says.
-        if (await PullRequests.StatusAsync(state.PrUrl, state.RepoPath, ct, gh) is { IsOpen: false } status)
-            throw new PipelineException($"The pull request was {status.State.ToLowerInvariant()}: there is nothing to bring up to date.");
+        // A pull request that was merged or closed is past changing. Where its host cannot be asked, the push says.
+        if (await PullRequests.StatusAsync(state.PrUrl, state.RepoPath, ct, forges) is { IsOpen: false } status)
+            throw new PipelineException($"The {PullRequests.Noun(state.PrUrl)} was {status.State.ToLowerInvariant()}: there is nothing to bring up to date.");
     }
 
     private async Task UpdateWorkAsync(CancellationToken ct)
@@ -2381,9 +2383,9 @@ public sealed class Pipeline
         {
             // The pull request was opened on the user's word before; what they asked for since belongs in it.
             if (await CatchUpAsync(ct) == CatchUp.Changed) return ReviewAgain();
-            await Publisher.UpdateAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct, _gh);
+            await Publisher.UpdateAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct, _forges);
             Journal(StageId.Publish, JournalKind.Note, $"Pushed the new commits to {_state.PrUrl} and updated its text.");
-            Chat(StageId.Publish, ChatKind.Note, "Pushed the new commits to the pull request and updated its text.");
+            Chat(StageId.Publish, ChatKind.Note, $"Pushed the new commits to the {PullRequests.Noun(_state.PrUrl)} and updated its text.");
             End(StageId.Publish, StageStatus.Done, _state.PrUrl);
             return true;
         }
@@ -2411,7 +2413,7 @@ public sealed class Pipeline
 
         // The user may have taken a while to decide, and the remote moved on meanwhile.
         if (await CatchUpAsync(ct) == CatchUp.Changed) return ReviewAgain();
-        _state.PrUrl = await Publisher.PublishAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct);
+        _state.PrUrl = await Publisher.PublishAsync(_store, _config, _state, line => Activity(StageId.Publish, line), ct, _forges);
         Journal(StageId.Publish, JournalKind.Human, $"{Texts.PushedAndOpened}{_state.PrUrl}.");
         Chat(StageId.Publish, ChatKind.Note, $"Pushed and opened {_state.PrUrl}.");
         End(StageId.Publish, StageStatus.Done, _state.PrUrl);
@@ -2988,133 +2990,6 @@ public sealed class Pipeline
         if (cutShort && !result.EndsWith('-') && result.LastIndexOf('-') is > 12 and var cut) result = result[..cut];
         result = result.Trim('-');
         return result.Length == 0 ? "task" : result;
-    }
-}
-
-/// <summary>Pushes the branch of a run and opens its pull request. Only ever called on the user's word.</summary>
-public static class Publisher
-{
-    /// <summary>
-    /// Publishes a run that was kept local when it ended, and writes down that it happened. A run
-    /// of a task of the queue tells the queue the pull request it has now.
-    /// </summary>
-    /// <param name="queue">The queue to tell; the one the task came from where none is given.</param>
-    /// <returns>The address of the pull request, and what the run wrote of telling the queue, null where it told it nothing.</returns>
-    public static async Task<(string Url, string? QueueTold)> PublishLaterAsync(
-        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct, QueueClient? queue = null)
-    {
-        var url = await PublishAsync(store, config, state, onActivity, ct);
-        return (url, await PublishedAsync(store, config, state, url, queue));
-    }
-
-    /// <summary>
-    /// Writes down that a run kept local when it ended was published with the pull request given;
-    /// a run of a task of the queue tells the queue.
-    /// </summary>
-    /// <param name="queue">The queue to tell; the one the task came from where none is given.</param>
-    /// <returns>What the run wrote of telling the queue; null where it told it nothing.</returns>
-    public static async Task<string?> PublishedAsync(RunStore store, CidConfig config, RunState state, string prUrl, QueueClient? queue = null)
-    {
-        state.PrUrl = prUrl;
-        var stage = state.Stage(StageId.Publish);
-        stage.Status = StageStatus.Done;
-        stage.Detail = state.PrUrl;
-        store.Save(state);
-        store.AppendJournal(state.Id, new JournalEntry
-        {
-            Time = DateTimeOffset.Now,
-            Stage = StageId.Publish,
-            Kind = JournalKind.Human,
-            Text = $"{Texts.PushedAndOpened}{state.PrUrl}.",
-        });
-        return await QueueReport.TellAsync(store, config, state, queue);
-    }
-
-    /// <returns>The address of the pull request.</returns>
-    public static async Task<string> PublishAsync(
-        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct)
-    {
-        var bodyPath = store.FilePath(state.Id, "pr.md");
-        if (state.PrTitle is null || !File.Exists(bodyPath))
-            throw new PipelineException("This run has no pull request text yet.");
-
-        var directory = Directory.Exists(state.WorktreePath) ? state.WorktreePath : state.RepoPath;
-        var git = new Git(directory);
-
-        onActivity($"git push {config.Remote} {state.Branch}");
-        await git.RunAsync(ct, "push", "-u", config.Remote, state.Branch);
-        bodyPath = await WithPicturesAsync(store, config, state, git, bodyPath, onActivity, ct);
-
-        List<string> args = ["pr", "create", "--head", state.Branch, "--title", state.PrTitle, "--body-file", bodyPath];
-        if (state.BaseBranch.Length > 0
-            && (await git.LineAsync(ct, "ls-remote", "--heads", config.Remote, state.BaseBranch)).Length > 0)
-        {
-            args.AddRange(["--base", state.BaseBranch]);
-        }
-
-        onActivity("gh pr create");
-        var result = await Proc.RunAsync("gh", args, directory, ct);
-        if (result.Code != 0)
-            throw new PipelineException($"The branch is pushed, but gh pr create failed: {result.Err.Trim()}");
-
-        var url = result.Out
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .LastOrDefault(line => line.StartsWith("http", StringComparison.Ordinal)) ?? result.Out.Trim();
-
-        await Worktrees.RemoveAsync(state, ct);
-        return url;
-    }
-
-    /// <summary>
-    /// The text of the pull request with the pictures shown in it, where the remote is on GitHub and
-    /// they could be pushed; else the text as the report wrote it, which names them. A push that
-    /// fails does not stop the pull request: it is said, and the pictures stay named.
-    /// </summary>
-    /// <returns>The file that holds the text to send.</returns>
-    private static async Task<string> WithPicturesAsync(
-        RunStore store, CidConfig config, RunState state, Git git, string bodyPath, Action<string> onActivity, CancellationToken ct)
-    {
-        var (pictures, _) = Pictures.Read(store, state.Id);
-        var body = await File.ReadAllTextAsync(bodyPath, ct);
-        var named = Pictures.Section(pictures);
-        if (!config.PrPictures || named.Length == 0 || !body.Contains(named, StringComparison.Ordinal)) return bodyPath;
-        try
-        {
-            if (await Pictures.GitHubRepositoryAsync(git, config.Remote, ct) is not { } repository) return bodyPath;
-            onActivity($"git push {config.Remote} {Pictures.Branch}");
-            var addresses = await Pictures.PushAsync(git, config.Remote, repository, state.Id, pictures, ct);
-            var sent = store.FilePath(state.Id, "pr-sent.md");
-            await File.WriteAllTextAsync(sent, body.Replace(named, Pictures.Section(pictures, addresses), StringComparison.Ordinal), ct);
-            return sent;
-        }
-        catch (PipelineException e)
-        {
-            onActivity(e.Message);
-            return bodyPath;
-        }
-    }
-
-    /// <summary>
-    /// Pushes what a run added to a pull request that is open already, and gives the pull request
-    /// the text written for it now. The user opened it; what they asked for since belongs in it.
-    /// </summary>
-    /// <param name="gh">Runs gh; gh as it is installed where none is given.</param>
-    public static async Task UpdateAsync(
-        RunStore store, CidConfig config, RunState state, Action<string> onActivity, CancellationToken ct, GhRunner? gh = null)
-    {
-        var bodyPath = store.FilePath(state.Id, "pr.md");
-        var directory = Directory.Exists(state.WorktreePath) ? state.WorktreePath : state.RepoPath;
-        var git = new Git(directory);
-
-        onActivity($"git push {config.Remote} {state.Branch}");
-        await git.RunAsync(ct, "push", config.Remote, state.Branch);
-
-        if (state.PrUrl is null || state.PrTitle is null || !File.Exists(bodyPath)) return;
-        bodyPath = await WithPicturesAsync(store, config, state, git, bodyPath, onActivity, ct);
-        onActivity("gh pr edit");
-        var result = await (gh ?? PullRequests.Gh)(["pr", "edit", state.PrUrl, "--title", state.PrTitle, "--body-file", bodyPath], directory, ct);
-        if (result.Code != 0)
-            throw new PipelineException($"The new commits are pushed, but gh pr edit failed: {result.Err.Trim()}");
     }
 }
 
