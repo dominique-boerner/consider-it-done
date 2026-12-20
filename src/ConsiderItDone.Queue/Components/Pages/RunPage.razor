@@ -166,12 +166,12 @@
         if (run.Interrupted || state.Status is RunStatus.Interrupted or RunStatus.Failed)
         {
             yield return (RunCommand.Resume, "Resume", "primary");
-            yield return (RunCommand.Retry, "Retry", "");
+            yield return (RunCommand.Retry, "Start anew", "");
             if (state.Status != RunStatus.Failed) yield return (RunCommand.Abort, "End it", "danger");
         }
         else if (state.Status == RunStatus.Aborted)
         {
-            yield return (RunCommand.Retry, "Retry", "");
+            yield return (RunCommand.Retry, "Start anew", "");
         }
         else if (state.Status == RunStatus.Done)
         {

@@ -234,14 +234,14 @@ public sealed class SteeringTests : IAsyncDisposable
 
         // Aborted: started anew, and nothing to write to.
         await runner.RunAsync("run-1", RunStatus.Aborted);
-        page.WaitForAssertion(() => Assert.Equal(["Retry"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
+        page.WaitForAssertion(() => Assert.Equal(["Start anew"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
         // And it does not look like one that is done.
         Assert.DoesNotContain("status-done", page.Find("#run-state").ClassList);
         Assert.True(page.Find("#say").HasAttribute("disabled"));
 
         // Interrupted, as after the runner was stopped: resumed, started anew or ended.
         await runner.RunAsync("run-1", RunStatus.Running, more: report => (report.Active, report.Interrupted) = (false, true));
-        page.WaitForAssertion(() => Assert.Equal(["Resume", "Retry", "End it"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
+        page.WaitForAssertion(() => Assert.Equal(["Resume", "Start anew", "End it"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
         Act(() => page.Find("#do-resume").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Resume, runner.Commands.Last().Verb));
 
@@ -292,7 +292,7 @@ public sealed class SteeringTests : IAsyncDisposable
             await Task.Delay(TimeSpan.FromSeconds(1.5));
             await runner.RunAsync("run-1", RunStatus.Aborted);
         });
-        page.WaitForAssertion(() => Assert.Equal(["Retry"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
+        page.WaitForAssertion(() => Assert.Equal(["Start anew"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
         await later;
     }
 

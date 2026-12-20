@@ -1538,7 +1538,7 @@
                                                     <Button x:Name="ResumeButton" Theme="{StaticResource Primary}" Content="Resume" Command="{Binding Resume}" IsVisible="{Binding CanResume}" VerticalAlignment="Center" />
                                                     <!-- A run that waits for the limit of the plan goes on by itself; this is for a user who changed their plan or added credit. -->
                                                     <Button x:Name="ContinueNowButton" Theme="{StaticResource Primary}" Content="Continue now" Command="{Binding ContinueNow}" IsVisible="{Binding CanContinueNow}" VerticalAlignment="Center" />
-                                                    <Button x:Name="RetryButton" Content="Retry" Command="{Binding Retry}" IsVisible="{Binding CanRetry}" VerticalAlignment="Center" />
+                                                    <Button x:Name="RetryButton" Content="Start anew" ToolTip.Tip="Starts the task again from its analysis, as a new run. Resume goes on where this one stopped." Command="{Binding Retry}" IsVisible="{Binding CanRetry}" VerticalAlignment="Center" />
                                                     <!-- Ends the run; asked again over the page, since it throws work away. -->
                                                     <Button x:Name="AbortButton"
                                                             Theme="{StaticResource Square}"
@@ -2344,7 +2344,7 @@
                                                             <Button Theme="{StaticResource Primary}" Content="{Binding OpenPrLabel}" Command="{Binding OpenPr}" IsVisible="{Binding IsPrOpen}" ToolTip.Tip="{Binding PrLink}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Push and open pull request" Command="{Binding Publish}" IsVisible="{Binding CanPublish}" Margin="0,0,8,0" />
                                                             <Button Theme="{StaticResource Primary}" Content="Resume" Command="{Binding Resume}" IsVisible="{Binding CanResume}" Margin="0,0,8,0" />
-                                                            <Button Content="Retry" Command="{Binding Retry}" IsVisible="{Binding CanRetry}" Margin="0,0,8,0" />
+                                                            <Button Content="Start anew" ToolTip.Tip="Starts the task again from its analysis, as a new run. Resume goes on where this one stopped." Command="{Binding Retry}" IsVisible="{Binding CanRetry}" Margin="0,0,8,0" />
                                                         </WrapPanel>
                                                     </StackPanel>
                                                 </Border>

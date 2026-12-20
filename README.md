@@ -231,8 +231,8 @@ questions, the plan, the steps an agent asks leave for and the decision to publi
 
 When the run ends, cid tells the queue how it went: done, with the link to the pull request where
 it opened one, or given back, open for anyone, where it was aborted. A run that failed or was
-interrupted keeps its task, since it can be taken up again; started anew with Retry in Meerkat,
-the task goes on with the new run. One that was aborted gave its task back, so Retry takes it
+interrupted keeps its task, since it can be taken up again; started anew with Start anew in Meerkat,
+the task goes on with the new run. One that was aborted gave its task back, so Start anew takes it
 again first, and starts nothing where someone else took it since. A run kept local and published
 later tells the queue its pull request then, and one taken up again after its end says it is done
 once more. A task given back by hand or removed from the queue meanwhile is no longer the run's:
@@ -469,7 +469,7 @@ cid runner                           # runs until stopped with Ctrl+C
   assigned to its developer first, for those who work at a terminal.
 - **Steered.** What a run asks (the questions of the analyst, the plan, an escalation, the
   publish, leave for a tool, a rule) goes to the server with all that is needed to answer it, and
-  the answer comes back from there. So do a message to the run, Abort, Resume, Retry, Resolve
+  the answer comes back from there. So do a message to the run, Abort, Resume, Start anew, Resolve
   conflicts and Publish. With the server gone, a run that waits keeps waiting, and the runner
   connects again by itself and says everything anew.
 - **Shown.** The runner tells the server the newest runs of the repositories it serves, also
@@ -512,7 +512,7 @@ icons, in the dark and in the light:
   the questions of an agent (an option, or one's own words), the plan (approve, ask for changes,
   abort, with the details for the implementer folded), findings left open, the publish, leave for
   a step (once, for the run, or refused with the reason), a rule. Below the conversation: a
-  message to the agent at work, Abort, and for a run that ended Resume, Retry, Resolve conflicts
+  message to the agent at work, Abort, and for a run that ended Resume, Start anew, Resolve conflicts
   or Push and open pull request; a message to a run that is done takes it up again. Every answer
   goes to one's own machine, and what it says is wrong is shown. A run at a terminal or in
   Meerkat is shown, and answered where it works.
@@ -1017,7 +1017,7 @@ prompts keeps the rules it had when you made it.
   taken up again where they stopped, as the same run: with Resume in Meerkat, or with
   `cid resume`. What was agreed and committed stays, and the step that was cut off or failed is
   done again; the analyst and the implementer go on in their sessions, and a question that waited
-  for you is asked again. A run that was aborted stays ended; Retry starts its task anew.
+  for you is asked again. A run that was aborted stays ended; Start anew starts its task anew.
 - A run that runs into the usage limit of your plan does not fail: it waits until the limit
   starts anew, a minute past the time Claude Code gave, and goes on by itself where it stopped,
   the implementer in its session. Its clock stands still meanwhile, and the journal keeps when it
@@ -1061,13 +1061,13 @@ release is the same for every system and is started with `dotnet`.
   stands below the text as a chip with a small picture of it, and × takes it away again; what is
   no PNG, JPEG, GIF or WebP is refused. A task still needs words. The page shows the images with
   the task that opens the conversation of the run, and a click opens one. The agents look at them
-  in the folder of the run; they are not put into the repository. Retry takes them along.
+  in the folder of the run; they are not put into the repository. Start anew takes them along.
 - **The list** is below the field, as a list of chats. Runs work side by side, so a task can be
   sent while others work. At the top, tinted, is what needs you: a run that waits for an answer,
   with the question and how many there are; one that was interrupted, with Resume and Abort, until
   it is resumed or aborted; one whose pull request has conflicts with what was merged since, with
   Resolve conflicts, until they are resolved; and one that ended, done or failed, while you were
-  not looking, until you have opened it once, with Resume beside Retry where it failed. Below are
+  not looking, until you have opened it once, with Resume beside Start anew where it failed. Below are
   the runs at work, each with what its agent does right now; one that waits for the usage limit
   of your plan is among them, with when it goes on, since it goes on by itself. Where the runs work in more than one repository, those
   at work are grouped by their repository, under its name, the one whose run spoke last first;
@@ -1078,7 +1078,7 @@ release is the same for every system and is started with `dotnet`.
   every repository needed no [correction](#how-often-a-run-is-corrected) after their end in the
   last 30 days, read when the menu opens. No run is brought into view by itself, not even one just
   started: sent from the field, it joins the list, and the field is empty for the next task;
-  started from a run in view ("Retry", or a point it left open), the page goes back to the list
+  started from a run in view ("Start anew", or a point it left open), the page goes back to the list
   once it is set up. A click on a run opens it, and the arrow at its head leads back.
 - **The page** shows one run at a time. A run is a conversation: at the head its task, how it
   stands and its stages in a line; below, each agent in a bubble of its own with what it said and
