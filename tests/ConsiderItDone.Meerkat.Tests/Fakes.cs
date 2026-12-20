@@ -295,6 +295,9 @@ internal sealed class FakeAgent : IAgentRunner
     /// <summary>The implementer looks at a picture of its work and lists it.</summary>
     public bool LooksAtPictures { get; set; }
 
+    /// <summary>Where set, what the reporter returns; without it, a title and one change.</summary>
+    public ReportResult? Report { get; set; }
+
     /// <summary>The prompts of the rounds of what the user asked after the end.</summary>
     public List<string> Asked { get; } = [];
 
@@ -385,7 +388,7 @@ internal sealed class FakeAgent : IAgentRunner
                 result = new FixResult { CommitMessage = "Nothing", Responses = [new FindingResponse { FindingId = "R1-1", Action = "rejected", Note = "A test is outside the requirements." }] };
                 break;
             case "report":
-                result = new ReportResult { Title = "Add greeting", Changes = ["Adds a greeting."] };
+                result = Report ?? new ReportResult { Title = "Add greeting", Changes = ["Adds a greeting."] };
                 break;
             default:
                 throw new InvalidOperationException(request.Name);

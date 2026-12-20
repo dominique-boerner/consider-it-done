@@ -27,6 +27,10 @@ public static partial class PullRequestText
 
     /// <param name="analysis">The analysis the run works by; null where there is none, as in an older run.</param>
     /// <param name="mutants">The faults mutation testing tried, as <c>mutation.json</c> keeps them.</param>
+    /// <param name="scanners">
+    /// The security commands the repository names now: the scan of one it no longer names, from a round
+    /// before the run was taken up again, is not counted.
+    /// </param>
     /// <param name="pictures">The pictures to show; empty where the repository keeps them out of the pull request.</param>
     /// <returns>The text without the journal, which the caller puts below it; it ends without a line break.</returns>
     public static string Build(
@@ -34,6 +38,7 @@ public static partial class PullRequestText
         AnalysisResult? analysis,
         IReadOnlyList<JournalEntry> journal,
         IReadOnlyList<Mutant> mutants,
+        IReadOnlyCollection<string> scanners,
         IReadOnlyList<KeptPicture> pictures)
     {
         var latest = Texts.LatestTestNotes(journal);
@@ -44,7 +49,7 @@ public static partial class PullRequestText
             Report(report, criteria.Concat(hot).Where(proof => !proof.Tested).ToList()),
             Acceptance(criteria),
             Performance(hot, journal),
-            Checked(report, journal, mutants),
+            Checked(report, journal, mutants, scanners),
             Pictures.Section(pictures),
         };
         return string.Join("\n\n", parts.Where(part => part.Length > 0));
@@ -127,12 +132,12 @@ public static partial class PullRequestText
     }
 
     /// <summary>What was checked automatically: the suite as the reporter read it, the faults and the scanners as cid counts them.</summary>
-    private static string Checked(ReportResult report, IReadOnlyList<JournalEntry> journal, IReadOnlyList<Mutant> mutants)
+    private static string Checked(ReportResult report, IReadOnlyList<JournalEntry> journal, IReadOnlyList<Mutant> mutants, IReadOnlyCollection<string> configured)
     {
         var parts = new List<string>();
         if (Texts.OneLine(report.Tests ?? "") is { Length: > 0 } tests) parts.Add(tests);
         if (Faults(journal, mutants) is { Length: > 0 } faults) parts.Add(faults);
-        if (Scanners(journal) is { Length: > 0 } scanners) parts.Add(scanners);
+        if (Scanners(journal, configured) is { Length: > 0 } scanners) parts.Add(scanners);
         var body = (report.Checked ?? "").Trim();
         if (parts.Count == 0 && body.Length == 0) return "";
         return Fold(parts.Count == 0 ? "Checked automatically" : $"Checked automatically: {string.Join(", ", parts)}", body);
@@ -158,14 +163,16 @@ public static partial class PullRequestText
 
     /// <summary>
     /// "2 scanners found nothing", or "1 of 2 scanners reported something" and "1 of 2 scanners did not
-    /// finish", for one cid stopped or could not start: each command by its latest round.
+    /// finish", for one cid stopped or could not start: each command the repository still names, by its latest round.
     /// </summary>
-    private static string Scanners(IReadOnlyList<JournalEntry> journal)
+    private static string Scanners(IReadOnlyList<JournalEntry> journal, IReadOnlyCollection<string> configured)
     {
+        // Named as the review runs them: trimmed, the empty ones left out.
+        var named = configured.Select(command => command.Trim()).Where(command => command.Length > 0).ToHashSet(StringComparer.Ordinal);
         var codes = new Dictionary<string, int?>(StringComparer.Ordinal);
         foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal)))
         {
-            if (Texts.ScanOf(entry.Text) is { } scan) codes[scan.Command] = scan.Code;
+            if (Texts.ScanOf(entry.Text) is { } scan && named.Contains(scan.Command)) codes[scan.Command] = scan.Code;
         }
 
         if (codes.Count == 0) return "";

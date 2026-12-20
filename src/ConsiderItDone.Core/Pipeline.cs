@@ -2398,7 +2398,7 @@ public sealed class Pipeline
         // came to be below that, word for word from the journal, so that no agent had to retell it.
         var journal = _store.ReadJournal(_state.Id);
         var pictures = _config.PrPictures ? Pictures.Read(_store, _state.Id).Kept : [];
-        var text = PullRequestText.Build(report, ReadJson<AnalysisResult>("analysis.json"), journal, ReadJson<List<Mutant>>("mutation.json") ?? [], pictures);
+        var text = PullRequestText.Build(report, ReadJson<AnalysisResult>("analysis.json"), journal, ReadJson<List<Mutant>>("mutation.json") ?? [], _config.SecurityCommands, pictures);
         var draft = new PrDraft { Title = report.Title.Trim(), Body = text + "\n\n" + Texts.RunDetails(journal), RetestSteps = PullRequestText.Steps(report) };
         _state.PrTitle = draft.Title;
 

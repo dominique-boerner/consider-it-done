@@ -12,7 +12,17 @@ public sealed class PullRequestTextTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cid-tests", Guid.NewGuid().ToString("N")[..8]);
     private readonly string _repo;
     private readonly RunStore _store;
-    private readonly FakeAgent _agent = new() { LooksAtPictures = true };
+    private readonly FakeAgent _agent = new()
+    {
+        LooksAtPictures = true,
+        Report = new ReportResult
+        {
+            Title = "Add greeting",
+            Changes = ["Adds a greeting."],
+            Tests = "12 tests passed & 3 skipped, each < 1 s",
+            Checked = "Built it and ran the 12 tests: they pass.",
+        },
+    };
     private readonly FakeSettingsStore _settings = new();
 
     public PullRequestTextTests()
@@ -48,10 +58,14 @@ public sealed class PullRequestTextTests : IDisposable
         ((PlanPrompt)run.Prompt!).Approve.Execute(null);
         await Headless.Until(() => run.Prompt is PublishPrompt, "the pull request", () => $"{run.State.Status}: {run.State.Error} after {string.Join(", ", _agent.Calls)}");
 
-        // What would be pushed folds the criteria, the hot path and the picture, each with its numbers.
+        // What would be pushed folds the criteria, the hot path, what was checked and the picture, each with its numbers;
+        // on the summary line, what could end it is escaped.
         var pushed = File.ReadAllText(_store.FilePath(run.State.Id, "pr.md")).ReplaceLineEndings("\n");
         Assert.Contains("<details><summary>Acceptance criteria: 0 of 3 tested</summary>", pushed);
         Assert.Contains("<details><summary>Performance: 1 hot path, none counted by a test</summary>", pushed);
+        Assert.Contains(
+            "<details><summary>Checked automatically: 12 tests passed &amp; 3 skipped, each &lt; 1 s</summary>\n\nBuilt it and ran the 12 tests: they pass.\n\n</details>",
+            pushed);
         Assert.Contains("<details><summary>What the agents looked at: 1 picture</summary>\n\n- `pill.png`: The pill in the light look.", pushed);
 
         // Meerkat shows it as GitHub does with the folds closed: the three sections, then the summary lines,
@@ -63,7 +77,8 @@ public sealed class PullRequestTextTests : IDisposable
             + $"- T1 {none}: A greeting that runs a command\n"
             + $"- W1 {none}: 4.1.2 Name, role, value: the greeting is read out by its text\n"
             + $"- H1 {none}: Reading the greeting, on every tick\n\n"
-            + "Acceptance criteria: 0 of 3 tested\n\nPerformance: 1 hot path, none counted by a test\n\nWhat the agents looked at: 1 picture";
+            + "Acceptance criteria: 0 of 3 tested\n\nPerformance: 1 hot path, none counted by a test\n\n"
+            + "Checked automatically: 12 tests passed & 3 skipped, each < 1 s\n\nWhat the agents looked at: 1 picture";
         Assert.Equal(shown, run.Report);
         var reporter = run.Conversation.Items.OfType<AgentMessage>().Last(message => message.IsReporter);
         Assert.Equal(shown, reporter.Attachment);
@@ -77,8 +92,9 @@ public sealed class PullRequestTextTests : IDisposable
         Headless.Settle();
         var read = text.Texts();
         Assert.Contains("Acceptance criteria: 0 of 3 tested", read);
+        Assert.Contains("Checked automatically: 12 tests passed & 3 skipped, each < 1 s", read);
         Assert.Contains("What the agents looked at: 1 picture", read);
-        foreach (var hidden in new[] { "<details>", "<summary>", "</details>", ": no test, ", "pill.png", "Details of the run" })
+        foreach (var hidden in new[] { "<details>", "<summary>", "</details>", ": no test, ", "Built it and ran", "&amp;", "&lt;", "pill.png", "Details of the run" })
         {
             Assert.DoesNotContain(hidden, read);
             Assert.DoesNotContain(hidden, reporter.AttachmentCopy);

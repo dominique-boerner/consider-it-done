@@ -268,11 +268,37 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         Assert.Contains("<details><summary>Checked automatically: 1 of 2 scanners did not finish</summary>", Above(state));
     }
 
+    [Fact]
+    public async Task A_scanner_the_repository_no_longer_names_when_the_run_is_taken_up_again_is_not_counted()
+    {
+        // The audit cannot be started in the first rounds, so it did not finish.
+        ShellRunner failing = (line, _, _) => line.StartsWith("audit", StringComparison.Ordinal)
+            ? throw new Win32Exception(2, "The system cannot find the file specified.")
+            : Task.FromResult(new ProcResult(0, "", ""));
+        var agent = new FakeAgent { PassesAtOnce = true };
+        var before = new CidConfig { SecurityCommands = [.. Scanners] };
+        var state = await Pipeline.CreateRunAsync(_store, before, _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, before, agent, new ScriptedUser(), state, failing).RunAsync(_ct);
+        Assert.Contains("<details><summary>Checked automatically: 1 of 2 scanners did not finish</summary>", Above(state));
+
+        // Then the user names the audit anew, with a space to trim, and takes the run up again: both finish and find nothing.
+        var after = new CidConfig { SecurityCommands = [" audit --vulnerable --source feed ", "secrets --scan", " "] };
+        var again = new Pipeline(_store, after, agent, new ScriptedUser(), _store.Load(state.Id)!, Scanning(0));
+        again.Say("Run the scans again and update the pull request.");
+        await again.ContinueAsync(_ct);
+
+        Assert.Contains(
+            "Security scan `audit --vulnerable --source feed` ran before review round",
+            string.Join('\n', _store.ReadJournal(state.Id).Select(entry => entry.Text)));
+        Assert.Contains("<details><summary>Checked automatically: 2 scanners found nothing</summary>", Above(_store.Load(state.Id)!));
+    }
+
     // ---- What cid counts, without a run ----------------------------------------------------------
 
     /// <summary>The visible part of the text cid builds of a report with one change, and of what else is given.</summary>
-    private static string Built(ReportResult? report = null, AnalysisResult? analysis = null, IReadOnlyList<JournalEntry>? journal = null, IReadOnlyList<Mutant>? mutants = null) =>
-        PullRequestText.Visible(PullRequestText.Build(report ?? new ReportResult { Title = "Greet", Changes = ["Adds a greeting."] }, analysis, journal ?? [], mutants ?? [], []));
+    private static string Built(
+        ReportResult? report = null, AnalysisResult? analysis = null, IReadOnlyList<JournalEntry>? journal = null, IReadOnlyList<Mutant>? mutants = null, IReadOnlyCollection<string>? scanners = null) =>
+        PullRequestText.Visible(PullRequestText.Build(report ?? new ReportResult { Title = "Greet", Changes = ["Adds a greeting."] }, analysis, journal ?? [], mutants ?? [], scanners ?? [], []));
 
     private static JournalEntry Note(StageId stage, string text) => new() { Stage = stage, Kind = JournalKind.Note, Text = text, Time = DateTimeOffset.Now };
 
@@ -321,17 +347,21 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         };
 
         // The audit found a package before the fix, and nothing after it.
-        Assert.EndsWith("\n\nChecked automatically: 2 scanners found nothing", Built(journal: journal));
+        Assert.EndsWith("\n\nChecked automatically: 2 scanners found nothing", Built(journal: journal, scanners: Scanners));
 
         // In the next round the audit hangs and cid stops it, and the other finds a key.
         journal.Add(Scan("audit --vulnerable", Texts.ScanUnfinished, Texts.ScanStopped, 3));
-        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners did not finish", Built(journal: journal));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners did not finish", Built(journal: journal, scanners: Scanners));
         journal.Add(Scan("secrets --scan", 1, "A key in config.json", 3));
-        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something, 1 of 2 scanners did not finish", Built(journal: journal));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something, 1 of 2 scanners did not finish", Built(journal: journal, scanners: Scanners));
 
         // A scanner of its own that ends with the same code and says something else did finish.
         journal.Add(Scan("audit --vulnerable", Texts.ScanUnfinished, "Json.Old 1.0.0 High", 4));
-        Assert.EndsWith("\n\nChecked automatically: 2 of 2 scanners reported something", Built(journal: journal));
+        Assert.EndsWith("\n\nChecked automatically: 2 of 2 scanners reported something", Built(journal: journal, scanners: Scanners));
+
+        // Taken out of the repository's commands, a scanner no longer counts, whatever it said last.
+        Assert.EndsWith("\n\nChecked automatically: 1 of 1 scanner reported something", Built(journal: journal, scanners: ["secrets --scan"]));
+        Assert.EndsWith("\n\n## Retest required\n\n" + PullRequestText.NothingToRetest, Built(journal: journal));
     }
 
     [Fact]
@@ -414,7 +444,7 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         {
             var (changes, retest, issues, (noRetest, tests, @checked, also)) = made;
             var report = new ReportResult { Title = "t", Changes = changes, Retest = retest, NoRetest = noRetest, KnownIssues = issues, Tests = tests, Checked = @checked, Also = also };
-            var visible = PullRequestText.Visible(PullRequestText.Build(report, null, [], [], []));
+            var visible = PullRequestText.Visible(PullRequestText.Build(report, null, [], [], [], []));
             var lines = Lines(visible);
 
             // Each item is a line of its own, and a line of the reporter's that is not an item stands alone:
