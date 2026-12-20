@@ -929,6 +929,17 @@ judged:
 | `estimated` | The agent reads the tests and says which fault they would miss. Nothing is run, and the journal and the pull request call the result an estimate. |
 | `measured` | The pipeline puts each fault in place in the worktree, runs the tests named for it, and takes it out again. A test that fails has noticed the fault. |
 
+Mutation testing works at the same time as the first round of the review, and the pipeline goes
+on once both have ended: what the review found and the faults the tests did not notice go to the
+implementer in one fix round. The reviewer of that round is told nothing of the faults. So that
+it never reads a file with a fault in it, `measured` puts the faults into a second worktree of the
+same commit, beside the worktree of the run and named after it with `-mutation` at the end. It is
+built and tested there, and removed when the stage ends, when the run is stopped, and when a run
+that was interrupted is taken up again. That worktree is a fresh checkout: what the tests need
+and git does not hold, such as installed packages, `mutation_build` has to put there. Trying the
+answers of the implementer again, after the fix round, happens in the worktree of the run. A run
+stopped while both were at work does both again.
+
 `measured` needs `mutation_test`, the command that runs one test: a line for the shell, run in the
 root of the repository, that ends with 0 where the test passes. `{test}` stands for what selects
 the test, `{file}` for its file, and `{module}` for the folder of the module it lies in, which is
