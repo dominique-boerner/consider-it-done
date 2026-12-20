@@ -217,7 +217,7 @@ public sealed class PagesTests : IDisposable
     /// drawn first: a page drawn again no longer says it.
     /// </summary>
     private static Dictionary<string, string> Known(IRenderedComponent<Microsoft.AspNetCore.Components.IComponent> page) =>
-        new[] { "runs-open", "runs-close", "bell", "me-open" }.ToDictionary(id => page.Find("#" + id).GetAttribute("blazor:elementreference") is { Length: > 0 } known
+        new[] { "runs-open", "runs-close", "bell", "me-open", "search-open" }.ToDictionary(id => page.Find("#" + id).GetAttribute("blazor:elementreference") is { Length: > 0 } known
             ? known
             : throw new InvalidOperationException($"The page was drawn again before #{id} was read."), id => id);
 
@@ -231,7 +231,7 @@ public sealed class PagesTests : IDisposable
     private static string Focused(BunitContext pages, Dictionary<string, string> known)
     {
         string Buttons(Func<string, bool> asked) => string.Join('+', pages.JSInterop.Invocations.Where(call => asked(call.Identifier))
-            .Select(call => known[((Microsoft.AspNetCore.Components.ElementReference)call.Arguments[0]!).Id]));
+            .Select(call => known.GetValueOrDefault(((Microsoft.AspNetCore.Components.ElementReference)call.Arguments[0]!).Id, "field")));
         return $"{Buttons(asked => asked.EndsWith(".focus", StringComparison.Ordinal))} / {Buttons(asked => asked == FocusBack)}";
     }
 
@@ -367,6 +367,7 @@ public sealed class PagesTests : IDisposable
         using var kims = Pages(Kim);
         Assert.Empty(kims.Render<Home>().FindAll(".run"));
 
+        Act(() => page.Find("#search-open").Click());
         Act(() => page.Find(".search input").Input("invoice"));
         Assert.Equal("/runs/run-works", Assert.Single(page.FindAll(".run")).GetAttribute("href"));
     }
@@ -564,6 +565,7 @@ public sealed class PagesTests : IDisposable
         Assert.Empty(page.FindAll("#no-notifications"));
 
         // The search of the list does not hide what needs one from the bell.
+        Act(() => page.Find("#search-open").Click());
         Act(() => page.Find(".search input").Input("invoice"));
         Assert.Equal("2", page.Find("#bell .badge").TextContent);
         Assert.Equal(2, page.FindAll("#notifications .run").Count);
@@ -615,7 +617,7 @@ public sealed class PagesTests : IDisposable
         // The list with its search and its groups, and a button that closes it, which has the focus.
         Assert.Contains("listing", page.Find(".shell").ClassList);
         Assert.Equal("true", page.Find("#runs-open").GetAttribute("aria-expanded"));
-        Assert.NotEmpty(page.FindAll("#side .search input"));
+        Assert.Equal("Search runs", page.Find("#side #search-open").GetAttribute("aria-label"));
         Assert.Equal(["group-needsyou", "group-working", "group-done"], page.FindAll("#side .group").Select(group => group.Id));
         Assert.Equal(("BUTTON", "Close the list of runs"), (page.Find("#side #runs-close").TagName, page.Find("#runs-close").GetAttribute("aria-label")));
         Assert.Equal("runs-close / ", Focused(pages, known));
@@ -654,17 +656,23 @@ public sealed class PagesTests : IDisposable
         Assert.Equal("false", page.Find("#runs-open").GetAttribute("aria-expanded"));
         Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
 
-        // Escape in the search of the list closes it as anywhere else in it.
+        // Escape in the search of the list ends the search and goes back to the magnifier; a further Escape closes the list.
         Act(() => page.Find("#runs-open").Click());
+        Act(() => page.Find("#search-open").Click());
+        Act(() => page.Find("#side .search input").Input("invoice"));
         Act(() => page.Find("#side .search input").KeyDown(Escape));
+        Assert.Contains("listing", page.Find(".shell").ClassList);
+        Assert.Empty(page.FindAll("#side .search"));
+        Assert.Equal(4, page.FindAll("#side .run").Count);
+        Act(() => page.Find("#search-open").KeyDown(Escape));
         Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
-        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
+        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close+runs-close+field+search-open / runs-open+runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
 
         // Its own button pressed again closes it; the focus is on that button already, and is sent nowhere.
         Act(() => page.Find("#runs-open").Click());
         Act(() => page.Find("#runs-open").Click());
         Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
-        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close+runs-close+runs-close / runs-open+runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
+        Assert.Equal("runs-close+runs-close+runs-close+runs-close+runs-close+runs-close+field+search-open+runs-close / runs-open+runs-open+runs-open+runs-open+runs-open", Focused(pages, known));
     }
 
     [Fact]
@@ -919,6 +927,7 @@ public sealed class PagesTests : IDisposable
         frame.Find("#fold-done").Click();
         Assert.Empty(frame.FindAll("#group-done .run"));
 
+        frame.Find("#search-open").Click();
         frame.Find(".search input").Input("line 7");
 
         Assert.Equal("Trim line 7", Assert.Single(frame.FindAll("#group-done .run .title")).TextContent);
@@ -951,6 +960,112 @@ public sealed class PagesTests : IDisposable
         Assert.Contains("selected", frame.Find("#group-working a[href='/runs/works-2']").ClassList);
     }
 
+    /// <summary>Where the frame put the focus, in the order it did: the search field, or the magnifier as the frame knew it when it was drawn first.</summary>
+    private static string[] FocusOf(BunitContext pages, string magnifier) =>
+        [.. pages.JSInterop.Invocations.Where(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal))
+            .Select(call => ((Microsoft.AspNetCore.Components.ElementReference)call.Arguments[0]!).Id == magnifier ? "search-open" : "field")];
+
+    [Fact]
+    public void The_search_field_is_shown_by_the_magnifier_and_hidden_again_by_it_by_Escape_or_by_leaving_it_empty()
+    {
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+        var frame = pages.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, Listed()));
+
+        var known = frame.Find("#search-open").GetAttribute("blazor:elementreference")!;
+
+        // At first: no field, a magnifier that says so, and no "cid" in the row.
+        var magnifier = frame.Find("#side .top #search-open");
+        Assert.Equal(("BUTTON", "Search runs", "Search runs", "false", "search"),
+            (magnifier.TagName, magnifier.GetAttribute("aria-label"), magnifier.GetAttribute("title"), magnifier.GetAttribute("aria-expanded"), magnifier.GetAttribute("aria-controls")));
+        Assert.Empty(frame.FindAll("#side input"));
+        Assert.Empty(frame.FindAll("#side .brand"));
+        Assert.DoesNotContain("cid", frame.Find("#side .top").TextContent);
+        Assert.DoesNotContain("shown", frame.Find("#search").ClassList);
+
+        frame.Find("#search-open").Click();
+
+        // The field is there, under the row, and has the focus.
+        Assert.Equal("true", frame.Find("#search-open").GetAttribute("aria-expanded"));
+        Assert.Equal("Search runs", frame.Find("#search.shown input[type=search]").GetAttribute("aria-label"));
+        Assert.Equal(["field"], FocusOf(pages, known));
+
+        // Typing narrows the list; leaving the field with text keeps it.
+        frame.Find("#search input").Input("invoice");
+        Assert.Equal("Pay by invoice", Assert.Single(frame.FindAll("#side .run .title")).TextContent);
+        frame.Find("#search input").Blur();
+        Assert.Equal("invoice", frame.Find("#search input").GetAttribute("value"));
+        Assert.Single(frame.FindAll("#side .run"));
+
+        // Escape: the search is cleared, the field hidden, the focus on the magnifier.
+        frame.Find("#search input").KeyDown(Escape);
+        Assert.Empty(frame.FindAll("#side input"));
+        Assert.Equal("false", frame.Find("#search-open").GetAttribute("aria-expanded"));
+        Assert.Equal(11, frame.FindAll("#side .run").Count);
+        Assert.Equal(["field", "search-open"], FocusOf(pages, known));
+
+        // Leaving the empty field hides it; one that only holds blanks is empty.
+        frame.Find("#search-open").Click();
+        frame.Find("#search input").Input("  ");
+        frame.Find("#search input").Blur();
+        Assert.Empty(frame.FindAll("#side input"));
+        Assert.DoesNotContain("shown", frame.Find("#search").ClassList);
+
+        // The magnifier pressed again while a search stands: cleared and hidden.
+        frame.Find("#search-open").Click();
+        frame.Find("#search input").Input("pickup");
+        Assert.Single(frame.FindAll("#side .run"));
+        frame.Find("#search-open").Click();
+        Assert.Empty(frame.FindAll("#side input"));
+        Assert.Equal(11, frame.FindAll("#side .run").Count);
+    }
+
+    [Fact]
+    public void With_the_list_folded_the_magnifier_unfolds_it_and_goes_into_the_field()
+    {
+        using var pages = new BunitContext();
+        pages.JSInterop.Mode = JSRuntimeMode.Loose;
+        var frame = pages.Render<Shell>(parameters => parameters.Add(shell => shell.Me, Alex).Add(shell => shell.View, Listed()));
+        var known = frame.Find("#search-open").GetAttribute("blazor:elementreference")!;
+        frame.Find("#fold").Click();
+        Assert.Contains("folded", frame.Find(".shell").ClassList);
+        // Folded, the three stand in the row in the order they are shown below one another.
+        Assert.Equal(["search-open", "home", "fold"], frame.FindAll("#side .top > *").Where(part => part.Id is { Length: > 0 } && part.Id != "runs-close").Select(part => part.Id));
+
+        frame.Find("#search-open").Click();
+
+        Assert.DoesNotContain("folded", frame.Find(".shell").ClassList);
+        Assert.Equal("true", frame.Find("#fold").GetAttribute("aria-expanded"));
+        Assert.NotEmpty(frame.FindAll("#search.shown input"));
+        Assert.Equal(["field"], FocusOf(pages, known));
+
+        // Folded again with a search standing, the magnifier shows the list and the search, and goes into the field.
+        frame.Find("#search input").Input("invoice");
+        frame.Find("#fold").Click();
+        frame.Find("#search-open").Click();
+        Assert.DoesNotContain("folded", frame.Find(".shell").ClassList);
+        Assert.Equal("invoice", frame.Find("#search input").GetAttribute("value"));
+        Assert.Equal(["field", "field"], FocusOf(pages, known));
+    }
+
+    [Fact]
+    public void The_house_of_the_list_leads_to_the_start_page_and_says_when_one_is_there()
+    {
+        Runner(Alex, Shop);
+        Run(Alex, "run-works", RunStatus.Running, "Pay by invoice");
+        using var pages = Pages(Alex);
+
+        var house = pages.Render<Home>().Find("#side .top #home");
+        Assert.Equal(("A", "/", "Start page", "Start page", "page"),
+            (house.TagName, house.GetAttribute("href"), house.GetAttribute("aria-label"), house.GetAttribute("title"), house.GetAttribute("aria-current")));
+        Assert.Equal("true", house.QuerySelector("svg")!.GetAttribute("aria-hidden"));
+
+        var elsewhere = pages.Render<StatisticsPage>().Find("#side .top #home");
+        Assert.Equal(("/", "Start page", false), (elsewhere.GetAttribute("href"), elsewhere.GetAttribute("aria-label"), elsewhere.HasAttribute("aria-current")));
+        // A narrow screen keeps the word in the bar above the page: it is its way to the start page.
+        Assert.Equal("cid", pages.Render<StatisticsPage>().Find(".topbar a.brand[href='/']").TextContent);
+    }
+
     [Fact]
     public void A_drawing_of_the_frame_goes_over_the_runs_of_ones_machine_once_for_the_list_and_the_bell_together()
     {
@@ -972,8 +1087,10 @@ public sealed class PagesTests : IDisposable
         Assert.Equal(100, frame.FindAll("#notifications .run").Count);
         Assert.Equal(600, runs.Read);
         // The search does not mind capitals.
+        frame.Find("#search-open").Click();
+        Assert.Equal(900, runs.Read);
         frame.Find(".search input").Input("task 7");
         Assert.Equal(["3", "5", "3"], frame.FindAll("#side .group .count").Select(count => count.TextContent));
-        Assert.Equal(900, runs.Read);
+        Assert.Equal(1200, runs.Read);
     }
 }

@@ -69,7 +69,21 @@
     }
     <aside class="side" id="side" aria-label="Your runs">
         <div class="top" @onkeydown="OnKey">
-            <a class="brand" href="/">cid</a>
+            @* No blur of the field on the way to a press of this button: the press alone says what happens to the field. *@
+            <button type="button" class="bare" id="search-open" @ref="_searchOpen" aria-label="Search runs" title="Search runs"
+                    aria-expanded="@(_searching ? "true" : "false")" aria-controls="search" @onclick="Search" @onmousedown:preventDefault>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="7.1" cy="7.1" r="4.3" />
+                    <path d="M10.3 10.3l3.4 3.4" />
+                </svg>
+            </button>
+            <a class="home" id="home" href="/" aria-label="Start page" title="Start page" aria-current="@(Start ? "page" : null)" @onclick="Close">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2.2 7.4L8 2.4l5.8 5v5.3a.9.9 0 0 1-.9.9H3.1a.9.9 0 0 1-.9-.9z" />
+                    <path d="M6.5 13.6V9.7h3v3.9" />
+                </svg>
+            </a>
+            <span class="gap"></span>
             <button type="button" class="bare" id="fold" aria-label="@(_folded ? "Show the list of runs" : "Hide the list of runs")"
                     title="@(_folded ? "Show the list of runs" : "Hide the list of runs")" aria-expanded="@(_folded ? "false" : "true")" @onclick="() => _folded = !_folded">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
@@ -83,10 +97,16 @@
                 </svg>
             </button>
         </div>
-        <label class="search">
-            <span class="icon" aria-hidden="true">@RunLines.Search</span>
-            <input type="search" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" @onkeydown="OnKey" />
-        </label>
+        @* The field is there only when asked for; what holds it stays, and moves the list below by its height. *@
+        <div class="finder @(_searching ? "shown" : "")" id="search">
+            @if (_searching)
+            {
+                <label class="search">
+                    <span class="icon" aria-hidden="true">@RunLines.Search</span>
+                    <input type="search" @ref="_field" placeholder="Search runs …" aria-label="Search runs" @bind="_search" @bind:event="oninput" @onkeydown="OnSearchKey" @onblur="Left" />
+                </label>
+            }
+        </div>
         <nav class="runs" @onkeydown="OnKey">
             @foreach (var group in Enum.GetValues<RunGroup>())
             {
@@ -159,6 +179,9 @@
     [Parameter, EditorRequired] public RunnerView View { get; set; } = RunnerView.None;
     [Parameter] public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
 
+    /// <summary>Whether the page is the start page, which the house of the list then says.</summary>
+    [Parameter] public bool Start { get; set; }
+
     /// <summary>The id of the run the page shows, which is marked in the list.</summary>
     [Parameter] public string? Selected { get; set; }
 
@@ -175,7 +198,13 @@
 
     /// <summary>The groups whose rows are folded away. Kept by the browser, so that it holds from page to page and over a reload.</summary>
     private readonly HashSet<RunGroup> _away = [];
-    private ElementReference _runsOpen, _runsClose, _bell, _meOpen;
+    private ElementReference _runsOpen, _runsClose, _bell, _meOpen, _searchOpen, _field;
+
+    /// <summary>Whether the search field is shown: only once its user asked for it, and while it holds a search.</summary>
+    private bool _searching;
+
+    /// <summary>Whether the field gets the focus once it is drawn.</summary>
+    private bool _toField;
 
     /// <summary>What gets the focus once the frame is drawn: the way out of the list when it opens, or the button of a panel that was closed.</summary>
     private ElementReference? _focus;
@@ -188,6 +217,34 @@
         || $"{RunLines.Key(run.State)} {run.State.Task} {run.Repository} {run.State.Branch}".Contains(words, StringComparison.OrdinalIgnoreCase);
 
     private bool Searching => _search.Trim().Length > 0;
+
+    /// <summary>The magnifier: shows the field and goes into it, unfolding the list for it; pressed again, the search is over.</summary>
+    private void Search()
+    {
+        if (_searching && !_folded)
+        {
+            EndSearch();
+            return;
+        }
+
+        (_folded, _searching, _toField) = (false, true, true);
+    }
+
+    private void EndSearch() => (_search, _searching, _toField) = ("", false, false);
+
+    /// <summary>Escape in the field ends the search and goes back to the magnifier; the panel of a narrow screen stays for a further Escape.</summary>
+    private void OnSearchKey(KeyboardEventArgs key)
+    {
+        if (key.Key != "Escape") return;
+        EndSearch();
+        (_focus, _back) = (_searchOpen, false);
+    }
+
+    /// <summary>The focus left the field: empty, it is hidden again; with a search it stays, to say why the list is shorter.</summary>
+    private void Left()
+    {
+        if (!Searching) EndSearch();
+    }
 
     private async Task Fold(RunGroup group)
     {
@@ -256,6 +313,19 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender) await Recall();
+        if (_toField)
+        {
+            _toField = false;
+            try
+            {
+                await _field.FocusAsync();
+            }
+            catch (Exception gone) when (gone is JSException or InvalidOperationException)
+            {
+                // The page was left meanwhile.
+            }
+        }
+
         if (_focus is not { } element) return;
         _focus = null;
         try
