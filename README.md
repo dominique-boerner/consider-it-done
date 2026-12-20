@@ -149,15 +149,21 @@ rebased onto it while nobody has the branch yet and that goes without a conflict
 otherwise, as a pushed branch needs. The implementer then resolves the conflicts, keeping both
 changes, and builds and runs the tests on what came of it, since two changes that each pass can
 fail together. The review sees the change as it would be merged now. Where catching up after
-your word changed the change, it is reviewed and written up again and then pushed without
-asking again. The pull request that arrives can be merged as it stands. A remote that cannot be
+your word changed the change, only what that changed is reviewed, and not the whole change
+again: a reviewer reads the merge against both its sides, for the files that had conflicts,
+and what the implementer changed after it, and asks whether both changes are kept, whether
+anything is dropped or twice there, and whether either is broken. What blocks goes back to the
+implementer, and its fix is reviewed the same narrow way; anything else it finds goes to the
+pull request, with no fix round. Then the change is written up again and pushed without asking
+again. The pull request that arrives can be merged as it stands. A remote that cannot be
 reached is noted in the journal, and the run goes on as it was.
 
 That holds until the next pull request is merged. Where that changes the same lines, an open pull
 request of a run is left with conflicts, and cannot be merged as it stands any more. `cid update`
 brings it up to date the same way: what came in is merged, the implementer resolves the
-conflicts, builds and runs the tests, and where that changed the change, the review and the report
-follow again. Then the new commits go to the pull request without asking, as it was opened on your
+conflicts, builds and runs the tests, and where that changed the change, the review of what it
+changed and the report follow again. What you write to the run meanwhile is done first, and then
+the whole change is reviewed. Then the new commits go to the pull request without asking, as it was opened on your
 word. Where what came in fits without a conflict, only the merge is pushed. Meerkat asks GitHub or GitLab
 once a minute how the pull requests of its runs stand, and puts one with conflicts at the top of
 its list, with "Resolve conflicts". A pull request that was merged or closed is left as it is.
@@ -926,7 +932,7 @@ the nearest folder above the test with a project or build file. Set it per repos
 
 The instructions of the agents are in [`src/ConsiderItDone.Core/Prompts`](src/ConsiderItDone.Core/Prompts).
 To change one, copy it to `.cid/prompts/` in a repository or to `~/.consider-it-done/prompts/`.
-In your own text of the implementation, the review or `review-fixes`, `{{rules}}` stands where the
+In your own text of the implementation, the review, `review-fixes` or `review-merge`, `{{rules}}` stands where the
 [rules](#rules) go, and in that of `requests`, `{{lesson}}` where the implementer is asked for the
 lesson after the end; a text without them gets them at its end. In the implementer's text, the
 lines between `{{#interface}}` and `{{/interface}}` are given only to a run whose analysis names

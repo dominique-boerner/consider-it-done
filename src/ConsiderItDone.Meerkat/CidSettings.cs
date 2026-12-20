@@ -417,6 +417,7 @@ public sealed class InstructionEntry : Observable
         ("review-fixes", "Reviewer, of the fixes after the review", "Checks what the implementer changed for the findings after the review passed."),
         ("requests", "Implementer, at your word", "Does what you write to a run once the review began or the run ended."),
         ("catch-up", "Implementer, catching up", "Fits the change to what came in on the main branch meanwhile, and resolves the conflicts."),
+        ("review-merge", "Reviewer, after catching up", "Checks only what bringing a reviewed change up to date changed: the merge and what was fixed for it."),
         ("report", "Reporter", "Writes the pull request from the journal."),
     ];
 
