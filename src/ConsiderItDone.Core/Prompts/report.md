@@ -98,8 +98,11 @@ would say them to a colleague.
   "M9: the code is gone, <reason>" with its id and the reason the journal gives, not as one that
   could not be tried again,
   a finding of the review of the fixes after the review, which was left for the pull request,
-  a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product. Leave the section
-  out when there is nothing; most runs have nothing.
+  a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product,
+  and why it was not fixed: outside the task, needs a decision, or could not be done. A point
+  the implementer left open begins with that reason in brackets; keep it. Where a known issue
+  names its own fix and none of the three reasons, say plainly that it could have been fixed
+  in this change. Leave the section out when there is nothing; most runs have nothing.
 
 `retest_steps`: the number of numbered steps you wrote under Retest required; 0 where there
 are none.

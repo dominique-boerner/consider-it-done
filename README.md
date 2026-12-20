@@ -87,7 +87,10 @@ the next is a document, never a memory.
    ask leave like any other. Every picture it looks at to check its work goes into the folder
    of the run, never into the repository, listed with what it shows and what it checked: at
    most 20, of at most 2 MB each. They come with its answer, and in Meerkat a picture can be
-   answered to; what you write then goes to the implementer with the picture.
+   answered to; what you write then goes to the implementer with the picture. What it leaves
+   open says why: `[outside the task]`, `[needs a decision]` or `[could not be done]`. A point
+   left open without one of these it is asked once to fix before the review, so that a known
+   issue is what the run could not settle, not what it chose not to.
 3. **Review.** A reviewer that gets the requirements and the diff, and not the implementer's
    reasoning. It also checks the change against the [rules](#rules), and a change that breaks
    one is a blocking finding that names the rule. So is an acceptance criterion without a test
@@ -118,8 +121,9 @@ the next is a document, never a memory.
    then checks only what the implementer changed for them: whether each change does what its
    finding asked, and whether it breaks anything around it or one of the rules. Its blocking
    findings go back to the implementer as in any round, and count against `max_review_rounds`;
-   its minor ones go to the pull request. Where the implementer changes nothing for them, there
-   is nothing to review again.
+   its minor ones go to the pull request; a crash, an unhandled exception or lost data is
+   never minor there. Where the implementer changes nothing for them, there is nothing to
+   review again.
 4. **Report.** Writes the pull request from the journal of the run: what changed, what the
    agents assumed without asking, what the review found and what became of it, what was
    verified, what is open. It lists the acceptance criteria, the threats and the criteria of

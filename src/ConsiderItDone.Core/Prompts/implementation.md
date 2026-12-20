@@ -165,5 +165,10 @@ service, or an app on a display.
   way; the pull request hands these steps to the user for a retest. Only what this change
   touches. Empty where you tried everything yourself, or where no user can see the change at
   all.
-- `open_issues`: what is not done or not certain. Empty if nothing.
+- `open_issues`: what is not done or not certain. Empty if nothing. Before you answer, go
+  over it: what is inside the task and whose fix you can say in a sentence, fix and test now
+  instead of listing it. Leave open only what is outside the task, needs a decision of the
+  user, or could not be done, and begin each entry with which of the three it is, written as
+  it stands here whatever language you write in: `[outside the task]`, `[needs a decision]`
+  or `[could not be done]`, then what it is and what it means for a user.
 - `question`: only where you stopped to ask, as above. Leave it out otherwise.

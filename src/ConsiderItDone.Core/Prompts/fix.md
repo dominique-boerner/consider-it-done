@@ -13,6 +13,9 @@ Go through every finding, the minor ones too.
 - If it is right, fix it, and build and run only the tests near the fix.
 - If it is wrong, or asks for something outside the requirements, reject it and give the
   reason. {{after}}
+- A finding inside the task whose fix you can say in a sentence is not rejected for being
+  small: fix it. Reject only what is wrong, outside the task, needs a decision of the user, or
+  cannot be done, and say which.
 - Do not pass over a finding without an answer.
 - Once every finding is answered and nothing is left to edit, texts and the README too, run
   the whole test suite once, as the last thing before you answer. Run none if you changed
