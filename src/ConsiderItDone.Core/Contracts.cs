@@ -167,6 +167,13 @@ public sealed class ImplementationResult
     public List<string> Tried { get; set; } = [];
 
     /// <summary>
+    /// The lines of new code of a user interface that the implementer broke by hand, one at a time,
+    /// where it was asked to. Each entry is the place, what it changed the line to, and the test that
+    /// failed with it or the one added because none did. Empty where it was not asked.
+    /// </summary>
+    public List<string> BrokenByHand { get; set; } = [];
+
+    /// <summary>
     /// What only a person can try by hand, because the implementer could not: where to go, what to do,
     /// what to see, and why it needs a person. Its name is older than that meaning, which was every way
     /// to try the change, and stays so that the <c>implementation.json</c> of older runs is still read.
@@ -369,12 +376,13 @@ public static class Schemas
           "acceptance_tests":{{{AcceptanceTests}}} ,
           "measurements":{{{Measurements}}} ,
           "tried":{{{Strings}}} ,
+          "broken_by_hand":{{{Strings}}} ,
           "how_to_test":{{{Strings}}} ,
           "open_issues":{{{Strings}}} ,
           "question":{"type":"object","properties":{
             "question":{"type":"string"},"why":{"type":"string"},"options":{{{Strings}}} },
             "required":["question","why"]}},
-         "required":["summary","commit_message","assumptions","decisions","deviations","verification","acceptance_tests","measurements","tried","how_to_test"]}
+         "required":["summary","commit_message","assumptions","decisions","deviations","verification","acceptance_tests","measurements","tried","broken_by_hand","how_to_test"]}
         """;
 
     public const string Fix = $$$"""

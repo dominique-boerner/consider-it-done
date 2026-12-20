@@ -116,6 +116,13 @@ public sealed class RunState
     /// </summary>
     public string? ImplementerSession { get; set; }
 
+    /// <summary>
+    /// Whether the prompt that began the implementation held the part on tests of a user interface, which
+    /// asks the implementer to break lines by hand. False where a text of the user's own has no such part,
+    /// and in runs older than this.
+    /// </summary>
+    public bool InterfacePartGiven { get; set; }
+
     /// <summary>The user let the agents change the files of the worktree without asking, for the rest of the run.</summary>
     public bool EditsAllowed { get; set; }
 

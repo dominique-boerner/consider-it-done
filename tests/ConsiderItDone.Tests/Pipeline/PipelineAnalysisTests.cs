@@ -536,6 +536,28 @@ public sealed class PipelineAnalysisTests : PipelineTestBase
     }
 
     [Fact]
+    public void The_implementer_is_asked_for_tests_that_act_as_a_user_and_lines_broken_by_hand_and_the_reviewer_for_tests_that_pass_with_the_handler_emptied()
+    {
+        static string Flat(string name) => Regex.Replace(Prompts.BuiltIn(name), @"\s+", " ");
+        var implementation = Flat("implementation");
+        Assert.Contains("{{#interface}} - This change touches a user interface: a page, a component, a window or view of a desktop app, a terminal screen.", implementation);
+        Assert.Contains("1. A test acts as a user does (a click, a key, typed text) and then checks what the user gets: the text, the state, where the focus is, and what a screen reader is told. "
+            + "A test that only checks that an element exists is not enough.", implementation);
+        Assert.Contains("2. For each control the change adds: what it shows at its boundaries (0, 1, many, and the largest number it words differently), "
+            + "what opens it and what closes it, and what else closes when it opens.", implementation);
+        Assert.Contains("3. For each state shown by its look alone (open, selected, needs you): the attribute or name that says it, such as `aria-expanded`", implementation);
+        Assert.Contains("4. Before you run the whole test suite at the end, break three lines of the new interface code by hand, one at a time: "
+            + "a boundary (such as `>= 99` for `> 99`), a condition, and a target of focus. After each, run the tests near it and put the line back;", implementation);
+        Assert.Contains("A fault no test notices gets a test. Say in `broken_by_hand` which three you tried. {{/interface}}", implementation);
+        Assert.Contains("- `broken_by_hand`: where the rules above ask you to break lines of a user interface by hand, one entry for each: "
+            + "the file and line, what you changed it to, and the test that failed with it, or the test you added because none did. Empty otherwise.", implementation);
+        Assert.Contains("A test of new code of a user interface that would still pass with the handler of its control emptied, so that the click, the key or the typed text does nothing: "
+            + "one that only checks that an element exists, or checks no text, state, focus or name after the user acts.", Flat("review"));
+        Assert.Contains("Such a finding is `minor`, unless the test is the one named for an acceptance criterion, which is then not proven: then it is `blocking`.", Flat("review"));
+        Assert.Contains("broken_by_hand", Required(Schemas.Implementation, null));
+    }
+
+    [Fact]
     public async Task The_scanners_of_the_repository_run_in_the_worktree_before_each_review_and_their_output_reaches_the_reviewer_and_the_report()
     {
         var ran = new List<(string Line, string Directory)>();

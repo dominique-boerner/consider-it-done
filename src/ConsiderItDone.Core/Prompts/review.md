@@ -53,6 +53,11 @@ broken by it.
 - A requirement that is not met, or only met in the common case.
 - Bugs: wrong conditions, unhandled errors, edge cases, things that break existing callers.
 - Tests that are missing for behaviour the change adds, or that would pass without it.
+- A test of new code of a user interface that would still pass with the handler of its control
+  emptied, so that the click, the key or the typed text does nothing: one that only checks that
+  an element exists, or checks no text, state, focus or name after the user acts. Name the
+  control and the test. Such a finding is `minor`, unless the test is the one named for an
+  acceptance criterion, which is then not proven: then it is `blocking`.
 - Conventions of the codebase that the change ignores, unless a rule below says otherwise.
 - Code added where it does not belong, such as to a class that has grown past one purpose, or
   to a list that grows by one with every change (a summary, a switch, a parameter list). Each
