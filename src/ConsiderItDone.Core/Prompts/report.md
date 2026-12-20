@@ -86,14 +86,17 @@ would say them to a colleague.
   noticed, and whether that was measured or estimated: an estimate is no result of a test
   run, so call it one.
   Where the journal shows that the faults the implementer says it fixed were tried again
-  after its answer, the line also says how many of them the tests notice now; where the
+  after its answer, the line also says how many of them the tests notice now; a fault the
+  journal says was placed anew, because the fix moved its code, counts as tried again. Where the
   journal says that its answer was not checked, the line says that.
   Where nothing is left for a person, because the agents tried it all or because no user sees
   the change, say so in a sentence instead of steps, and say what stands in for them.
 - `## Known issues`: only if there are any: a finding of the reviewer that was not fixed or that the
   implementer refused, a fault the tests do not notice that was refused or never handed on,
   a fault the implementer says it fixed that the tests still do not notice when tried again or
-  that could not be tried again,
+  that could not be tried again, a fault whose code the fix removed, written as
+  "M9: the code is gone, <reason>" with its id and the reason the journal gives, not as one that
+  could not be tried again,
   a finding of the review of the fixes after the review, which was left for the pull request,
   a fix nobody reviewed, something that was meant to be done and is not. One bullet each, with what it means for someone using the product. Leave the section
   out when there is nothing; most runs have nothing.

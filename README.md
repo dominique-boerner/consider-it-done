@@ -901,9 +901,10 @@ the nearest folder above the test with a project or build file. Set it per repos
   counts for nothing; without it, such a fault looks like one the tests noticed.
 - Every test named is run once with nothing changed first. One that fails then is left out.
 - The faults are tried one after the other, each with one build and its tests, so the stage takes
-  as long as that takes times `mutation_limit`. It costs time and no tokens; the agent is done
-  before the first test runs. A command that runs longer than `mutation_timeout_minutes` is
-  stopped and counts as noticed.
+  as long as that takes times `mutation_limit`. The first try costs time and no tokens; the agent
+  is done before the first test runs. Placing a fault anew after a fix (see below) is one more
+  call of the mutation tester, counted in the cost of the run. A command that runs longer than
+  `mutation_timeout_minutes` is stopped and counts as noticed.
 - It suits tests that are fast and close to the code. Where a test needs the product installed
   or a service started first, `estimated` is the mode to use.
 - A run that changed no code skips the stage without calling the agent.
@@ -913,6 +914,13 @@ the nearest folder above the test with a project or build file. Set it per repos
   for each whether the tests notice it now. One they still do not notice, or one that could not be
   tried again, is listed under "Known issues"; it does not go to the implementer a second time. A
   fault the implementer rejected is not tried again. No fault stays in the worktree or in a commit.
+- Where the fix moved or reworded the code a fault replaces, the mutation tester is asked once to
+  place the same fault anew in the code as it is now, in the same file or the one the code moved
+  to. It is tried the same way, under the same id. Where the mutation tester says the code is
+  gone, the pull request lists the fault under "Known issues" as gone, such as "M2: the code is
+  gone, the fix replaced the check by a lookup table", instead of as one that could not be tried
+  again. A fault it places where its code is not found either is listed as not tried, with what
+  was attempted. A fault is only ever put in place in a file inside the worktree.
 - With `estimated`, the implementer's answer is not checked: nothing is run, and the journal and
   the pull request say so.
 

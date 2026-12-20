@@ -2989,7 +2989,7 @@ public sealed class WidgetTests : IDisposable
 
         // What the agents are told can be opened too. A copy nobody changed is no text of the user's.
         var analyst = repositories.Instructions[0];
-        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer of failure paths", "Reviewer, from the second round", "Implementer, after a review", "Reviewer, of the fixes after the review", "Implementer, at your word", "Implementer, catching up", "Reporter"],
+        Assert.Equal(["Analyst", "Implementer", "Mutation tester", "Reviewer", "Reviewer of failure paths", "Reviewer, from the second round", "Implementer, after a review", "Mutation tester, after a fix", "Reviewer, of the fixes after the review", "Implementer, at your word", "Implementer, catching up", "Reporter"],
             repositories.Instructions.Select(instruction => instruction.Name));
         Assert.Equal("built in", analyst.State);
         var copy = analyst.Ensure();

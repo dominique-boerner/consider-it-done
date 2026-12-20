@@ -197,13 +197,16 @@ public abstract class PipelineTestBase : IDisposable
     protected const string SpaceRun = "test tests --only SpaceTests (tests/SpaceTests.cs)";
     protected const string CodeAsWritten = "return \"helo\";\nreturn word.Trim();\n";
 
-    /// <summary>Test runs in which GreetingTests notices a wrong word, and SpaceTests, where there is one, a space left in front.</summary>
+    /// <summary>
+    /// Test runs in which GreetingTests notices a wrong word, and SpaceTests, where there is one, a space
+    /// left in front, wherever the trimming is.
+    /// </summary>
     protected static ShellRunner TestRuns(List<string> commands) => (line, directory, _) =>
     {
         commands.Add(line);
         var code = File.ReadAllText(Path.Combine(directory, "greeting.cs"));
         var fails = line.StartsWith("test", StringComparison.Ordinal)
-            && (!code.Contains("\"helo\"") || (line.Contains("--only SpaceTests") && code.Contains("TrimEnd()")));
+            && (!code.Contains("\"helo\"") || (line.Contains("--only SpaceTests") && code.Contains("TrimEnd(")));
         return Task.FromResult(new ProcResult(fails ? 1 : 0, "ran", ""));
     };
 
@@ -211,10 +214,11 @@ public abstract class PipelineTestBase : IDisposable
     protected List<JournalEntry> SaidAfterTheAnswer(RunState state, string id) =>
         _store.ReadJournal(state.Id).Where(e => e.Stage == StageId.Mutation && e.Ref == id && e.Kind != JournalKind.Finding).ToList();
 
-    protected async Task AssertNoFaultStayedAsync(RunState state)
+    /// <param name="code">What greeting.cs holds after the run: as the implementer wrote it, where no fix changed it.</param>
+    protected async Task AssertNoFaultStayedAsync(RunState state, string code = CodeAsWritten)
     {
-        Assert.Equal(CodeAsWritten, await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:greeting.cs"));
-        Assert.Equal(CodeAsWritten, File.ReadAllText(Path.Combine(state.WorktreePath, "greeting.cs")));
+        Assert.Equal(code, await new Git(_repo).RunAsync(_ct, "show", $"{state.Branch}:greeting.cs"));
+        Assert.Equal(code, File.ReadAllText(Path.Combine(state.WorktreePath, "greeting.cs")));
         Assert.Equal("", (await new Git(state.WorktreePath).RunAsync(_ct, "status", "--porcelain")).Trim());
     }
 
@@ -564,6 +568,22 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The tests the implementer names in that answer. It writes the file of each, as one that added a test does.</summary>
         public List<MutantTest> MutantTests { get; init; } = [];
 
+        /// <summary>What else the implementer changes where it answers that it fixed a fault, given its worktree: such as moving the code of the fault.</summary>
+        public Action<string>? FixMoves { get; init; }
+
+        /// <summary>How the prompt that asks the mutation tester to place a fault anew is told from its first one.</summary>
+        public const string PlacingAnew = "## The fault to place anew";
+
+        /// <summary>Where the mutation tester places a fault anew whose code the fix moved; asked without one, it fails the test.</summary>
+        public MutantPlacement? Placement { get; init; }
+
+        /// <summary>The call that asks the mutation tester to place a fault anew fails, as one does that ran into its time.</summary>
+        public bool PlacingFails { get; init; }
+
+        /// <summary>In how many calls to place a fault anew the mutation tester runs into the limit of the plan, as <see cref="LimitHit"/>.</summary>
+        public int PlacingLimits { get; init; }
+        private int _placingLimited;
+
         /// <summary>The lesson the implementer gives with each answer to what the user asks, asked for or not.</summary>
         public string Lesson { get; init; } = "";
 
@@ -616,10 +636,16 @@ public abstract class PipelineTestBase : IDisposable
                 foreach (var call in AsksFor) Answers.Add(leave(call, ct).GetAwaiter().GetResult());
             if (request.Resume && Forgotten.Contains(request.SessionId))
                 return Task.FromResult(new AgentResult(false, null, "", 0, $"No conversation found with session ID: {request.SessionId}"));
+            const string said = "You've hit your 5-hour limit · resets 3:50pm (Europe/Berlin)";
             if (request.Name == LimitOn && _limited < Limits)
             {
                 _limited++;
-                const string said = "You've hit your 5-hour limit · resets 3:50pm (Europe/Berlin)";
+                return Task.FromResult(new AgentResult(false, null, said, 0.5, said) { Limit = LimitHit });
+            }
+
+            if (request.Name == "mutation" && request.Prompt.Contains(PlacingAnew) && _placingLimited < PlacingLimits)
+            {
+                _placingLimited++;
                 return Task.FromResult(new AgentResult(false, null, said, 0.5, said) { Limit = LimitHit });
             }
 
@@ -671,6 +697,11 @@ public abstract class PipelineTestBase : IDisposable
                     break;
                 case "implementation" when ImplementsNothing:
                     result = new ImplementationResult { Summary = "Nothing done: the code this builds on is not here.\n\nRead the places again.", OpenIssues = ["Finding 4 needs more care."] };
+                    break;
+                case "mutation" when request.Prompt.Contains(PlacingAnew) && PlacingFails:
+                    return Task.FromResult(new AgentResult(false, null, "", 0.01, "it ran out of time"));
+                case "mutation" when request.Prompt.Contains(PlacingAnew):
+                    result = Placement ?? throw new InvalidOperationException("The mutation tester was asked to place a fault anew.");
                     break;
                 case "mutation":
                     result = new MutationProposal { Mutants = Mutants };
@@ -770,6 +801,7 @@ public abstract class PipelineTestBase : IDisposable
                     {
                         foreach (var test in MutantTests)
                             File.WriteAllText(Path.Combine(request.WorkingDirectory, test.File), "// tests\n");
+                        FixMoves?.Invoke(request.WorkingDirectory);
                     }
 
                     result = new FixResult
