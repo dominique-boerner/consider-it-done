@@ -318,8 +318,8 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
   in the address ends up in its access log. Caddy writes no access log unless told to, and the
   `Caddyfile` of the repository replaces such a token in what it does log.
 - `CID_QUEUE_DATA` is the folder of the one file the queue keeps everything in: `cid-queue.db`, a
-  SQLite database with the tasks, and with whatever else the queue keeps later. Without it the
-  folder is `cid-queue` in the local application data of the user it runs as
+  SQLite database with the tasks, the machines of the developers and the projects of the team.
+  Without it the folder is `cid-queue` in the local application data of the user it runs as
   (`~/.local/share/cid-queue` on Linux). In the image it is `/data`, a volume.
 - `--urls` or `ASPNETCORE_URLS` say where it listens; the image listens on 8080. It speaks plain
   HTTP: put a reverse proxy with HTTPS in front of it, as the token goes along with every request.
@@ -331,11 +331,14 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 |---|---|
 | `GET /tasks[?status=open]` | the tasks, the oldest first; `open`, `taken` or `done` narrows it |
 | `GET /tasks/<id>` | one task |
-| `POST /tasks` | a new task: `repository`, `title`, and `text`, `key`, `link` where there are some; 201 with it. 200 with the task that has the key already, while it is open or taken |
+| `POST /tasks` | a new task: `title`, and `text`, `key`, `link` where there are some; its repository by `repository`, or by `project`, or by a `key` whose prefix is a project; 201 with it. 200 with the task that has the key already, while it is open or taken. 422 with the projects the server knows, for a project it does not know |
 | `POST /tasks/<id>/take` | `{"by": "<who>"}`; 409 with who has it, where someone was faster |
 | `POST /tasks/<id>/release` | back to open; with `{"by": "<who>"}` only while it is theirs |
 | `POST /tasks/<id>/done` | `{"run_id": "…", "pr_url": "…"}`; with `"by"` only while it is theirs, taken or done by them |
 | `DELETE /tasks/<id>[?force=true]` | takes an open or a done task out for good, 200 with it as it was; a taken one only with `force=true`, else 409 with who has it; 404 where there is none |
+| `GET /projects` | the projects, each with its `name` and the `repository` it is cloned from |
+| `PUT /projects/<name>` | `{"repository": "<clone address>"}`, with the token of the team; 201 with a new project, 200 with a replaced one; 403 with the token of a machine |
+| `DELETE /projects/<name>` | with the token of the team; 200 with the project as it was; 404 where there is none |
 
 ### Signing in
 
@@ -501,6 +504,34 @@ Which tasks go to the queue, and when, is up to whatever sends them; an issue tr
 sends a web request on an issue moved to a status does, with the issue's fields put into that
 body. A tool that cannot set a header can bring the token as `?token=<token>` in the address
 instead; keep that address out of the access log of the proxy.
+
+A sender does not have to know the clone address. The server keeps the **projects** of the team,
+each with the address its repository is cloned from. An admin adds one with the token of the team:
+
+```
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"repository": "https://github.com/team/shop.git"}' \
+  https://queue.example.com/projects/SHOP
+```
+
+A task may then name `"project": "SHOP"` instead of `repository`. It may also name neither: the
+prefix of its key picks the project, so `SHOP-123` goes to the repository of `SHOP`, and
+`MY-APP-7` to the one of `MY-APP`. One rule of an issue tracker so does for every project. In
+Jira, its web request sends this body:
+
+```
+{"key": "{{issue.key}}", "title": "{{issue.summary.jsonEncode}}", "text": "{{issue.description.jsonEncode}}", "link": "{{issue.url}}"}
+```
+
+The name of a project is what stands before the number in its keys: letters, digits, hyphens and
+underscores, compared ignoring case. A `repository` in the body wins over the prefix of the key,
+so a sender that names the address works as before; a body with both `repository` and `project`
+is refused with 400. A project the server does not know is answered with 422: the `error` names
+the projects it knows, and `projects` lists them for a tool to read. `PUT` on a name that is
+there replaces its address, and `DELETE /projects/SHOP` removes it. A task keeps the address it
+came in with: a project that is changed or removed later moves no task that is in the queue
+already. The token of a developer's machine reads the projects with `GET /projects` and changes
+none. For now they are edited through the API only; a page in CID Web comes later.
 
 One task per key: while a task of the same repository has the key and is open or taken, a POST of
 it makes no second one, so an issue moved to that status twice is in the queue once. The key is

@@ -12,6 +12,9 @@ using Microsoft.AspNetCore.HttpOverrides;
 // who has which task and the pull request it led to. A task that should not be worked, sent by
 // mistake or no longer wanted, is removed with a DELETE. It sends nothing anywhere.
 //
+// The server keeps the projects of the team as well, each with the address its repository is cloned
+// from, in the same file: a sender names a project, or only a key of one, instead of the address.
+//
 // CID_QUEUE_TOKEN  the token every request has to bring; the queue does not start without one
 // CID_QUEUE_DATA   the folder of the one file the queue keeps its tasks in, cid-queue.db
 // --urls, ASPNETCORE_URLS  where it listens; HTTPS is for a proxy in front of it, whose
@@ -33,6 +36,7 @@ builder.Services.AddOptions<Microsoft.AspNetCore.DataProtection.KeyManagement.Ke
         Directory.CreateDirectory(Path.Combine(Program.DataFolder(configuration), "keys")), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Machines>();
+builder.Services.AddSingleton<Projects>();
 builder.Services.AddSingleton<Runners>();
 // What a runner says of a run, with its plan and its findings, is larger than the 32 KB a message may have by default.
 builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 4 * 1024 * 1024);
@@ -76,6 +80,7 @@ foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", p
 
 var machines = app.Services.GetRequiredService<Machines>();
 var runners = app.Services.GetRequiredService<Runners>();
+var projects = app.Services.GetRequiredService<Projects>();
 
 // Every request to the API brings a token: as a header, or in the address, for a tool that cannot
 // set headers. It is the token of the team, or the one a developer's machine got with cid login:
@@ -132,12 +137,39 @@ app.MapGet("/tasks/{id}", (string id) => store.Get(id) is { } task ? Program.Jso
 
 // The one way a task comes in: by hand, or from any tool that can send a request. One task per key:
 // while a task of the repository has the key and is open or taken, a POST of it is answered with that one.
+// Its repository is named by its address, or by a project, or by the key alone, whose prefix is one.
+// The task keeps the address: nothing that reads the queue has to know of projects.
 app.MapPost("/tasks", async (HttpRequest request) =>
 {
+    const string needs = "A task needs \"repository\", the address it is cloned from, or \"project\", or a \"key\" such as SHOP-123 whose prefix is a project of this server; and a \"title\".";
     var (body, problem) = await Program.BodyAsync<NewTask>(request);
     if (problem is not null) return problem;
-    if (body?.Repository?.Trim() is not { Length: > 0 } repository || body.Title?.Trim() is not { Length: > 0 } title)
-        return Program.Json(Program.Error("A task needs \"repository\", the address it is cloned from, and a \"title\"."), StatusCodes.Status400BadRequest);
+    if (body?.Title?.Trim() is not { Length: > 0 } title) return Program.Json(Program.Error(needs), StatusCodes.Status400BadRequest);
+
+    var repository = body.Repository?.Trim() ?? "";
+    var project = body.Project?.Trim() ?? "";
+    if (repository.Length > 0 && project.Length > 0)
+        return Program.Json(Program.Error("A task names \"repository\" or \"project\", not both."), StatusCodes.Status400BadRequest);
+
+    if (repository.Length == 0)
+    {
+        if ((project.Length > 0 ? project : Projects.OfKey(body.Key ?? "")) is not { } named)
+            return Program.Json(Program.Error(needs), StatusCodes.Status400BadRequest);
+
+        if (projects.Find(named) is not { } found)
+        {
+            var known = projects.All().Select(one => one.Name).ToList();
+            var unknown = project.Length > 0
+                ? $"There is no project {named} on this server."
+                : $"The key {body.Key!.Trim()} names the project {named}, which this server does not know, and the task names no \"repository\".";
+            var knows = known.Count > 0
+                ? $"It knows {string.Join(", ", known)}."
+                : "It knows none yet: an admin adds one with PUT /projects/<name> and the token of the team.";
+            return Program.Json(new { Error = $"{unknown} {knows}", Projects = known }, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        repository = found.Repository;
+    }
 
     var answer = store.Add(repository, title, body.Text ?? "", body.Key ?? "", body.Link);
     if (answer.Accepted) store.Tell();
@@ -217,6 +249,34 @@ app.MapPost("/tasks/{id}/done", async (string id, HttpRequest request) =>
         : Program.NotFound(id);
 });
 
+// The projects and the addresses their repositories are cloned from, for any token.
+app.MapGet("/projects", () => Program.Json(projects.All()));
+
+// Adds a project, or replaces the one of that name. Only with the token of the team: whoever
+// changes where a project points decides where its tasks are worked.
+app.MapPut("/projects/{name}", async (string name, HttpRequest request) =>
+{
+    if (Program.Person(request) is not null) return Program.ProjectsAreTheTeams();
+    var (body, problem) = await Program.BodyAsync<ProjectBody>(request);
+    if (problem is not null) return problem;
+    if (!Projects.IsName(name))
+        return Program.Json(Program.Error("The name of a project is 1 to 64 letters, digits, hyphens and underscores, the first a letter or a digit: what stands before the number in its keys, such as SHOP for SHOP-123."), StatusCodes.Status400BadRequest);
+    if (body?.Repository?.Trim() is not { Length: > 0 } repository || repository.Any(char.IsControl))
+        return Program.Json(Program.Error("A project needs \"repository\", the address it is cloned from."), StatusCodes.Status400BadRequest);
+
+    var (created, project) = projects.Put(name, repository);
+    return Program.Json(project, created ? StatusCodes.Status201Created : StatusCodes.Status200OK);
+});
+
+// Tasks that came in by the project stay where they are.
+app.MapDelete("/projects/{name}", (string name, HttpRequest request) =>
+{
+    if (Program.Person(request) is not null) return Program.ProjectsAreTheTeams();
+    return projects.Remove(name) is { } project
+        ? Program.Json(project)
+        : Program.Json(Program.Error($"There is no project {name}."), StatusCodes.Status404NotFound);
+});
+
 // A machine logs in without a token, as it has none yet: it asks for a code, its developer confirms
 // the code on the page /login/device where they are signed in, and the machine asks until then.
 app.MapPost("/login/start", async (HttpRequest request) =>
@@ -257,8 +317,13 @@ return 0;
 /// <summary>The queue; partial so that its tests can start it.</summary>
 public partial class Program
 {
-    /// <summary>Whether a path is of the API, which asks for the token, and not of the pages.</summary>
-    internal static bool IsApi(PathString path) => path.StartsWithSegments("/tasks") || path.StartsWithSegments(RunnerProtocol.Path);
+    /// <summary>
+    /// Whether a path is of the API, which asks for the token, and not of the pages: the tasks, the
+    /// projects and the runners. A page must not live under one of these paths, as it would be asked
+    /// for the token: a page for the projects goes elsewhere, such as /admin/projects.
+    /// </summary>
+    internal static bool IsApi(PathString path) =>
+        path.StartsWithSegments("/tasks") || path.StartsWithSegments("/projects") || path.StartsWithSegments(RunnerProtocol.Path);
 
     /// <summary>The folder of the file the tasks are kept in: CID_QUEUE_DATA, or a folder of the user the queue runs as.</summary>
     internal static string DataFolder(IConfiguration configuration) =>
@@ -296,6 +361,10 @@ public partial class Program
 
     internal static object Error(string text) => new { Error = text };
 
+    /// <summary>What a request that would change the projects with the token of a machine is answered.</summary>
+    internal static IResult ProjectsAreTheTeams() =>
+        Json(Error("The projects are changed with the token of the team, by an admin. The token of a machine only reads them."), StatusCodes.Status403Forbidden);
+
     internal static IResult NotFound(string id) => Json(Error($"There is no task {id}."), StatusCodes.Status404NotFound);
 
     /// <summary>The body of a request; null where it is empty, and what to answer where it is no JSON of that kind.</summary>
@@ -319,10 +388,17 @@ public partial class Program
 internal sealed class NewTask
 {
     public string? Repository { get; set; }
+    public string? Project { get; set; }
     public string? Title { get; set; }
     public string? Text { get; set; }
     public string? Key { get; set; }
     public string? Link { get; set; }
+}
+
+/// <summary>What a project is put with: where its repository is cloned from.</summary>
+internal sealed class ProjectBody
+{
+    public string? Repository { get; set; }
 }
 
 internal sealed class LoginStartBody
