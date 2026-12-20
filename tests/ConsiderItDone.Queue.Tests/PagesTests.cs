@@ -296,7 +296,9 @@ public sealed class PagesTests : IDisposable
         // Nothing written: nothing to send.
         Assert.True(page.Find("#send").HasAttribute("disabled"));
 
-        Act(() => page.Find("#repository").Change(Remotes.Normal(Web)));
+        Act(() => page.Find("#repository").Click());
+        Act(() => Row(page, "repository", "web").Click());
+        Assert.Equal("The repository the task is for: web", page.Find("#repository").GetAttribute("aria-label"));
         Act(() => page.Find("#task").Input("# Trim empty lines\n\nLines of only spaces count as empty."));
         Act(() => page.Find("#send").Click());
 
@@ -310,6 +312,211 @@ public sealed class PagesTests : IDisposable
         Act(() => page.Find("#task").Input("Say hello"));
         Act(() => page.Find("#task").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true }));
         Assert.Equal(2, Store.List().Count);
+    }
+
+    /// <summary>The row of an open choice that shows a name.</summary>
+    private static AngleSharp.Dom.IElement Row(IRenderedComponent<Home> page, string choice, string name) =>
+        page.FindAll($"#{choice}-list [role=option]").Single(row => row.QuerySelector(".name")!.TextContent == name);
+
+    private static KeyboardEventArgs Key(string key) => new() { Key = key };
+
+    /// <summary>The name of the row an open choice marks for the keyboard, as its button says it to a screen reader.</summary>
+    private static string? Marked(IRenderedComponent<Home> page, string choice) =>
+        page.Find("#" + choice).GetAttribute("aria-activedescendant") is { Length: > 0 } id ? page.Find("#" + id + " .name").TextContent : null;
+
+    [Fact]
+    public void Both_choices_of_the_start_open_a_popover_of_the_page_and_the_queue_shows_what_was_chosen()
+    {
+        Runner(Alex, Shop, Web, "https://gitlab.example.com/other/shop.git");
+        Posted(Shop, "SHOP-1", "Add a greeting");
+        Posted(Web, "WEB-1", "Offer pickup at a store");
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+
+        // No list of the operating system anywhere on the page.
+        Assert.Empty(page.FindAll("select"));
+        var button = page.Find("#repository");
+        Assert.Equal(("BUTTON", "combobox", "listbox", "false", "repository-list", "The repository the task is for: shop", "shop"),
+            (button.TagName, button.GetAttribute("role"), button.GetAttribute("aria-haspopup"), button.GetAttribute("aria-expanded"), button.GetAttribute("aria-controls"), button.GetAttribute("aria-label"), button.GetAttribute("title")));
+        Assert.Empty(page.FindAll("[role=listbox]"));
+
+        Act(() => page.Find("#repository").Click());
+
+        // One row for each, with where it is cloned from, which tells two of one name apart; the chosen one is said as selected and has the check.
+        Assert.Equal("true", page.Find("#repository").GetAttribute("aria-expanded"));
+        Assert.Equal("The repository the task is for", page.Find("#repository-list").GetAttribute("aria-label"));
+        Assert.Equal(["shop|github.com/team/shop", "web|github.com/team/web", "shop|gitlab.example.com/other/shop"],
+            page.FindAll("#repository-list [role=option]").Select(row => $"{row.QuerySelector(".name")!.TextContent}|{row.QuerySelector("small")!.TextContent}"));
+        Assert.Equal(["true", "false", "false"], page.FindAll("#repository-list [role=option]").Select(row => row.GetAttribute("aria-selected")));
+        Assert.Equal([RunLines.Check, "", ""], page.FindAll("#repository-list .mark").Select(mark => mark.TextContent));
+        // Three rows: no search field.
+        Assert.Empty(page.FindAll("#repository-search"));
+
+        // The queue's: "All my repositories" first, and what is chosen there is all the queue shows.
+        Act(() => page.Find("#only").Click());
+        Assert.Empty(page.FindAll("#repository-list"));
+        Assert.Equal(["All my repositories", "shop", "web", "shop"], page.FindAll("#only-list [role=option] .name").Select(name => name.TextContent));
+        Assert.Equal("Which repositories: All my repositories", page.Find("#only").GetAttribute("aria-label"));
+        Act(() => Row(page, "only", "web").Click());
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.Equal("Which repositories: web", page.Find("#only").GetAttribute("aria-label"));
+        Assert.Equal("WEB-1", Assert.Single(page.FindAll(".task .key")).TextContent);
+
+        Act(() => page.Find("#only").Click());
+        Act(() => Row(page, "only", "All my repositories").Click());
+        Assert.Equal(["SHOP-1", "WEB-1"], page.FindAll(".task .key").Select(key => key.TextContent));
+
+        // A press beside it closes it without choosing, and so does a second press on its button.
+        Act(() => page.Find("#only").Click());
+        Act(() => page.Find("#queue-title").ParentElement!.QuerySelector(".veil")!.Click());
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Act(() => page.Find("#only").Click());
+        Act(() => page.Find("#only").Click());
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.Equal("Which repositories: All my repositories", page.Find("#only").GetAttribute("aria-label"));
+    }
+
+    [Fact]
+    public void A_choice_is_opened_moved_through_and_made_by_the_keys_and_the_focus_stays_with_its_button()
+    {
+        Runner(Alex, Shop, Web, "https://github.com/team/warehouse.git", "https://github.com/team/api.git");
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+        var known = page.Find("#repository").GetAttribute("blazor:elementreference")!;
+        string[] Focus() => [.. pages.JSInterop.Invocations.Where(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal))
+            .Select(call => ((Microsoft.AspNetCore.Components.ElementReference)call.Arguments[0]!).Id == known ? "button" : "elsewhere")];
+
+        // Arrow down opens it, with the mark on what is chosen.
+        Act(() => page.Find("#repository").KeyDown(Key("ArrowDown")));
+        Assert.Equal(("true", "shop"), (page.Find("#repository").GetAttribute("aria-expanded"), Marked(page, "repository")));
+
+        // The arrows move and stop at the ends; Home and End go to the first and the last.
+        Act(() => page.Find("#repository").KeyDown(Key("ArrowDown")));
+        Assert.Equal("web", Marked(page, "repository"));
+        Act(() => page.Find("#repository").KeyDown(Key("End")));
+        Assert.Equal("api", Marked(page, "repository"));
+        Act(() => page.Find("#repository").KeyDown(Key("ArrowDown")));
+        Assert.Equal("api", Marked(page, "repository"));
+        Act(() => page.Find("#repository").KeyDown(Key("Home")));
+        Act(() => page.Find("#repository").KeyDown(Key("ArrowUp")));
+        Assert.Equal("shop", Marked(page, "repository"));
+        Assert.Contains("marked", page.Find("#repository-option-0").ClassList);
+
+        // A letter goes to the next row that starts with it, round from the one below.
+        Act(() => page.Find("#repository").KeyDown(Key("w")));
+        Assert.Equal("web", Marked(page, "repository"));
+        Act(() => page.Find("#repository").KeyDown(Key("W")));
+        Assert.Equal("warehouse", Marked(page, "repository"));
+        Act(() => page.Find("#repository").KeyDown(Key("w")));
+        Assert.Equal("web", Marked(page, "repository"));
+        Act(() => page.Find("#repository").KeyDown(Key("x")));
+        Assert.Equal("web", Marked(page, "repository"));
+
+        // Escape closes it without choosing, and the focus is on the button.
+        Act(() => page.Find("#repository").KeyDown(Escape));
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.Equal("The repository the task is for: shop", page.Find("#repository").GetAttribute("aria-label"));
+        Assert.Equal(["button"], Focus());
+
+        // Enter chooses what is marked and closes; the press of the button that the key makes as well does not open it again.
+        Act(() => page.Find("#repository").KeyDown(Key("ArrowDown")));
+        Act(() => page.Find("#repository").KeyDown(Key("End")));
+        Act(() => page.Find("#repository").KeyDown(Key("Enter")));
+        Act(() => page.Find("#repository").Click(new MouseEventArgs { Detail = 0 }));
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.Equal("The repository the task is for: api", page.Find("#repository").GetAttribute("aria-label"));
+        Assert.Equal(["button", "button"], Focus());
+
+        // Enter and Space on the closed button press it, which opens it; Space chooses as Enter does.
+        Act(() => page.Find("#repository").Click(new MouseEventArgs { Detail = 0 }));
+        Assert.Equal(("true", "api"), (page.Find("#repository").GetAttribute("aria-expanded"), Marked(page, "repository")));
+        Act(() => page.Find("#repository").KeyDown(Key("ArrowUp")));
+        Act(() => page.Find("#repository").KeyDown(Key(" ")));
+        Act(() => page.Find("#repository").Click(new MouseEventArgs { Detail = 0 }));
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.Equal("The repository the task is for: warehouse", page.Find("#repository").GetAttribute("aria-label"));
+
+        // The task goes where the keys chose.
+        Act(() => page.Find("#task").Input("Count the pallets"));
+        Act(() => page.Find("#send").Click());
+        Assert.Equal(Remotes.Normal("https://github.com/team/warehouse.git"), Assert.Single(Store.List()).Repository);
+    }
+
+    [Fact]
+    public void With_more_than_eight_repositories_a_search_field_narrows_the_rows_and_has_the_focus()
+    {
+        Runner(Alex, [.. Enumerable.Range(1, 9).Select(number => $"https://github.com/team/service-{number}.git")]);
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+        var button = page.Find("#repository").GetAttribute("blazor:elementreference")!;
+
+        Act(() => page.Find("#repository").Click());
+
+        var field = page.Find("#repository-search");
+        Assert.Equal(("search", "Search: The repository the task is for", "repository-list"), (field.GetAttribute("type"), field.GetAttribute("aria-label"), field.GetAttribute("aria-controls")));
+        var focused = pages.JSInterop.Invocations.Last(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal));
+        Assert.NotEqual(button, ((Microsoft.AspNetCore.Components.ElementReference)focused.Arguments[0]!).Id);
+        Assert.Equal(9, page.FindAll("#repository-list [role=option]").Count);
+
+        // By name, and by where it is cloned from; capitals do not matter.
+        Act(() => page.Find("#repository-search").Input("SERVICE-7"));
+        Assert.Equal("service-7", Assert.Single(page.FindAll("#repository-list [role=option] .name")).TextContent);
+        Assert.Equal("repository-option-6", page.Find("#repository-search").GetAttribute("aria-activedescendant"));
+        Act(() => page.Find("#repository-search").Input("github.com/team"));
+        Assert.Equal(9, page.FindAll("#repository-list [role=option]").Count);
+        Act(() => page.Find("#repository-search").Input("nothing such"));
+        Assert.Empty(page.FindAll("#repository-list [role=option]"));
+        Assert.Equal("No repository matches.", page.Find("#repository-list .none").TextContent);
+
+        // Enter with nothing found chooses nothing; with a row found it chooses it, and the focus goes back to the button.
+        Act(() => page.Find("#repository-search").Input("service-4"));
+        Act(() => page.Find("#repository-search").KeyDown(Key("Enter")));
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.Equal("The repository the task is for: service-4", page.Find("#repository").GetAttribute("aria-label"));
+        focused = pages.JSInterop.Invocations.Last(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal));
+        Assert.Equal(button, ((Microsoft.AspNetCore.Components.ElementReference)focused.Arguments[0]!).Id);
+
+        // The queue's choice has the field too.
+        Act(() => page.Find("#only").Click());
+        Assert.NotEmpty(page.FindAll("#only-search"));
+    }
+
+    [Fact]
+    public void A_choice_and_the_panels_of_the_bar_are_open_one_at_a_time_and_rows_that_change_do_not_close_it()
+    {
+        Runner(Alex, Shop, Web);
+        Run(Alex, "run-asks", RunStatus.Waiting, "Add a greeting");
+        using var pages = Pages(Alex);
+        var page = pages.Render<Home>();
+
+        // The bell closes the choice, the choice closes the bell, and one choice the other.
+        Act(() => page.Find("#repository").Click());
+        Act(() => page.Find("#bell").Click());
+        Assert.Empty(page.FindAll("[role=listbox]"));
+        Assert.NotEmpty(page.FindAll("#notifications"));
+        Act(() => page.Find("#only").Click());
+        Assert.Empty(page.FindAll("#notifications"));
+        Assert.NotEmpty(page.FindAll("#only-list"));
+        Act(() => page.Find("#repository").Click());
+        Assert.Empty(page.FindAll("#only-list"));
+        Assert.Equal(2, page.FindAll("#repository-list [role=option]").Count);
+
+        // A repository more on the machine: the rows follow, and the popover stays.
+        Act(() => Runner(Alex, Shop, Web, "https://github.com/team/api.git"));
+        page.WaitForAssertion(() => Assert.Equal(["shop", "web", "api"], page.FindAll("#repository-list [role=option] .name").Select(name => name.TextContent)));
+        Assert.Equal("true", page.Find("#repository").GetAttribute("aria-expanded"));
+    }
+
+    [Fact]
+    public void Without_a_repository_the_choice_says_so_and_cannot_be_pressed()
+    {
+        Runners.Connected(Alex, Alex.Id + "-connection");
+        Runners.Hello(Alex, Alex.Id + "-connection", new RunnerHello { Machine = "alex-laptop", Version = "1.2.3" });
+        using var pages = Pages(Alex);
+
+        var button = pages.Render<Home>().Find("#repository");
+
+        Assert.Equal(("No repository", "The repository the task is for: No repository", true), (button.QuerySelector(".name")!.TextContent, button.GetAttribute("aria-label"), button.HasAttribute("disabled")));
     }
 
     [Fact]

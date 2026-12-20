@@ -1,0 +1,242 @@
+@* One of several, chosen from a popover drawn as the rest of the pages: a button that shows the choice and opens a listbox. *@
+@implements IDisposable
+@inject IJSRuntime Script
+@{
+    var chosen = Options.FirstOrDefault(option => option.Value == Value);
+    var shown = Shown;
+    var at = _open && _at >= 0 && _at < shown.Count ? $"{Id}-option-{IndexOf(shown[_at])}" : null;
+}
+<div class="choice @Class @(_open ? "open" : "")" @onkeydown="OnKey">
+    <button type="button" id="@Id" @ref="_button" role="combobox" aria-haspopup="listbox" aria-expanded="@(_open ? "true" : "false")" aria-controls="@($"{Id}-list")"
+            aria-activedescendant="@(Searchable ? null : at)" aria-label="@($"{Label}: {chosen?.Name ?? Empty}")" title="@(chosen?.Name ?? Empty)"
+            disabled="@(Options.Count == 0)" @onclick="Toggle">
+        @if (Icon.Length > 0)
+        {
+            <span class="icon" aria-hidden="true">@Icon</span>
+        }
+        <span class="name">@(chosen?.Name ?? Empty)</span>
+        <span class="chevron" aria-hidden="true">@RunLines.ChevronDown</span>
+    </button>
+    @if (_open)
+    {
+        <div class="veil" @onclick="() => Close(back: true)"></div>
+        <div class="pop @(End ? "end" : "")" @ref="_pop">
+            @if (Searchable)
+            {
+                <label class="find">
+                    <span class="icon" aria-hidden="true">@RunLines.Search</span>
+                    <input type="search" id="@($"{Id}-search")" @ref="_field" placeholder="Search …" aria-label="@($"Search: {Label}")" role="combobox" aria-expanded="true"
+                           aria-controls="@($"{Id}-list")" aria-activedescendant="@at" autocomplete="off" @bind="_search" @bind:event="oninput" @bind:after="Narrowed" />
+                </label>
+            }
+            <ul role="listbox" id="@($"{Id}-list")" aria-label="@Label">
+                @foreach (var option in shown)
+                {
+                    var index = IndexOf(option);
+                    var mine = option.Value == Value;
+                    <li role="option" id="@($"{Id}-option-{index}")" aria-selected="@(mine ? "true" : "false")" class="@(shown.IndexOf(option) == _at ? "marked" : "")" @onclick="() => Choose(option)">
+                        <span class="mark" aria-hidden="true">@(mine ? RunLines.Check : "")</span>
+                        <span class="what">
+                            <span class="name">@option.Name</span>
+                            @if (option.Detail.Length > 0)
+                            {
+                                <small>@option.Detail</small>
+                            }
+                        </span>
+                    </li>
+                }
+                @if (shown.Count == 0)
+                {
+                    <li class="none" role="presentation">@NoneFound</li>
+                }
+            </ul>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>One thing to choose: what is kept, what is shown, and a second line that tells it from another of the same name.</summary>
+    public sealed record Option(string Value, string Name, string Detail = "");
+
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+
+    /// <summary>What is chosen here, for who cannot see it: the button says it together with the choice.</summary>
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [Parameter, EditorRequired] public IReadOnlyList<Option> Options { get; set; } = [];
+    [Parameter] public string Value { get; set; } = "";
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>What the button says, and that it is not to press, while there is nothing to choose.</summary>
+    [Parameter] public string Empty { get; set; } = "";
+
+    [Parameter] public string NoneFound { get; set; } = "Nothing matches.";
+    [Parameter] public string Icon { get; set; } = "";
+    [Parameter] public string Class { get; set; } = "";
+
+    /// <summary>Whether a search field stands above the rows: for more of them than one takes in at a glance.</summary>
+    [Parameter] public bool Searchable { get; set; }
+
+    /// <summary>Whether the popover hangs from the right edge of its button, for one at the right of its card.</summary>
+    [Parameter] public bool End { get; set; }
+
+    /// <summary>The frame of the page, whose panels and this one are open one at a time.</summary>
+    [CascadingParameter] public Shell? Frame { get; set; }
+
+    private bool _open;
+    private int _at;
+    private string _search = "";
+    private ElementReference _button, _pop, _field;
+
+    /// <summary>What gets the focus once the popover is drawn or gone: the search field, or the button it came from.</summary>
+    private bool _toField, _toButton;
+
+    /// <summary>A key that chose or closed while the focus was on the button presses that button too: that press is not a wish to open it again.</summary>
+    private bool _swallow;
+
+    private List<Option> Shown => _search.Trim() is not { Length: > 0 } words || !Searchable
+        ? [.. Options]
+        : [.. Options.Where(option => option.Name.Contains(words, StringComparison.OrdinalIgnoreCase) || option.Detail.Contains(words, StringComparison.OrdinalIgnoreCase))];
+
+    private int IndexOf(Option option)
+    {
+        for (var index = 0; index < Options.Count; index++)
+        {
+            if (Options[index].Value == option.Value) return index;
+        }
+
+        return -1;
+    }
+
+    private void Toggle(MouseEventArgs press)
+    {
+        if (_swallow && press.Detail == 0)
+        {
+            _swallow = false;
+            return;
+        }
+
+        _swallow = false;
+        if (_open) Close(back: false);
+        else Open();
+    }
+
+    private void Open()
+    {
+        if (Options.Count == 0) return;
+        Frame?.Opened(this);
+        (_open, _search, _toField) = (true, "", Searchable);
+        _at = Math.Max(0, Shown.FindIndex(option => option.Value == Value));
+    }
+
+    /// <summary>Closes without choosing; the focus goes back to the button unless it never left it.</summary>
+    private void Close(bool back)
+    {
+        if (!_open) return;
+        (_open, _toField, _toButton) = (false, false, back || Searchable);
+        Frame?.Closed(this);
+    }
+
+    /// <summary>Another panel of the page opened: this one closes, and the focus is left to that panel.</summary>
+    internal void CloseFor()
+    {
+        if (!_open) return;
+        (_open, _toField, _toButton) = (false, false, false);
+        StateHasChanged();
+    }
+
+    private async Task Choose(Option option)
+    {
+        Close(back: true);
+        if (option.Value != Value)
+        {
+            Value = option.Value;
+            await ValueChanged.InvokeAsync(option.Value);
+        }
+    }
+
+    private void Narrowed() => _at = Shown.Count == 0 ? -1 : 0;
+
+    private async Task OnKey(KeyboardEventArgs key)
+    {
+        if (!_open)
+        {
+            // Enter and Space press the button, which opens it; the arrow opens it too.
+            if (key.Key is "ArrowDown" or "ArrowUp") Open();
+            return;
+        }
+
+        var shown = Shown;
+        switch (key.Key)
+        {
+            case "ArrowDown":
+                _at = shown.Count == 0 ? -1 : Math.Min(_at + 1, shown.Count - 1);
+                break;
+            case "ArrowUp":
+                _at = shown.Count == 0 ? -1 : Math.Max(_at - 1, 0);
+                break;
+            case "Home" when !Searchable:
+                _at = shown.Count == 0 ? -1 : 0;
+                break;
+            case "End" when !Searchable:
+                _at = shown.Count - 1;
+                break;
+            case "Enter":
+            case " " when !Searchable:
+                // The key presses the button under the focus as well.
+                _swallow = !Searchable;
+                if (_at >= 0 && _at < shown.Count) await Choose(shown[_at]);
+                else Close(back: true);
+                break;
+            case "Escape":
+                Close(back: true);
+                break;
+            case "Tab":
+                Close(back: false);
+                break;
+            case { Length: 1 } letter when !Searchable && !key.CtrlKey && !key.MetaKey && !key.AltKey:
+                // The next row that starts with the letter, round from the one below.
+                for (var step = 1; step <= shown.Count; step++)
+                {
+                    var next = (Math.Max(_at, 0) + step) % shown.Count;
+                    if (!shown[next].Name.StartsWith(letter, StringComparison.OrdinalIgnoreCase)) continue;
+                    _at = next;
+                    break;
+                }
+
+                break;
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        // The rows changed while it is open, as when a machine connects: the mark stays on a row there is.
+        if (_open && _at >= Shown.Count) _at = Shown.Count - 1;
+        if (_open && Options.Count == 0) (_open, _toField) = (false, false);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (_open) await Script.InvokeVoidAsync("cid.placeChoice", _button, _pop, End);
+            if (_toField && _open)
+            {
+                _toField = false;
+                await _field.FocusAsync();
+            }
+
+            if (_toButton && !_open)
+            {
+                _toButton = false;
+                await _button.FocusAsync();
+            }
+        }
+        catch (Exception gone) when (gone is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            // The page was left meanwhile.
+        }
+    }
+
+    public void Dispose() => Frame?.Closed(this);
+}

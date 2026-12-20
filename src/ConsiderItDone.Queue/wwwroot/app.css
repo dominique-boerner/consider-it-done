@@ -331,9 +331,34 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .compose .bar { display: flex; align-items: center; gap: 18px; padding: 6px 26px 22px 26px; color: var(--muted); }
 .compose .bar .icon { font-size: 19px; }
 .compose .clip { padding: 4px; margin: -4px; }
-.pick { display: inline-flex; align-items: center; gap: 10px; color: var(--soft); font-size: 16.5px; }
-.pick select { border: none; background: none; padding: 2px 0; color: inherit; font-size: inherit; cursor: pointer; appearance: none; -webkit-appearance: none; max-width: 340px; text-overflow: ellipsis; }
-.pick select option, .only select option { background: var(--card); color: var(--text); }
+/* One of several, chosen from a popover drawn as the pages are: the button shows the choice, the popover its rows. */
+.choice { position: relative; display: inline-flex; min-width: 0; }
+.choice > button { min-width: 0; max-width: 100%; gap: 10px; padding: 2px 0; border: none; background: none; color: inherit; font: inherit; border-radius: 6px; }
+.choice > button:hover:not(:disabled) { background: none; color: var(--text); }
+.choice > button .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.choice > button .chevron { font: 9px/1 CidIcons; color: var(--muted); transition: transform 0.12s; }
+.choice.open > button .chevron { transform: rotate(180deg); }
+/* Beside the popover: a press there closes it. */
+.choice .veil { position: fixed; inset: 0; z-index: 20; }
+.choice .pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 21; width: 340px; max-width: calc(100vw - 16px); padding: 6px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); color: var(--text); font-size: 14px; text-align: left; }
+.choice .pop.end { left: auto; right: 0; }
+.choice .find { display: flex; align-items: center; gap: 9px; height: 36px; margin: 2px 2px 6px; padding: 0 11px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--card) 60%, var(--page)); color: var(--muted); }
+.choice .find:focus-within { border-color: var(--line); }
+.choice .find .icon { font-size: 13px; }
+.choice .find input { flex: 1; min-width: 0; border: none; background: none; padding: 0; outline: none; font-size: 14px; color: var(--text); }
+.choice .find input::-webkit-search-cancel-button { display: none; }
+.choice ul { list-style: none; margin: 0; padding: 0; max-height: 392px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.choice li[role=option] { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 40px; padding: 7px 10px 8px 8px; border-radius: 8px; cursor: pointer; }
+.choice li[role=option]:hover, .choice li.marked { background: var(--hover); }
+.choice li .mark { font: 12px/1 CidIcons; color: var(--accent); }
+.choice li .what { display: grid; gap: 1px; min-width: 0; }
+.choice li .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.choice li small { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.choice li.none { padding: 12px 10px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .choice > button .chevron { transition: none; } }
+.pick { align-items: center; color: var(--soft); font-size: 16.5px; }
+.pick > button { max-width: 340px; }
+.pick > button .icon { color: var(--soft); }
 .compose .hint { margin-left: auto; font-size: 15.5px; }
 .send { background: none; border: none; padding: 4px; margin: -4px -2px -4px -6px; color: color-mix(in srgb, var(--implementer) 55%, var(--muted)); border-radius: 8px; }
 .send .icon { font-size: 22px; }
@@ -348,7 +373,7 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .queue h2 { font-size: 12px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--soft); }
 .queue h2 .count { letter-spacing: 0; font-weight: 600; color: var(--muted); margin-left: 6px; }
 .only { color: var(--muted); font-size: 13.5px; }
-.only select { border: none; background: none; padding: 0; color: inherit; font-size: inherit; cursor: pointer; appearance: none; -webkit-appearance: none; text-align: right; }
+.only > button { gap: 7px; padding: 0; }
 .task { display: flex; align-items: center; gap: 16px; padding: 13px 20px 14px; border-top: 1px solid var(--border); }
 .task details { flex: 1; min-width: 0; }
 .task summary { list-style: none; cursor: pointer; display: grid; gap: 5px; border-radius: 6px; }
@@ -546,7 +571,10 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
     .menu a { display: block; margin-top: 4px; padding: 11px 10px; border-top: 1px solid var(--border); text-underline-offset: 2px; }
 
     /* A phone zooms into a field whose text is smaller than 16. */
-    input, select, textarea, .search input, .only select, .prompt textarea, .prompt input[type=text] { font-size: 16px; }
+    input, select, textarea, .search input, .choice .find input, .prompt textarea, .prompt input[type=text] { font-size: 16px; }
+    /* The popover of a choice is as wide as the screen allows, and its rows are a finger high. */
+    .choice .pop { width: calc(100vw - 16px); }
+    .choice li[role=option] { min-height: 44px; }
 
     .start { padding: 28px 16px; }
     .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -560,10 +588,9 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
     .compose .hint { display: none; }
     .compose .send { margin-left: auto; }
     .pick { min-width: 0; flex: 1; }
-    .pick select { min-width: 0; max-width: 100%; }
+    .pick > button { max-width: 100%; }
     .queue h2 { flex: none; }
     .only { min-width: 0; }
-    .only select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
     .head, .scroll, .foot { padding-left: 16px; padding-right: 16px; }
     .head .names { flex-wrap: wrap; }
     /* The line of the stages keeps its words, and is moved sideways where it is longer than the screen. */
