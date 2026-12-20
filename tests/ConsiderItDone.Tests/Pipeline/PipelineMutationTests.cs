@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
+using CsCheck;
 
 namespace ConsiderItDone.Tests;
 
@@ -225,5 +226,79 @@ public sealed class PipelineMutationTests : PipelineTestBase
         // Of the two places that read alike, the one nearest to the line named was changed, and the line ends stayed.
         Assert.Contains("a + b;\r\nx > 0;\r\na - b;\r\n", seen);
         Assert.Equal("a + b;\r\nx > 0;\r\na + b;\r\n", File.ReadAllText(code));
+    }
+
+    [Fact]
+    public async Task A_fault_in_a_file_outside_the_repository_or_in_the_folder_of_git_is_never_put_in_place()
+    {
+        // Each of these files holds the code the faults quote, as one an agent was steered to name would.
+        const string Code = "a + b;\n";
+        var directory = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(Path.Combine(directory, ".git"));
+        File.WriteAllText(Path.Combine(directory, "Calc.cs"), Code);
+        File.WriteAllText(Path.Combine(directory, "CalcTests.cs"), "");
+        string[] elsewhere = [Path.Combine(_root, "outside.cs"), Path.Combine(directory, ".git", "config")];
+        foreach (var file in elsewhere) File.WriteAllText(file, Code);
+
+        Mutant Fault(string id, string file) => new()
+        {
+            Id = id, File = file, Line = 1, Original = "a + b", Replacement = "a - b",
+            Tests = [new MutantTest { File = "CalcTests.cs", Selector = "CalcTests" }],
+        };
+        List<Mutant> mutants =
+        [
+            Fault("M1", "../outside.cs"),
+            Fault("M2", elsewhere[0]),
+            Fault("M3", ".git/config"),
+            Fault("M4", "./sub/../../plain/.git/config"),
+            Fault("M5", "sub/../../plain/Calc.cs"),
+        ];
+        var seen = new List<string>();
+
+        Task<ProcResult> Shell(string line, string where, CancellationToken ct)
+        {
+            seen.AddRange(elsewhere.Select(File.ReadAllText));
+            return Task.FromResult(new ProcResult(File.ReadAllText(Path.Combine(directory, "Calc.cs")).Contains("a - b") ? 1 : 0, "", ""));
+        }
+
+        await new MutationRunner(directory, new CidConfig { MutationTest = "test {test}" }, Shell, _ => { }, (_, _) => { }).RunAsync(mutants, _ct);
+
+        // Only the fault in the repository was put in place: the tests ran with it and noticed it.
+        Assert.Equal(
+            [("M1", "invalid"), ("M2", "invalid"), ("M3", "invalid"), ("M4", "invalid"), ("M5", "killed")],
+            mutants.Select(mutant => (mutant.Id, mutant.Outcome)));
+        Assert.All(mutants.Take(4), mutant => Assert.Equal("The file it changes lies outside the repository.", mutant.OutcomeNote));
+        Assert.NotEmpty(seen);
+        Assert.All(seen, text => Assert.Equal(Code, text));
+        Assert.All(elsewhere, file => Assert.Equal(Code, File.ReadAllText(file)));
+    }
+
+    private static readonly string[] Segments = ["a", "b", "plain", "..", ".", ".git", ".Git", "git", ".gitignore"];
+
+    [Fact]
+    public void Whatever_path_an_agent_names_a_fault_goes_only_into_a_file_below_the_worktree_and_outside_the_folder_of_git()
+    {
+        var root = Path.Combine(_root, "plain");
+        var top = Path.GetFullPath(root).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        var step = Gen.OneOf(Segments.Select(name => Gen.Const(name)).ToArray());
+        Gen.Select(step.Array[1, 6], Gen.OneOf(Gen.Const('/'), Gen.Const(Path.DirectorySeparatorChar))).Sample(made =>
+        {
+            var (segments, separator) = made;
+            var file = string.Join(separator, segments);
+
+            // Where the path leads, by walking its segments from the root one by one.
+            var at = top.ToList();
+            foreach (var segment in segments)
+            {
+                // Above the root of the drive, or of the file system, there is nothing to go to.
+                if (segment == "..") { if (at.Count > (OperatingSystem.IsWindows() ? 1 : 0)) at.RemoveAt(at.Count - 1); }
+                else if (segment != ".") at.Add(segment);
+            }
+
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var below = at.Count > top.Length && at.Take(top.Length).SequenceEqual(top, comparer);
+            var expected = below && !at.Skip(top.Length).Contains(".git", comparer);
+            Assert.True(expected == MutationRunner.Inside(root, file), $"{file}: expected {expected}");
+        });
     }
 }

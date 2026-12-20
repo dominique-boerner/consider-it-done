@@ -1253,6 +1253,8 @@ public sealed class Pipeline
         var measured = _measured = mode == MutationMode.Measured;
         var limit = Math.Max(1, _config.MutationLimit);
         _store.Write(_state.Id, "mutation.diff", await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
+        _mutatedAt = await _git.LineAsync(ct, "rev-parse", "HEAD");
+        _store.Write(_state.Id, "mutation.head", _mutatedAt + "\n");
         var prompt = _prompts.Fill(
             "mutation",
             ("requirements", requirements),
@@ -1344,6 +1346,9 @@ public sealed class Pipeline
     private List<Mutant> _mutants = [];
     private bool _measured;
 
+    /// <summary>The commit the faults were first tried on; empty for a run that began before it was kept.</summary>
+    private string _mutatedAt = "";
+
     /// <summary>
     /// Checks what the implementer answered to the faults the tests did not notice. Where the tests are
     /// run, every fault it says it fixed is put in place again, on the code as it stands now, and run
@@ -1403,25 +1408,71 @@ public sealed class Pipeline
         var logs = Path.GetDirectoryName(_store.FilePath(_state.Id, Path.Combine("logs", "mutation.jsonl")))!;
         Directory.CreateDirectory(logs);
 
+        // Where the fix moved or reworded the code of a fault, the mutation tester is asked once to place
+        // the same fault where that code is now. The copy takes the place of the fault under its id.
+        var root = _state.WorktreePath;
+        var moved = new Dictionary<string, (Mutant First, string? Gone, string? Failed)>();
+        foreach (var first in again.Where(mutant => !MutationRunner.Places(root, mutant)).ToList())
+        {
+            if (moved.Count == 0)
+                _store.Write(_state.Id, "mutation-anew.diff", await _git.RunAsync(ct, "diff", _mutatedAt.Length > 0 ? _mutatedAt : _state.BaseCommit, "HEAD"));
+            try
+            {
+                var placement = await PlaceAnewAsync(first, ct);
+                var reason = Texts.OneLine(placement.Reason);
+                moved[first.Id] = (first, placement.Gone ? (reason.Length > 0 ? reason : "the mutation tester gave no reason.") : null, null);
+                if (!placement.Gone) again[again.IndexOf(first)] = first.PlacedAnew(placement);
+            }
+            catch (PipelineException e)
+            {
+                moved[first.Id] = (first, null, e.Message);
+            }
+        }
+
         // A runner of its own: the tests are run with nothing changed once more, on the code as it is now.
+        // A fault that cannot be put in place is not handed to it, and tells nothing.
         var runner = new MutationRunner(
-            _state.WorktreePath,
+            root,
             _config,
             _shell,
             line => Activity(StageId.Mutation, line),
             (id, text) => File.AppendAllText(Path.Combine(logs, $"mutation-retry-{id}.log"), text));
-        await runner.RunAsync(again, ct);
+        var tried = again.Where(mutant => !moved.TryGetValue(mutant.Id, out var at) || (at is { Gone: null, Failed: null } && MutationRunner.Places(root, mutant))).ToList();
+        await runner.RunAsync(tried, ct);
+        foreach (var mutant in again.Except(tried))
+        {
+            mutant.Outcome = MutantOutcome.Invalid;
+            mutant.OutcomeNote = moved[mutant.Id] switch
+            {
+                { Gone: { } reason } => $"The code is gone, {reason}",
+                { Failed: { } failure } => $"Its code was not where it was, and asking the mutation tester to place it anew failed: {failure.TrimEnd('.')}.",
+                _ when !MutationRunner.Inside(root, mutant.File) => "Its code was not where it was, and the mutation tester placed it anew in a file outside the repository, which cid does not write.",
+                _ => "Its code was not where it was, and where the mutation tester placed it anew it was not found either.",
+            };
+        }
+
         _store.Write(_state.Id, "mutation-retry.json", JsonSerializer.Serialize(again, Json.Indented));
 
         foreach (var mutant in again)
         {
+            // A fault placed anew is said with both places: where it was first, and where it was placed now.
+            var first = moved.TryGetValue(mutant.Id, out var at) ? at.First : mutant;
+            var anew = first == mutant ? ""
+                : tried.Contains(mutant) ? $" Placed anew where the fix moved its code: {Texts.Mutant(mutant)}"
+                : $" Placed anew: {Texts.Mutant(mutant)}";
+            if (at.Gone is not null)
+            {
+                Journal(StageId.Mutation, JournalKind.Open, mutant.OutcomeNote, mutant.Id);
+                continue;
+            }
+
             switch (mutant.Outcome)
             {
                 case MutantOutcome.Killed:
                     Journal(
                         StageId.Mutation,
                         JournalKind.Note,
-                        $"Tried again after the implementer's fix: the tests notice it now. {mutant.OutcomeNote}",
+                        $"Tried again after the implementer's fix: the tests notice it now. {mutant.OutcomeNote}{anew}",
                         mutant.Id);
                     break;
                 case MutantOutcome.Survived:
@@ -1430,25 +1481,53 @@ public sealed class Pipeline
                     Journal(
                         StageId.Mutation,
                         JournalKind.Open,
-                        $"Tried again after the implementer's fix: the tests still do not notice it. {Texts.Mutant(mutant)} {mutant.OutcomeNote}"
+                        $"Tried again after the implementer's fix: the tests still do not notice it. {Texts.Mutant(first)} {mutant.OutcomeNote}"
                         + (notRun.Count > 0
                             ? $" Named by the implementer and not run: {string.Join(", ", notRun)} (does not pass with nothing changed, or is not there)."
-                            : ""),
+                            : "")
+                        + anew,
                         mutant.Id);
                     break;
                 default:
                     Journal(
                         StageId.Mutation,
                         JournalKind.Open,
-                        $"Could not be tried again after the implementer's fix: {mutant.OutcomeNote} {Texts.Mutant(mutant)}",
+                        $"Could not be tried again after the implementer's fix: {mutant.OutcomeNote} {Texts.Mutant(first)}{anew}",
                         mutant.Id);
                     break;
             }
         }
 
         var noticed = again.Count(mutant => mutant.Outcome == MutantOutcome.Killed);
-        var tried = $"tried again: {noticed} of {again.Count} noticed now";
-        End(StageId.Mutation, status, string.IsNullOrEmpty(detail) ? tried : $"{detail}; {tried}");
+        var said = $"tried again: {noticed} of {again.Count} noticed now";
+        End(StageId.Mutation, status, string.IsNullOrEmpty(detail) ? said : $"{detail}; {said}");
+    }
+
+    /// <summary>
+    /// Asks the mutation tester, in a session of its own, where the same fault goes in the code as the
+    /// implementer's fix left it, or whether that code is gone. What changed since the faults were
+    /// first tried is in <c>mutation-anew.diff</c> of the run.
+    /// </summary>
+    private async Task<MutantPlacement> PlaceAnewAsync(Mutant mutant, CancellationToken ct)
+    {
+        Activity(StageId.Mutation, $"{mutant.Id}: placing it anew");
+        var path = Path.GetFullPath(Path.Combine(_state.WorktreePath, mutant.File));
+        var prompt = _prompts.Fill(
+            "mutation-anew",
+            ("breaks", Texts.OneLine(mutant.Breaks)),
+            ("file", mutant.File),
+            ("line", mutant.Line),
+            ("original", mutant.Original),
+            ("replacement", mutant.Replacement),
+            ("now", MutationRunner.Inside(_state.WorktreePath, mutant.File) && File.Exists(path)
+                ? $"The file as it is now: `{path}`"
+                : $"The file `{mutant.File}` is not there any more; the diff shows where its code went."),
+            ("diff_path", _store.FilePath(_state.Id, "mutation-anew.diff")));
+        var request = ReadOnly("mutation", "mutation", prompt, MutationSchema.Placement, Guid.NewGuid().ToString()) with
+        {
+            ExtraDirectories = [_store.RunDir(_state.Id)],
+        };
+        return await CallAsync<MutantPlacement>(StageId.Mutation, request, ct);
     }
 
     // ---- Review -----------------------------------------------------------------------------
@@ -2946,6 +3025,8 @@ public sealed class Pipeline
     {
         _measured = _config.Mutation.Trim().ToLowerInvariant() == MutationMode.Measured;
         _mutants = ReadJson<List<Mutant>>("mutation.json") ?? [];
+        var head = _store.FilePath(_state.Id, "mutation.head");
+        _mutatedAt = File.Exists(head) ? RunStore.ReadShared(head).Trim() : "";
     }
 
     /// <summary>What the user answered the analyst, from the journal: for a run taken up again in its analysis.</summary>

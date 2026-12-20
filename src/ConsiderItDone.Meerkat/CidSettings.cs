@@ -413,6 +413,7 @@ public sealed class InstructionEntry : Observable
         ("review-failures", "Reviewer of failure paths", "Asks what happens when something fails half way, when two do it at once, and when something waits. Beside the reviewer, in every round."),
         ("review-previous", "Reviewer, from the second round", "What it is told about the rounds before."),
         ("fix", "Implementer, after a review", "Fixes what the reviewer found, or says why not."),
+        ("mutation-anew", "Mutation tester, after a fix", "Places a fault anew where the fix moved its code. Only where mutation testing is measured."),
         ("review-fixes", "Reviewer, of the fixes after the review", "Checks what the implementer changed for the findings after the review passed."),
         ("requests", "Implementer, at your word", "Does what you write to a run once the review began or the run ended."),
         ("catch-up", "Implementer, catching up", "Fits the change to what came in on the main branch meanwhile, and resolves the conflicts."),

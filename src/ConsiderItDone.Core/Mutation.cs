@@ -68,6 +68,41 @@ public sealed class Mutant
     public List<MutantTest> NotRun { get; set; } = [];
 
     public bool Survived => Outcome == MutantOutcome.Survived;
+
+    /// <summary>
+    /// The same fault in the place the mutation tester gave it anew, under the same id, with its
+    /// tests and what it breaks. Not yet tried: the copy has no outcome.
+    /// </summary>
+    public Mutant PlacedAnew(MutantPlacement placement) => new()
+    {
+        Id = Id,
+        File = placement.File.Trim().Length > 0 ? placement.File.Trim() : File,
+        Line = placement.Line,
+        Original = placement.Original,
+        Replacement = placement.Replacement,
+        Breaks = Breaks,
+        Tests = Tests.Select(test => new MutantTest { File = test.File, Selector = test.Selector }).ToList(),
+        Caught = Caught,
+        Reason = Reason,
+    };
+}
+
+/// <summary>
+/// Where the mutation tester places a fault anew whose code the implementer's fix moved or reworded,
+/// or that the code it was in is gone.
+/// </summary>
+public sealed class MutantPlacement
+{
+    public bool Gone { get; set; }
+
+    /// <summary>Where the code went; where it is gone, why, as the end of "the code is gone, …".</summary>
+    public string Reason { get; set; } = "";
+
+    /// <summary>The file, from the root of the repository: the one the fault was in, or the one its code moved to.</summary>
+    public string File { get; set; } = "";
+    public int Line { get; set; }
+    public string Original { get; set; } = "";
+    public string Replacement { get; set; } = "";
 }
 
 public static class MutantOutcome
@@ -100,6 +135,17 @@ public static class MutationSchema
             "reason":{"type":"string"}},
             "required":["file","line","original","replacement","breaks","tests","caught","reason"]}}},
          "required":["mutants"]}
+        """;
+
+    public const string Placement = """
+        {"type":"object","properties":{
+          "gone":{"type":"boolean"},
+          "reason":{"type":"string"},
+          "file":{"type":"string"},
+          "line":{"type":"integer"},
+          "original":{"type":"string"},
+          "replacement":{"type":"string"}},
+         "required":["gone","reason","file","line","original","replacement"]}
         """;
 }
 
@@ -206,7 +252,13 @@ public sealed class MutationRunner(string root, CidConfig config, ShellRunner sh
             return;
         }
 
-        var path = Path.Combine(root, mutant.File);
+        // The file is written while the tests run: one an agent names outside the worktree never is.
+        if (FullPath(root, mutant.File) is not { } path)
+        {
+            Set(mutant, MutantOutcome.Invalid, "The file it changes lies outside the repository.");
+            return;
+        }
+
         if (!File.Exists(path) || Replace(File.ReadAllText(path), mutant) is not { } changed)
         {
             Set(mutant, MutantOutcome.Invalid, "The code it changes was not found in the file as the agent quoted it.");
@@ -313,6 +365,28 @@ public sealed class MutationRunner(string root, CidConfig config, ShellRunner sh
         if (best is not { } place) return null;
         var result = string.Concat(text.AsSpan(0, place), replacement, text.AsSpan(place + original.Length));
         return usesCrLf ? result.Replace("\n", "\r\n", StringComparison.Ordinal) : result;
+    }
+
+    /// <summary>
+    /// Whether a file a fault names lies in the worktree, and not in the folder git keeps there.
+    /// Only such a file is ever given a fault.
+    /// </summary>
+    public static bool Inside(string root, string file) => FullPath(root, file) is not null;
+
+    /// <summary>Whether a fault can be put in place in the worktree as it is now: its file is there, and the code it quotes too.</summary>
+    public static bool Places(string root, Mutant mutant) =>
+        FullPath(root, mutant.File) is { } path && File.Exists(path) && Replace(File.ReadAllText(path), mutant) is not null;
+
+    /// <summary>The full path of a file a fault names, which is the one checked and the one written; null where it is not <see cref="Inside"/>.</summary>
+    private static string? FullPath(string root, string file)
+    {
+        if (file.Trim().Length == 0 || file.Contains('\0')) return null;
+        var top = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(top, file));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var inside = full.StartsWith(top, comparison)
+            && !full[top.Length..].Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.FromComparison(comparison));
+        return inside ? full : null;
     }
 
     private static bool HasBom(byte[] bytes) => bytes is [0xEF, 0xBB, 0xBF, ..];
