@@ -611,6 +611,15 @@ public abstract class PipelineTestBase : IDisposable
         /// <summary>The lines of a user interface the implementer says it broke by hand, and what noticed each; set between runs to have a later answer name others.</summary>
         public List<string> BrokenByHand { get; set; } = [];
 
+        /// <summary>What the implementer leaves open in its first answer.</summary>
+        public List<string> LeavesOpen { get; init; } = [];
+
+        /// <summary>What it leaves open once it is asked to settle what it left open without a reason.</summary>
+        public List<string> StillOpen { get; init; } = [];
+
+        /// <summary>How the prompt that asks the implementer to settle what it left open is told apart.</summary>
+        public const string LeftOpenWithoutReason = "You left these points open without saying why";
+
         /// <summary>The ids of what the user asks that the implementer does not do: it answers them with "rejected".</summary>
         public HashSet<string> Rejects { get; init; } = [];
 
@@ -706,6 +715,10 @@ public abstract class PipelineTestBase : IDisposable
                 case "mutation":
                     result = new MutationProposal { Mutants = Mutants };
                     break;
+                case "implementation" when request.Prompt.Contains(LeftOpenWithoutReason):
+                    File.WriteAllText(greeting, "hello\n");
+                    result = new ImplementationResult { Summary = "Settled what was left open.", OpenIssues = StillOpen };
+                    break;
                 case "implementation":
                     File.WriteAllText(greeting, "helo\n");
                     AlsoChanges?.Invoke(request.WorkingDirectory);
@@ -728,6 +741,7 @@ public abstract class PipelineTestBase : IDisposable
                         AcceptanceTests = AcceptanceTests,
                         Measurements = Measurements,
                         BrokenByHand = BrokenByHand,
+                        OpenIssues = LeavesOpen,
                     };
                     break;
                 case "review" when BreaksRule is not null && _reviews == 0:
