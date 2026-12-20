@@ -2488,11 +2488,11 @@ public sealed class Pipeline
             throw new PipelineException("The reporter returned an empty pull request text.");
 
         // The report is short on purpose: what cid counts itself is folded below it, and how the result
-        // came to be below that, word for word from the journal, so that no agent had to retell it.
+        // came to be below that, each entry of the journal by its first sentence, so that no agent had to retell it.
         var journal = _store.ReadJournal(_state.Id);
         var pictures = _config.PrPictures ? Pictures.Read(_store, _state.Id).Kept : [];
         var text = PullRequestText.Build(report, ReadJson<AnalysisResult>("analysis.json"), journal, ReadJson<List<Mutant>>("mutation.json") ?? [], pictures);
-        var draft = new PrDraft { Title = report.Title.Trim(), Body = text + "\n\n" + Texts.RunDetails(journal), RetestSteps = PullRequestText.Steps(report) };
+        var draft = new PrDraft { Title = report.Title.Trim(), Body = text + "\n\n" + Texts.RunDetails(journal, _state.Id), RetestSteps = PullRequestText.Steps(report) };
         _state.PrTitle = draft.Title;
 
         // Kept with the run so that it can be followed from run to run; a report written again counts anew.

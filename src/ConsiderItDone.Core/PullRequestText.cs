@@ -74,6 +74,106 @@ public static partial class PullRequestText
         return body.Trim().Length == 0 ? $"{line}\n\n</details>" : $"{line}\n\n{body.Trim()}\n\n</details>";
     }
 
+    // ---- What a host takes ----------------------------------------------------------------------
+
+    /// <summary>How short an entry of the journal is cut at the shortest, before entries are left out instead.</summary>
+    private const int ShortestEntry = 160;
+
+    /// <summary>
+    /// The text as a host takes it that takes at most <paramref name="most"/> characters. Where it is
+    /// longer, the entries of the folded journal are cut, the longest first, and where that is not
+    /// enough the first of them are left out, which the fold says; what stands above the journal stays
+    /// as it is. It is counted in bytes of UTF-8, which are never fewer than the characters a host counts.
+    /// </summary>
+    public static string Fit(string text, int most)
+    {
+        if (Size(text) <= most) return text;
+        text = text.ReplaceLineEndings("\n");
+        if (Size(text) <= most) return text;
+        var start = text.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal);
+        if (start < 0) return Cut(text, most);
+
+        var above = text[..start];
+        var lines = text[start..].Split('\n');
+        var entries = lines.Where(Entry).ToList();
+        if (entries.Count == 0) return Cut(text, most);
+        bool Fits(int length, int left) => Size(above) + Size(Journal(lines, length, left)) <= most;
+
+        // The longest length each entry may keep that fits; below the shortest, entries are left out instead.
+        var (low, high) = (Math.Min(ShortestEntry, entries.Max(line => line.Length)), entries.Max(line => line.Length));
+        if (Fits(low, 0))
+        {
+            while (low < high)
+            {
+                var length = (low + high + 1) / 2;
+                if (Fits(length, 0)) low = length;
+                else high = length - 1;
+            }
+
+            return above + Journal(lines, low, 0);
+        }
+
+        if (!Fits(low, entries.Count)) return Cut(text, most);
+        var (fewest, all) = (1, entries.Count);
+        while (fewest < all)
+        {
+            var left = (fewest + all) / 2;
+            if (Fits(low, left)) all = left;
+            else fewest = left + 1;
+        }
+
+        return above + Journal(lines, low, fewest);
+    }
+
+    private static int Size(string text) => Encoding.UTF8.GetByteCount(text);
+
+    /// <summary>A line of the folded journal that holds an entry, as <see cref="Texts.RunDetails"/> writes it.</summary>
+    private static bool Entry(string line) => line.StartsWith("- *", StringComparison.Ordinal);
+
+    /// <summary>The folded journal with each entry cut to <paramref name="length"/> characters and the first <paramref name="left"/> left out.</summary>
+    private static string Journal(string[] lines, int length, int left)
+    {
+        var said = $"*Shortened to what a pull request takes: each entry to at most {length} characters"
+                   + (left > 0 ? $", and the first {left} {(left == 1 ? "entry" : "entries")} left out" : "")
+                   + ". The whole journal stays with the run.*";
+        var text = new StringBuilder(lines[0]).Append("\n\n").Append(said);
+        var skipped = 0;
+        foreach (var line in lines.Skip(1))
+        {
+            if (Entry(line) && skipped < left)
+            {
+                skipped++;
+                continue;
+            }
+
+            text.Append('\n').Append(Entry(line) && line.Length > length ? Shortened(line, length) : line);
+        }
+
+        return text.ToString();
+    }
+
+    private static string Shortened(string line, int length)
+    {
+        var end = char.IsHighSurrogate(line[length - 1]) ? length - 1 : length;
+        return line[..end] + "…";
+    }
+
+    /// <summary>A text without a journal to shorten, or too long above it: the lines that fit, and that it was cut.</summary>
+    private static string Cut(string text, int most)
+    {
+        const string said = "\n\n*Cut to what a pull request takes. The whole text stays with the run.*";
+        var kept = new StringBuilder();
+        var size = Size(said);
+        foreach (var line in text.Split('\n'))
+        {
+            size += Size(line) + 1;
+            if (size > most) break;
+            kept.Append(line).Append('\n');
+        }
+
+        return kept.ToString().TrimEnd() + said;
+    }
+
     // ---- What is visible ------------------------------------------------------------------------
 
     /// <summary>The three sections, each item on a line of its own, so that nothing the reporter wrote becomes a table or a heading.</summary>

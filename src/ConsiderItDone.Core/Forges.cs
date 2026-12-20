@@ -135,11 +135,15 @@ public sealed class Forges(GhRunner? gh = null, GlabRunner? glab = null)
 /// <summary>GitHub, through gh.</summary>
 public sealed class GitHubForge(GhRunner gh) : IForge
 {
+    /// <summary>The most characters GitHub takes as the text of a pull request.</summary>
+    public const int MostText = 65_536;
+
     public ForgeKind Kind => ForgeKind.GitHub;
 
     public async Task<string> CreateAsync(
         string head, string? baseBranch, string title, string bodyPath, string directory, Action<string> onActivity, CancellationToken ct)
     {
+        bodyPath = await FittedAsync(bodyPath, ct);
         List<string> args = ["pr", "create", "--head", head, "--title", title, "--body-file", bodyPath];
         if (baseBranch is not null) args.AddRange(["--base", baseBranch]);
 
@@ -156,9 +160,23 @@ public sealed class GitHubForge(GhRunner gh) : IForge
     public async Task UpdateAsync(string url, string title, string bodyPath, string directory, Action<string> onActivity, CancellationToken ct)
     {
         onActivity("gh pr edit");
-        var result = await gh(["pr", "edit", url, "--title", title, "--body-file", bodyPath], directory, ct);
+        var result = await gh(["pr", "edit", url, "--title", title, "--body-file", await FittedAsync(bodyPath, ct)], directory, ct);
         if (result.Code != 0)
             throw new PipelineException($"The new commits are pushed, but gh pr edit failed: {result.Err.Trim()}");
+    }
+
+    /// <summary>
+    /// The file with the text as GitHub takes it: the one given where it is short enough, else one
+    /// beside it with the journal shortened. The text kept with the run stays whole.
+    /// </summary>
+    private static async Task<string> FittedAsync(string bodyPath, CancellationToken ct)
+    {
+        var text = await File.ReadAllTextAsync(bodyPath, ct);
+        var fitted = PullRequestText.Fit(text, MostText);
+        if (fitted == text) return bodyPath;
+        var path = Path.Combine(Path.GetDirectoryName(bodyPath)!, "pr-fitted.md");
+        await File.WriteAllTextAsync(path, fitted, ct);
+        return path;
     }
 
     public async Task<PullRequestStatus?> StatusAsync(string url, string directory, CancellationToken ct)

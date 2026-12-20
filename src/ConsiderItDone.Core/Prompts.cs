@@ -732,24 +732,59 @@ public static partial class Texts
     /// <summary>The line the folded journal begins with in a pull request text; what follows it is not the report.</summary>
     public const string RunDetailsStart = "<details><summary>Details of the run</summary>";
 
-    /// <summary>The journal as the end of a pull request text, folded away, grouped by stage.</summary>
-    public static string RunDetails(IReadOnlyList<JournalEntry> entries)
-    {
-        var text = new StringBuilder(RunDetailsStart).AppendLine().AppendLine();
-        foreach (var stage in entries.Where(entry => !StaysLocal(entry)).GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key))
-        {
-            text.AppendLine($"**{(stage.Key == StageId.Publish ? "Pull request" : stage.Key.ToString())}**").AppendLine();
-            foreach (var entry in stage)
-            {
-                var reference = entry.Ref is null ? "" : $" {entry.Ref}";
-                text.AppendLine($"- *{entry.Kind.ToString().ToLowerInvariant()}{reference}:* {entry.Text.ReplaceLineEndings(" ")}");
-            }
+    /// <summary>The most characters the folded journal of a pull request has, from its first line to its last.</summary>
+    public const int MostRunDetails = 20_000;
 
-            text.AppendLine();
+    /// <summary>The most characters of an entry's first sentence the folded journal shows.</summary>
+    private const int MostFirstSentence = 300;
+
+    /// <summary>
+    /// The journal as the end of a pull request text, folded away and grouped by stage: each entry on
+    /// one line, as its first sentence, and as many as fit in <see cref="MostRunDetails"/> characters.
+    /// Its last sentence says where the whole journal is.
+    /// </summary>
+    /// <param name="runId">The run, which <c>cid show</c> is given to show the whole journal.</param>
+    public static string RunDetails(IReadOnlyList<JournalEntry> entries, string runId)
+    {
+        var told = entries.Where(entry => !StaysLocal(entry)).GroupBy(entry => entry.Stage).OrderBy(stage => stage.Key).SelectMany(stage => stage).ToList();
+        string End(int left) => $"\n{WholeJournal(runId, left)}\n\n</details>\n";
+        var room = MostRunDetails - Math.Max(End(0).Length, End(told.Count).Length);
+
+        var text = new StringBuilder(RunDetailsStart).Append("\n\n");
+        var shown = 0;
+        foreach (var entry in told)
+        {
+            var heading = shown > 0 && told[shown - 1].Stage == entry.Stage
+                ? ""
+                : $"{(shown > 0 ? "\n" : "")}**{(entry.Stage == StageId.Publish ? "Pull request" : entry.Stage.ToString())}**\n\n";
+            var reference = entry.Ref is null ? "" : $" {entry.Ref}";
+            var line = $"{heading}- *{entry.Kind.ToString().ToLowerInvariant()}{reference}:* {FirstSentence(entry.Text)}\n";
+            if (text.Length + line.Length > room) break;
+            text.Append(line);
+            shown++;
         }
 
-        return text.Append("</details>").AppendLine().ToString();
+        return text.Append(End(told.Count - shown)).ToString();
     }
+
+    /// <summary>The last sentence of the folded journal: that it shows first sentences, what it leaves out, and where all of it is.</summary>
+    private static string WholeJournal(string runId, int left) =>
+        "*Each entry stands here with its first sentence"
+        + (left switch { 0 => "", 1 => ", and the last one is left out to keep this short", _ => $", and the last {left} are left out to keep this short" })
+        + $". The whole journal is in `cid show {runId}` and in journal.jsonl in the folder of the run.*";
+
+    /// <summary>The first sentence of a text, on one line: up to the first stop with a space after it.</summary>
+    internal static string FirstSentence(string text)
+    {
+        var line = OneLine(text);
+        var first = SentenceEnd().Match(line) is { Success: true } stop ? line[..(stop.Index + 1)] : line;
+        if (first.Length <= MostFirstSentence) return first;
+        var end = char.IsHighSurrogate(first[MostFirstSentence - 1]) ? MostFirstSentence - 1 : MostFirstSentence;
+        return first[..end] + "…";
+    }
+
+    [GeneratedRegex(@"[.!?](?=\s)")]
+    private static partial Regex SentenceEnd();
 
     private static void Section(StringBuilder text, string title, IReadOnlyList<string> items)
     {

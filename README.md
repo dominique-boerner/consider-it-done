@@ -138,8 +138,15 @@ the next is a document, never a memory.
    written); and "What the agents looked at: 16 pictures", each with what it shows and what
    was checked on it. A tag of a fold or the start of a comment in what the reporter writes
    outside a list stands as text, so that it cannot open, close or hide one of these folds.
-   "Details of the run", the
-   journal, comes last. A fold with nothing to count is left out, and so is Known issues
+   "Details of the run", the journal, comes last: each entry on one line, as its first
+   sentence (at most 300 characters of it), and the fold under 20,000 characters, with the
+   last entries left out where they do not fit. Its last sentence says so, and that the whole
+   journal is in `cid show <run>` and in `journal.jsonl` in the folder of the run. GitHub
+   takes at most 65,536 characters as the text of a pull request: a longer one, such as one
+   written by an older cid, goes to it with the entries of that journal cut short, the
+   longest first, and with its first entries left out where that is not enough, which the
+   fold says; everything above the journal stays as written, and `pr.md` stays as it is. A
+   fold with nothing to count is left out, and so is Known issues
    where nothing is wrong. Meerkat shows the text as GitHub does with the folds closed, and
    Copy as Markdown copies that.
 

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
@@ -369,6 +370,111 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         Assert.DoesNotContain("| Test |", visible);
     }
 
+    /// <summary>The first sentence of an entry of a long run, some 150 characters, as a finding's is.</summary>
+    private static string FirstOf(int i) =>
+        $"Entry {i} says what it found in the code that the change touched, and which line of it the reviewer would read first, before the rest of what it found.";
+
+    /// <summary>What a long run says, entry by entry: a first sentence, then some 500 characters more, some not in ASCII.</summary>
+    private static string Said(int i) => $"{FirstOf(i)} " + string.Concat(Enumerable.Repeat("Grün und lang. ", 33));
+
+    /// <summary>A run with two hundred long entries in its journal, as findings and their answers are, that ended done.</summary>
+    private async Task<RunState> LongRunAsync()
+    {
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        for (var i = 1; i <= 200; i++)
+            _store.AppendJournal(state.Id, new JournalEntry { Time = DateTimeOffset.Now, Stage = StageId.Review, Kind = JournalKind.Note, Ref = $"R{i}", Text = Said(i) });
+        await new Pipeline(_store, new CidConfig(), new FakeAgent { PassesAtOnce = true }, new ScriptedUser(), state).RunAsync(_ct);
+        Assert.Equal(RunStatus.Done, state.Status);
+        return state;
+    }
+
+    /// <summary>How many entries the journal had when the pull request was written, those that go into it: what the user is asked after it comes later.</summary>
+    private int WrittenBeforeTheReport(RunState state) =>
+        _store.ReadJournal(state.Id).Count(entry => entry.Kind is not (JournalKind.Correction or JournalKind.Wish) && entry.Stage != StageId.Publish);
+
+    [Fact]
+    public async Task The_folded_journal_shows_each_entry_as_its_first_sentence_stays_under_20000_characters_and_says_where_the_rest_is()
+    {
+        var state = await LongRunAsync();
+
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
+        var details = text[text.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal)..];
+        Assert.True(details.Length <= Texts.MostRunDetails, $"{details.Length} characters");
+
+        // Each entry is one line, its first sentence, in the order of the journal, as many as fit; the rest are left out at the end, which its last sentence says.
+        var shown = details.Split('\n').Where(line => line.StartsWith("- *note R", StringComparison.Ordinal)).ToList();
+        Assert.InRange(shown.Count, 100, 199);
+        Assert.Equal(Enumerable.Range(1, shown.Count).Select(i => $"- *note R{i}:* {FirstOf(i)}"), shown);
+        var left = WrittenBeforeTheReport(state) - details.Split('\n').Count(line => line.StartsWith("- *", StringComparison.Ordinal));
+        Assert.EndsWith(
+            $"\n\n*Each entry stands here with its first sentence, and the last {left} are left out to keep this short. "
+            + $"The whole journal is in `cid show {state.Id}` and in journal.jsonl in the folder of the run.*\n\n</details>\n",
+            details);
+        Assert.DoesNotContain("Grün und lang", details);
+
+        // The run keeps every entry whole.
+        Assert.All(Enumerable.Range(1, 200), i => Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Text == Said(i)));
+    }
+
+    [Fact]
+    public async Task The_folded_journal_of_a_short_run_shows_every_entry_and_says_where_each_is_whole()
+    {
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, new CidConfig(), new FakeAgent { PassesAtOnce = true }, new ScriptedUser(), state).RunAsync(_ct);
+
+        var text = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
+        var details = text[text.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal)..];
+        Assert.Equal(WrittenBeforeTheReport(state), details.Split('\n').Count(line => line.StartsWith("- *", StringComparison.Ordinal)));
+        Assert.EndsWith(
+            $"\n\n*Each entry stands here with its first sentence. The whole journal is in `cid show {state.Id}` and in journal.jsonl in the folder of the run.*\n\n</details>\n",
+            details);
+    }
+
+    [Fact]
+    public async Task A_text_longer_than_GitHub_takes_goes_to_it_with_its_journal_shortened_and_all_above_it_as_written()
+    {
+        await WithGitLabRemoteAsync("https://github.com/example/repo.git");
+        var state = await LongRunAsync();
+
+        // Its text, as cid wrote it before the journal was folded short: with every entry whole.
+        var whole = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
+        whole = whole[..whole.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal)] + Texts.RunDetailsStart + "\n\n**Review**\n\n"
+                + string.Concat(Enumerable.Range(1, 200).Select(i => $"- *note R{i}:* {Said(i)}\n")) + "\n</details>\n";
+        _store.Write(state.Id, "pr.md", whole);
+        var written = File.ReadAllText(_store.FilePath(state.Id, "pr.md"));
+        Assert.True(Encoding.UTF8.GetByteCount(written) > GitHubForge.MostText);
+
+        var sent = new List<string>();
+        GhRunner gh = (args, _, _) =>
+        {
+            var file = args.ToList().IndexOf("--body-file");
+            if (file >= 0) sent.Add(File.ReadAllText(args[file + 1]));
+            return Task.FromResult(args is ["pr", "create", ..] ? new ProcResult(0, "https://github.com/example/repo/pull/2\n", "") : new ProcResult(0, "", ""));
+        };
+
+        // Opened, and given its text again after more commits.
+        state.PrUrl = await Publisher.PublishAsync(_store, new CidConfig(), state, _ => { }, _ct, new Forges(gh));
+        await Publisher.UpdateAsync(_store, new CidConfig(), state, _ => { }, _ct, new Forges(gh));
+
+        Assert.Equal(2, sent.Count);
+        var normal = written.ReplaceLineEndings("\n");
+        var above = normal[..normal.IndexOf(Texts.RunDetailsStart, StringComparison.Ordinal)];
+        foreach (var body in sent)
+        {
+            Assert.True(Encoding.UTF8.GetByteCount(body) <= GitHubForge.MostText, $"{Encoding.UTF8.GetByteCount(body)} bytes");
+            Assert.StartsWith($"{above}{Texts.RunDetailsStart}\n\n*Shortened to what a pull request takes: each entry to at most ", body);
+            Assert.EndsWith("</details>", body.TrimEnd());
+
+            // Every entry is still there, cut short, and nothing is left out.
+            Assert.All(Enumerable.Range(1, 200), i => Assert.Contains($"- *note R{i}:* Entry {i} says what it found in the code", body));
+            Assert.DoesNotContain(Said(200), body);
+        }
+
+        // The text in the folder of the run stays as written.
+        Assert.Equal(written, File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
+        Assert.Contains(Said(200), written);
+    }
+
     // ---- What cid counts, without a run ----------------------------------------------------------
 
     /// <summary>The visible part of the text cid builds of a report with one change, and of what else is given.</summary>
@@ -376,6 +482,24 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         PullRequestText.Visible(PullRequestText.Build(report ?? new ReportResult { Title = "Greet", Changes = ["Adds a greeting."] }, analysis, journal ?? [], mutants ?? [], []));
 
     private static JournalEntry Note(StageId stage, string text) => new() { Stage = stage, Kind = JournalKind.Note, Text = text, Time = DateTimeOffset.Now };
+
+    [Fact]
+    public void An_entry_of_the_folded_journal_is_its_first_sentence_on_one_line_and_at_most_300_characters_of_it()
+    {
+        var journal = new List<JournalEntry>
+        {
+            Note(StageId.Review, "Does it greet?\nYes, it does. Twice."),
+            Note(StageId.Review, "It ends at version 1.2.3 of greeting.cs, not before. Then more."),
+            Note(StageId.Review, new string('a', 299) + "😀" + new string('b', 400)),
+        };
+
+        var details = Texts.RunDetails(journal, "20261220-run");
+
+        Assert.Contains("- *note:* Does it greet?\n", details);
+        Assert.Contains("- *note:* It ends at version 1.2.3 of greeting.cs, not before.\n", details);
+        Assert.Contains($"- *note:* {new string('a', 299)}…\n", details);
+        Assert.EndsWith("The whole journal is in `cid show 20261220-run` and in journal.jsonl in the folder of the run.*\n\n</details>\n", details);
+    }
 
     [Fact]
     public void Without_steps_Retest_required_says_the_reporters_sentence_on_why_nothing_is_left_for_a_person()
@@ -540,6 +664,44 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
             Assert.Equal(Math.Min(6, changes.Count(change => change.Trim().Length > 0)), shown.Count);
             Assert.Equal(retest.Count(step => step.Trim().Length > 0), PullRequestText.Steps(report));
             Assert.DoesNotContain(lines, line => line.StartsWith("<details>", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void Whatever_the_journal_holds_the_text_fitted_to_a_host_is_no_longer_than_it_takes_and_keeps_all_above_the_journal_and_its_last_entries()
+    {
+        var words = Gen.OneOf(Gen.Const("word "), Gen.Const("grün "), Gen.Const("😀"), Gen.Const("x")).Array[0, 60].Select(parts => string.Concat(parts));
+        var strict = new UTF8Encoding(false, throwOnInvalidBytes: true);
+        Gen.Select(words, words.Array[0, 30], Gen.Int[300, 6000]).Sample(made =>
+        {
+            var (change, said, most) = made;
+            var entries = said.Select((text, i) => $"- *note R{i}:* {text}").ToList();
+            var above = $"## Changes\n\n- {change}\n\n";
+            var text = $"{above}{Texts.RunDetailsStart}\n\n**Review**\n\n{string.Join('\n', entries)}\n\n</details>\n";
+
+            var fitted = PullRequestText.Fit(text, most);
+
+            // Short enough, it is sent as it is; else it is no longer than the host takes, and no character is cut in half.
+            if (strict.GetByteCount(text) <= most)
+            {
+                Assert.Equal(text, fitted);
+                return;
+            }
+
+            Assert.True(strict.GetByteCount(fitted) <= most, $"{strict.GetByteCount(fitted)} of {most}:\n{fitted}");
+            if (!fitted.Contains("*Shortened to what a pull request takes", StringComparison.Ordinal))
+            {
+                Assert.EndsWith("*Cut to what a pull request takes. The whole text stays with the run.*", fitted);
+                return;
+            }
+
+            // Shortened, all above the journal stays, and the entries kept are the last ones, each whole or cut short.
+            Assert.StartsWith($"{above}{Texts.RunDetailsStart}\n\n*Shortened", fitted);
+            Assert.EndsWith("\n\n</details>\n", fitted);
+            var kept = fitted.Split('\n').Where(line => line.StartsWith("- *", StringComparison.Ordinal)).ToList();
+            var last = entries.TakeLast(kept.Count).ToList();
+            for (var i = 0; i < kept.Count; i++)
+                Assert.True(kept[i] == last[i] || (kept[i].EndsWith('…') && last[i].StartsWith(kept[i][..^1], StringComparison.Ordinal)), $"{kept[i]}\nof\n{last[i]}");
         });
     }
 

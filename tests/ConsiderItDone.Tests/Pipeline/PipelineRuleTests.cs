@@ -259,13 +259,15 @@ public sealed class PipelineRuleTests : PipelineTestBase
 
         await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
 
-        // It blocks, and the journal, the implementer, the next reviewer and the pull request read the rule with it.
+        // It blocks, and the journal, the implementer, the next reviewer and the reporter read the rule with it;
+        // the folded journal of the pull request shows the finding by its first sentence.
         Assert.Equal(RunStatus.Done, state.Status);
         var finding = _store.ReadJournal(state.Id).Single(entry => entry is { Kind: JournalKind.Finding, Ref: "R1-1" });
         Assert.EndsWith($"Breaks the rule: {rule}", finding.Text);
         Assert.Contains($"  Breaks the rule: {rule}", agent.Calls.First(c => c.Name == "fix").Prompt);
         Assert.Contains($"Breaks the rule: {rule}", agent.Calls.Where(c => c.Name == "review").Last().Prompt);
-        Assert.Contains($"Breaks the rule: {rule}", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
+        Assert.Contains($"Breaks the rule: {rule}", agent.Calls.Single(c => c.Name == "report").Prompt);
+        Assert.Contains("- *finding R1-1:* ", File.ReadAllText(_store.FilePath(state.Id, "pr.md")));
         Assert.Equal(rule, JsonSerializer.Deserialize<ReviewResult>(File.ReadAllText(_store.FilePath(state.Id, "review-1.json")), Json.Indented)!.Findings[0].Rule);
 
         // A finding that names no rule says nothing of one.
