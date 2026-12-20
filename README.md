@@ -158,7 +158,7 @@ the next is a document, never a memory.
    where nothing is wrong. Meerkat shows the text as GitHub does with the folds closed, and
    Copy as Markdown copies that.
 
-Then you are shown the pull request and asked. Only on your word is the branch pushed and the
+Then you are shown the pull request and asked. What you write then instead of deciding is done first; where the implementer changes nothing for it, as for a question, the change is not reviewed again. Only on your word is the branch pushed and the
 pull request opened (with `gh`, or `glab` on GitLab). The implementer itself is denied `git push`,
 `gh` and `glab`. Where
 the remote is on GitHub, cid pushes the pictures to the branch `cid/pictures` as well, in a

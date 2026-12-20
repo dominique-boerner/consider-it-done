@@ -129,6 +129,28 @@ public sealed class PipelineRequestTests : PipelineTestBase
     }
 
     [Fact]
+    public async Task What_the_user_writes_instead_of_deciding_and_changes_nothing_is_answered_without_another_review()
+    {
+        var agent = new FakeAgent { PassesAtOnce = true, DoesWhatIsAsked = false };
+        var ui = new ScriptedUser();
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+        var pipeline = new Pipeline(_store, new CidConfig(), agent, ui, state);
+        ui.AtPublish = () => pipeline.Say("Is the last line trimmed?");
+
+        await pipeline.RunAsync(_ct);
+
+        // The change is the one that was reviewed: the answer goes to the report, and the question comes again.
+        Assert.Equal(2, ui.Publishes);
+        Assert.Equal(
+            ["analysis", "analysis", "implementation", "review", "fix", "review", "report", "fix", "report"],
+            agent.Calls.Names());
+        Assert.Contains("- U1: Is the last line trimmed?", agent.Calls.Where(call => call.Name != "review-failures").ElementAt(7).Prompt);
+        Assert.Equal(1, agent.Calls.Count(call => call.Name == "review-failures"));
+        Assert.Equal(RunStatus.Done, state.Status);
+        Assert.Equal(StageStatus.Done, state.Stage(StageId.Review).Status);
+    }
+
+    [Fact]
     public async Task What_the_user_asks_after_the_end_is_done_reviewed_and_written_up()
     {
         // A reporter that leaves no step leaves nothing for a person.
