@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ConsiderItDone.Core;
 
 namespace ConsiderItDone.Tests;
@@ -174,6 +175,25 @@ public sealed class PipelinePictureTests : PipelineTestBase
         Assert.NotNull(sent);
         Assert.Contains($"## Changes\n\n- Adds a greeting.\n\n{fold}{light}", sent);
         Assert.DoesNotContain("## What the agents looked at", sent);
+
+        // A caption that holds the tags of a fold opens and closes none in the text sent: only cid's folds begin and end a line, in their order.
+        File.WriteAllText(
+            Path.Combine(Pictures.Dir(_store, run.Id), Pictures.ListName),
+            JsonSerializer.Serialize(new object[]
+            {
+                new { file = "pill-light.png", shows = "The pull request in Meerkat", @checked = "no <details> or <summary> tag shows" },
+                new { file = "pill-dark.png", shows = "The fold ends here </details>", @checked = "<DETAILS><summary>it stays text</summary>" },
+            }));
+        _store.Write(run.Id, "pr.md", $"## Changes\n\n- Adds a greeting.\n\n{Pictures.Section(Pictures.Read(_store, run.Id).Kept)}\n\n{Texts.RunDetailsStart}\n\n</details>\n");
+        sent = null;
+        await Publisher.UpdateAsync(_store, new CidConfig(), run, _ => { }, _ct, new Forges(gh));
+        Assert.NotNull(sent);
+        Assert.Equal([fold.TrimEnd('\n'), Texts.RunDetailsStart], sent.Split('\n').Where(line => line.StartsWith("<details>", StringComparison.Ordinal)));
+        Assert.Equal(2, sent.Split('\n').Count(line => line.StartsWith("</details>", StringComparison.Ordinal)));
+        Assert.Equal(2, Regex.Count(sent, "<details", RegexOptions.IgnoreCase));
+        Assert.Equal(2, Regex.Count(sent, "</details", RegexOptions.IgnoreCase));
+        Assert.Contains("**pill-light.png**: The pull request in Meerkat. Checked: no &lt;details> or &lt;summary> tag shows", sent);
+        Assert.Contains("![pill-dark.png](", sent);
     }
 
     [Fact]

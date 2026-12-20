@@ -205,11 +205,11 @@ public static partial class PullRequestText
         (items ?? []).Select(item => Texts.OneLine(item ?? "")).Where(item => item.Length > 0).ToList();
 
     /// <summary>
-    /// The reporter's text where it stands as a paragraph and not as an item of a list, which ends
-    /// whatever its line opened: a tag of a fold, or the start of a comment, is written as text, so that
-    /// it cannot open, close or hide one of cid's folds. A <c>List&lt;string&gt;</c> stays as it is.
+    /// An agent's text where it stands as a paragraph, or inside one of cid's folds: a tag of a fold, or
+    /// the start of a comment, is written as text, so that it cannot open, close or hide one of cid's
+    /// folds. A <c>List&lt;string&gt;</c> stays as it is.
     /// </summary>
-    private static string Inert(string text) => FoldTag().Replace(text, "&lt;");
+    internal static string Inert(string text) => FoldTag().Replace(text, "&lt;");
 
     [GeneratedRegex(@"<(?=/?(?:details|summary)\b|!--)", RegexOptions.IgnoreCase)]
     private static partial Regex FoldTag();
@@ -232,7 +232,7 @@ public static partial class PullRequestText
             : $"{k} counted by a test";
         var measured = journal
             .Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(Texts.MeasuredPrefix, StringComparison.Ordinal))
-            .Select(entry => $"- {Texts.OneLine(entry.Text)}");
+            .Select(entry => $"- {Inert(Texts.OneLine(entry.Text))}");
         return Fold($"Performance: {Texts.Counted(n, "hot path")}, {counted}", string.Join('\n', hot.Select(Line).Concat(measured)));
     }
 
@@ -329,5 +329,5 @@ public static partial class PullRequestText
     }
 
     private static string Line(Proven proof) =>
-        $"- {Texts.OneLine(proof.Named.Line).TrimEnd('.')}: " + (proof.Tested ? $"tested by {proof.What}" : $"no test, {proof.What}");
+        Inert($"- {Texts.OneLine(proof.Named.Line).TrimEnd('.')}: " + (proof.Tested ? $"tested by {proof.What}" : $"no test, {proof.What}"));
 }

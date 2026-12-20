@@ -103,9 +103,11 @@ public static class Pictures
         var text = new StringBuilder();
         foreach (var picture in pictures)
         {
+            // What the agent wrote of it stands as text, so that it opens and closes none of cid's folds.
+            var caption = PullRequestText.Inert(picture.Caption);
             text.Append(addresses is not null && addresses.TryGetValue(picture.Name, out var address)
-                ? $"**{picture.Name}**: {picture.Caption}\n\n![{picture.Name}]({address})\n\n"
-                : $"- `{picture.Name}`: {picture.Caption}\n");
+                ? $"**{picture.Name}**: {caption}\n\n![{picture.Name}]({address})\n\n"
+                : $"- `{picture.Name}`: {caption}\n");
         }
 
         return PullRequestText.Fold($"What the agents looked at: {Texts.Counted(pictures.Count, "picture")}", text.ToString());
