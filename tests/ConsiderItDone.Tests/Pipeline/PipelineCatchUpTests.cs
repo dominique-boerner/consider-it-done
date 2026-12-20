@@ -148,6 +148,10 @@ public sealed class PipelineCatchUpTests : PipelineTestBase
         Assert.Equal(1, ui.Publishes);
         var names = agent.Calls.Where(c => c.Name != "review-failures").Select(c => c.Prompt.Contains("## What came in on") ? "catch-up" : c.Name).ToList();
         Assert.Equal(["report", "catch-up", "review"], names.Skip(names.IndexOf("report")).Take(3));
+
+        // The change was reviewed before the user was asked, so only what came of the merge is reviewed now.
+        Assert.Contains(FakeAgent.ReviewOfTheMerge, agent.Calls.Last(call => call.Name == "review").Prompt);
+        Assert.Equal(1, agent.Calls.Count(call => call.Name == "review-failures"));
         Assert.Equal(2, names.Count(name => name == "report"));
         Assert.Single(_store.ReadChat(state.Id), entry => entry is { Kind: ChatKind.Decided, Text: "Push and open the pull request." });
         Assert.Equal("", await git.LineAsync(_ct, "ls-remote", "--heads", "origin", state.Branch));

@@ -395,6 +395,7 @@ public sealed class Pipeline
 
         // What the user wrote meanwhile is done as it is after the end.
         var asked = await RequestsAsync(ct);
+        if (asked) _resolved = null;
         if (caughtUp == CatchUp.Changed || asked)
         {
             ReopenTheEnd();
@@ -1614,6 +1615,18 @@ public sealed class Pipeline
         string? passedAt = null;
         var handedFrom = 0;
 
+        // Where bringing the branch up to date changed a change that was reviewed already, only what
+        // that changed is reviewed: first against the merge, and what the implementer fixes for it as
+        // the fixes after a review are. A fresh review of the whole would find new things each time.
+        var resolution = escalated is null ? _resolved : null;
+        _resolved = null;
+        var merged = resolution?.Target;
+        if (resolution is not null)
+        {
+            passedAt = await _git.LineAsync(ct, "rev-parse", "HEAD");
+            handedFrom = _history.Length;
+        }
+
         for (var rounds = 1; ; rounds++)
         {
             int round;
@@ -1635,12 +1648,17 @@ public sealed class Pipeline
                 {
                     maxRounds = Math.Max(maxRounds, rounds + 1);
                     passedAt = null;
+                    resolution = null;
+                    merged = null;
                 }
 
                 round = _state.Stage(StageId.Review).Round + 1;
                 review = passedAt is null
                     ? await ReviewRoundAsync(requirements, round, unnoticed, ct)
-                    : await ReviewFixesAsync(requirements, round, passedAt, _history.ToString()[Math.Min(handedFrom, _history.Length)..], ct);
+                    : resolution is not null
+                        ? await ReviewMergeAsync(requirements, round, resolution, ct)
+                        : await ReviewFixesAsync(requirements, round, passedAt, _history.ToString()[Math.Min(handedFrom, _history.Length)..], ct);
+                resolution = null;
             }
 
             var blocking = review.Findings.Where(f => f.IsBlocking).ToList();
@@ -1652,7 +1670,9 @@ public sealed class Pipeline
                 Journal(
                     StageId.Review,
                     JournalKind.Note,
-                    $"The fixes after the review were reviewed in round {round}: "
+                    (merged is null
+                        ? $"The fixes after the review were reviewed in round {round}: "
+                        : $"What bringing the branch up to date with {merged} changed was reviewed in round {round}, and not the whole change again: ")
                     + (left == 0 ? "nothing found." : $"nothing blocks; {Count(left, "minor finding")} left for the pull request.")
                     + $" {review.Summary.Trim()}".TrimEnd());
                 // Each says what it keeps open: it is read without the finding it refers to, as a
@@ -1662,12 +1682,16 @@ public sealed class Pipeline
                     Journal(
                         StageId.Review,
                         JournalKind.Open,
-                        $"Left for the pull request by the review of the fixes after the review, not handed to the implementer: {Texts.Finding(finding)}",
+                        (merged is null
+                            ? "Left for the pull request by the review of the fixes after the review, not handed to the implementer: "
+                            : "Left for the pull request by the review of what bringing the branch up to date changed, not handed to the implementer: ")
+                        + Texts.Finding(finding),
                         finding.Id);
                 }
 
                 // The count comes first, where Meerkat reads how many findings the review left open.
-                var found = (left == 0 ? "no findings" : Count(left, "minor finding")) + " in the fixes after the review";
+                var found = (left == 0 ? "no findings" : Count(left, "minor finding"))
+                    + (merged is null ? " in the fixes after the review" : " in what bringing the branch up to date changed");
                 if (Inbox.HasMail)
                 {
                     End(StageId.Review, StageStatus.Pending, $"{found}; you asked for more");
@@ -1788,7 +1812,7 @@ public sealed class Pipeline
             List<Finding> all = [.. review.Findings, .. unnoticed];
             var handedFaults = unnoticed;
             unnoticed = [];
-            var fixes = await FixAsync(round, all, passedAt is null ? Fixing.Round : Fixing.AfterLastReview, ct);
+            var fixes = await FixAsync(round, all, passedAt is null ? Fixing.Round : merged is null ? Fixing.AfterLastReview : Fixing.AfterCatchingUp, ct);
 
             // Once, right after the answer and before the next review. What comes out is for the report:
             // the faults do not go to the implementer a second time.
@@ -1800,6 +1824,7 @@ public sealed class Pipeline
     private async Task<ReviewResult> ReviewRoundAsync(string requirements, int round, List<Finding> unnoticed, CancellationToken ct)
     {
         Begin(StageId.Review);
+        _resolved = null;
         var diffName = $"review-{round}.diff";
         _store.Write(_state.Id, diffName, await _git.RunAsync(ct, "diff", _state.BaseCommit, "HEAD"));
 
@@ -1887,6 +1912,45 @@ public sealed class Pipeline
     }
 
     /// <summary>
+    /// The review of what bringing the branch up to date changed in a change that was reviewed
+    /// before: the merge against both its sides, for the files that had conflicts, and what the
+    /// implementer changed after it. The change as a whole is not reviewed again.
+    /// </summary>
+    private async Task<ReviewResult> ReviewMergeAsync(string requirements, int round, Resolution resolution, CancellationToken ct)
+    {
+        Begin(StageId.Review, "reviewing what bringing the branch up to date changed");
+        var diff = new StringBuilder();
+        if (resolution.Merge is { } merge && await _git.TryLineAsync(ct, "rev-parse", "--verify", "--quiet", merge + "^2") is not null)
+        {
+            diff.AppendLine($"# The merge of {resolution.Target}, against both sides at once (git show --cc): only where it is like neither").AppendLine()
+                .AppendLine((await _git.RunAsync(ct, "show", "--cc", "--format=", merge)).TrimEnd()).AppendLine();
+            if (resolution.Conflicts.Count > 0)
+            {
+                diff.AppendLine("# The files that had conflicts, as merged, against this change as it was before (git diff <merge>^1 <merge>)").AppendLine()
+                    .AppendLine((await _git.RunAsync(ct, ["diff", merge + "^1", merge, "--", .. resolution.Conflicts])).TrimEnd()).AppendLine();
+                diff.AppendLine($"# The same files, as merged, against {resolution.Target} (git diff <merge>^2 <merge>)").AppendLine()
+                    .AppendLine((await _git.RunAsync(ct, ["diff", merge + "^2", merge, "--", .. resolution.Conflicts])).TrimEnd()).AppendLine();
+            }
+        }
+
+        var after = (await _git.RunAsync(ct, "diff", resolution.After, "HEAD")).TrimEnd();
+        if (after.Length > 0)
+            diff.AppendLine($"# What the implementer changed once {resolution.Target} was in the branch (git diff)").AppendLine().AppendLine(after);
+
+        var diffName = $"review-{round}.diff";
+        _store.Write(_state.Id, diffName, diff.ToString());
+
+        // The resolution can break a rule as well, so this reviewer checks them too.
+        var prompt = WithRules(
+            "review-merge",
+            ("requirements", requirements),
+            ("target", resolution.Target),
+            ("resolution", resolution.Note),
+            ("diff_path", _store.FilePath(_state.Id, diffName)));
+        return await ReviewerAsync(round, prompt, ct);
+    }
+
+    /// <summary>
     /// One scanner of the repository in the worktree, for at most ten minutes. One that cannot be
     /// started or takes longer says so in its result, and the review goes on without it.
     /// </summary>
@@ -1961,6 +2025,9 @@ public sealed class Pipeline
 
         /// <summary>The findings of the review of the fixes after the review that send them back.</summary>
         AfterLastReview,
+
+        /// <summary>The findings of the review of what bringing the branch up to date changed that send it back.</summary>
+        AfterCatchingUp,
     }
 
     /// <summary>Hands the findings of a round to the implementer, in its own session, and commits what it did about them.</summary>
@@ -1973,6 +2040,7 @@ public sealed class Pipeline
             {
                 Fixing.AfterPassing => "fixing minor findings",
                 Fixing.AfterLastReview => "fixing findings of the review of the fixes",
+                Fixing.AfterCatchingUp => "fixing findings of the review of the merge",
                 _ => $"fixing findings of review round {round}",
             });
         var after = fixing == Fixing.AfterPassing
@@ -2352,6 +2420,23 @@ public sealed class Pipeline
     }
 
     /// <summary>
+    /// What bringing the branch up to date changed in a change that was reviewed already, for the
+    /// review of that alone.
+    /// </summary>
+    /// <param name="Target">The branch that was taken in, as the remote names it.</param>
+    /// <param name="Merge">The commit of the merge; null where the branch was rebased.</param>
+    /// <param name="After">The commit the branch was at once what came in was in it, before the implementer changed anything more.</param>
+    /// <param name="Conflicts">The files the merge left conflicts in.</param>
+    /// <param name="Note">What the journal says of it.</param>
+    private sealed record Resolution(string Target, string? Merge, string After, IReadOnlyList<string> Conflicts, string Note);
+
+    /// <summary>
+    /// What the last catch-up changed in a change whose review had ended, until it is reviewed. Kept in
+    /// memory only: a run taken up again in between reviews the whole change, as it did before.
+    /// </summary>
+    private Resolution? _resolved;
+
+    /// <summary>
     /// Brings the branch up to date with the branch its pull request goes to, as the remote has it
     /// now: other runs and other people push there while this one works, and a pull request that
     /// cannot be merged is work left to the user. A branch nobody has seen yet is rebased where
@@ -2384,6 +2469,8 @@ public sealed class Pipeline
 
         var count = int.TryParse(await _git.LineAsync(ct, "rev-list", "--count", $"HEAD..{tip}"), out var n) ? n : 0;
         var commits = Head((await _git.RunAsync(ct, "log", "--format=- %h %s", $"HEAD..{tip}")).Trim(), 30);
+        // Whether the change as a whole was reviewed before this came in: then only what this changes is.
+        var reviewed = _state.Stage(StageId.Review).Status == StageStatus.Done;
         Begin(StageId.Implementation, $"bringing the branch up to date with {target}");
 
         // A history of its own is rewritten only while nobody else has it, and only where that goes through.
@@ -2431,6 +2518,7 @@ public sealed class Pipeline
         {
             await _git.RunAsync(ct, "add", "-A");
             await _git.RunAsync(ct, "commit", "--no-edit");
+            caughtUp = await _git.LineAsync(ct, "rev-parse", "HEAD");
         }
 
         await _git.CommitAllAsync(Message(fix.CommitMessage, $"Fit the change to what came in on {target}"), ct);
@@ -2463,6 +2551,13 @@ public sealed class Pipeline
         await MeasureAsync(ct);
         End(StageId.Implementation, StageStatus.Done);
         var changed = conflicts.Count > 0 || await _git.LineAsync(ct, "rev-parse", "HEAD") != caughtUp;
+
+        // One resolution is reviewed on its own. Where more came in before the last one was reviewed
+        // and changed the change again, or rewrote its commits, the whole change is reviewed instead.
+        var waiting = _resolved;
+        _resolved = changed
+            ? reviewed && waiting is null ? new Resolution(target, rebased ? null : caughtUp, caughtUp, conflicts, note) : null
+            : rebased ? null : waiting;
         return changed ? CatchUp.Changed : CatchUp.Clean;
     }
 

@@ -127,6 +127,8 @@ Rules:
 - Where the journal says that the fixes after the review were reviewed, they are not
   unreviewed: do not say they were. What that last review left is a known issue; the fixes
   themselves are not.
+- Where the journal says that what bringing the branch up to date changed was reviewed, the
+  merge is not unreviewed either. What that review left for the pull request is a known issue.
 - You did none of the work you report. Where the journal or the implementer says "I", write
   who it was.
 - Name a type or a file only where the reader needs it to find the place.

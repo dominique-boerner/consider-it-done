@@ -589,6 +589,14 @@ public abstract class PipelineTestBase : IDisposable
 
         private int _reviewsOfTheFixes;
 
+        /// <summary>How the prompt of the review of what bringing the branch up to date changed is told from the others.</summary>
+        public const string ReviewOfTheMerge = "## What bringing the branch up to date changed";
+
+        /// <summary>The first review of what bringing the branch up to date changed finds that it drops what came in; the implementer mends it.</summary>
+        public bool MergeBreaksOnce { get; init; }
+
+        private int _reviewsOfTheMerge;
+
         /// <summary>The tests the implementer names in that answer. It writes the file of each, as one that added a test does.</summary>
         public List<MutantTest> MutantTests { get; init; } = [];
 
@@ -786,6 +794,16 @@ public abstract class PipelineTestBase : IDisposable
                         Findings = Calls.Count(call => call.Name == "review-failures") == 1 ? FailureFindings : [],
                     };
                     break;
+                case "review" when request.Prompt.Contains(ReviewOfTheMerge):
+                    _reviews++;
+                    result = new ReviewResult
+                    {
+                        Summary = "Read the merge.",
+                        Findings = ++_reviewsOfTheMerge == 1 && MergeBreaksOnce
+                            ? [new Finding { Severity = "blocking", File = "greeting.txt", Line = 1, Title = "Drops what came in", Detail = "The resolution lost the greeting of the other change." }]
+                            : [new Finding { Severity = "minor", File = "greeting.txt", Title = "Says not which it keeps", Detail = "Nothing says why this greeting won." }],
+                    };
+                    break;
                 case "review" when request.Prompt.Contains(ReviewOfTheFixes):
                     _reviews++;
                     result = new ReviewResult
@@ -816,6 +834,17 @@ public abstract class PipelineTestBase : IDisposable
                 case "fix" when request.Resume && request.Prompt.Contains("Your work stopped") && CutOff() is { } cut:
                     // Taken up again in the round of what the user asked, it goes on with those requests.
                     result = GoesOnWithoutAnswers ? new FixResult { CommitMessage = "" } : Requests(cut.Prompt, greeting);
+                    break;
+                case "fix" when request.Prompt.Contains("Drops what came in"):
+                    File.AppendAllText(greeting, "hallo\n");
+                    result = new FixResult
+                    {
+                        CommitMessage = "Keep the greeting that came in",
+                        Responses = Regex.Matches(request.Prompt, @"^- (R\d+-\d+) \[", RegexOptions.Multiline)
+                            .Select(match => new FindingResponse { FindingId = match.Groups[1].Value, Action = "fixed", Note = "Put the greeting that came in back." })
+                            .ToList(),
+                        Verification = "Ran the whole test suite: it passes.",
+                    };
                     break;
                 case "fix" when request.Prompt.Contains("Breaks the greeting"):
                     File.AppendAllText(greeting, "and welcome\n");
