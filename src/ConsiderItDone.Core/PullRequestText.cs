@@ -27,10 +27,6 @@ public static partial class PullRequestText
 
     /// <param name="analysis">The analysis the run works by; null where there is none, as in an older run.</param>
     /// <param name="mutants">The faults mutation testing tried, as <c>mutation.json</c> keeps them.</param>
-    /// <param name="scanners">
-    /// The security commands the repository names now: the scan of one it no longer names, from a round
-    /// before the run was taken up again, is not counted.
-    /// </param>
     /// <param name="pictures">The pictures to show; empty where the repository keeps them out of the pull request.</param>
     /// <returns>The text without the journal, which the caller puts below it; it ends without a line break.</returns>
     public static string Build(
@@ -38,7 +34,6 @@ public static partial class PullRequestText
         AnalysisResult? analysis,
         IReadOnlyList<JournalEntry> journal,
         IReadOnlyList<Mutant> mutants,
-        IReadOnlyCollection<string> scanners,
         IReadOnlyList<KeptPicture> pictures)
     {
         var latest = Texts.LatestTestNotes(journal);
@@ -49,7 +44,7 @@ public static partial class PullRequestText
             Report(report, criteria.Concat(hot).Where(proof => !proof.Tested).ToList()),
             Acceptance(criteria),
             Performance(hot, journal),
-            Checked(report, journal, mutants, scanners),
+            Checked(report, journal, mutants),
             Pictures.Section(pictures),
         };
         return string.Join("\n\n", parts.Where(part => part.Length > 0));
@@ -91,7 +86,7 @@ public static partial class PullRequestText
         text.Append('\n').Append(RetestHeading).Append("\n\n");
         var steps = Items(report.Retest);
         for (var i = 0; i < steps.Count; i++) text.Append(Texts.Step(i, steps[i])).Append('\n');
-        if (steps.Count == 0) text.Append(Texts.OneLine(report.NoRetest ?? "") is { Length: > 0 } none ? none : NothingToRetest).Append('\n');
+        if (steps.Count == 0) text.Append(Inert(Texts.OneLine(report.NoRetest ?? "")) is { Length: > 0 } none ? none : NothingToRetest).Append('\n');
 
         var issues = Items(report.KnownIssues).Concat(untested.Select(proof => $"{proof.Named.Name} has no test ({proof.What}): {proof.Named.Text}")).ToList();
         if (issues.Count > 0)
@@ -101,13 +96,23 @@ public static partial class PullRequestText
         }
 
         // One line, so that what the task asks to stand in the text cannot make a table of its own.
-        if (Items(report.Also) is { Count: > 0 } also) text.Append('\n').Append(string.Join(' ', also)).Append('\n');
+        if (Items(report.Also) is { Count: > 0 } also) text.Append('\n').Append(Inert(string.Join(' ', also))).Append('\n');
         return text.ToString().TrimEnd();
     }
 
     /// <summary>The items that are not empty, each on one line.</summary>
     private static List<string> Items(IEnumerable<string>? items) =>
         (items ?? []).Select(item => Texts.OneLine(item ?? "")).Where(item => item.Length > 0).ToList();
+
+    /// <summary>
+    /// The reporter's text where it stands as a paragraph and not as an item of a list, which ends
+    /// whatever its line opened: a tag of a fold, or the start of a comment, is written as text, so that
+    /// it cannot open, close or hide one of cid's folds. A <c>List&lt;string&gt;</c> stays as it is.
+    /// </summary>
+    private static string Inert(string text) => FoldTag().Replace(text, "&lt;");
+
+    [GeneratedRegex(@"<(?=/?(?:details|summary)\b|!--)", RegexOptions.IgnoreCase)]
+    private static partial Regex FoldTag();
 
     // ---- The folds ------------------------------------------------------------------------------
 
@@ -132,13 +137,13 @@ public static partial class PullRequestText
     }
 
     /// <summary>What was checked automatically: the suite as the reporter read it, the faults and the scanners as cid counts them.</summary>
-    private static string Checked(ReportResult report, IReadOnlyList<JournalEntry> journal, IReadOnlyList<Mutant> mutants, IReadOnlyCollection<string> configured)
+    private static string Checked(ReportResult report, IReadOnlyList<JournalEntry> journal, IReadOnlyList<Mutant> mutants)
     {
         var parts = new List<string>();
         if (Texts.OneLine(report.Tests ?? "") is { Length: > 0 } tests) parts.Add(tests);
         if (Faults(journal, mutants) is { Length: > 0 } faults) parts.Add(faults);
-        if (Scanners(journal, configured) is { Length: > 0 } scanners) parts.Add(scanners);
-        var body = (report.Checked ?? "").Trim();
+        if (Scanners(journal) is { Length: > 0 } scanners) parts.Add(scanners);
+        var body = Inert((report.Checked ?? "").Trim());
         if (parts.Count == 0 && body.Length == 0) return "";
         return Fold(parts.Count == 0 ? "Checked automatically" : $"Checked automatically: {string.Join(", ", parts)}", body);
     }
@@ -163,19 +168,24 @@ public static partial class PullRequestText
 
     /// <summary>
     /// "2 scanners found nothing", or "1 of 2 scanners reported something" and "1 of 2 scanners did not
-    /// finish", for one cid stopped or could not start: each command the repository still names, by its latest round.
+    /// finish", for one cid stopped or could not start: the scanners of the last review round that ran
+    /// them, each by its latest note in that round.
     /// </summary>
-    private static string Scanners(IReadOnlyList<JournalEntry> journal, IReadOnlyCollection<string> configured)
+    private static string Scanners(IReadOnlyList<JournalEntry> journal)
     {
-        // Named as the review runs them: trimmed, the empty ones left out.
-        var named = configured.Select(command => command.Trim()).Where(command => command.Length > 0).ToHashSet(StringComparer.Ordinal);
-        var codes = new Dictionary<string, int?>(StringComparer.Ordinal);
-        foreach (var entry in journal.Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal)))
-        {
-            if (Texts.ScanOf(entry.Text) is { } scan && named.Contains(scan.Command)) codes[scan.Command] = scan.Code;
-        }
+        var scans = journal
+            .Where(entry => entry.Kind == JournalKind.Note && entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal))
+            .Select(entry => Texts.ScanOf(entry.Text))
+            .OfType<(string Command, int Round, int? Code)>()
+            .ToList();
+        if (scans.Count == 0) return "";
 
-        if (codes.Count == 0) return "";
+        // What the code was last checked with, whatever the repository names now: a scanner it took out
+        // before a later round is not in that round, and one a run taken up in its report did not run again still is.
+        var last = scans.Max(scan => scan.Round);
+        var codes = new Dictionary<string, int?>(StringComparer.Ordinal);
+        foreach (var scan in scans.Where(scan => scan.Round == last)) codes[scan.Command] = scan.Code;
+
         var all = Texts.Counted(codes.Count, "scanner");
         var reported = codes.Values.Count(code => code is not (null or 0));
         var unfinished = codes.Values.Count(code => code is null);

@@ -133,9 +133,12 @@ the next is a document, never a memory.
    of each; "Performance: 1 hot path, counted by a test", with the times before and after;
    "Checked automatically: 415 tests passed, 7 of 10 faults noticed, 1 of 2 scanners reported
    something", with what was built, tried and run (a scanner cid stopped after ten minutes or
-   could not start counts as one that "did not finish", and one no longer in `security_commands`
-   when the run is taken up again is not counted); and "What the agents looked at: 16
-   pictures", each with what it shows and what was checked on it. "Details of the run", the
+   could not start counts as one that "did not finish", and the scanners count as the last review
+   round that ran them found them, whatever `security_commands` says when the report is
+   written); and "What the agents looked at: 16 pictures", each with what it shows and what
+   was checked on it. A tag of a fold or the start of a comment in what the reporter writes
+   outside a list stands as text, so that it cannot open, close or hide one of these folds.
+   "Details of the run", the
    journal, comes last. A fold with nothing to count is left out, and so is Known issues
    where nothing is wrong. Meerkat shows the text as GitHub does with the folds closed, and
    Copy as Markdown copies that.

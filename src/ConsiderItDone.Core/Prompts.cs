@@ -352,15 +352,17 @@ public static partial class Texts
     public const string ScanNotRun = "It could not be run: ";
 
     /// <summary>
-    /// The command and the exit code of a note of <see cref="Scanned"/>; the code is null where cid
-    /// stopped the scanner or could not start it. Null for any other text.
+    /// The command, the review round and the exit code of a note of <see cref="Scanned"/>; the code is
+    /// null where cid stopped the scanner or could not start it. Null for any other text.
     /// </summary>
-    internal static (string Command, int? Code)? ScanOf(string note)
+    internal static (string Command, int Round, int? Code)? ScanOf(string note)
     {
-        if (ScanNote().Match(note) is not { Success: true } match || !int.TryParse(match.Groups[3].Value, CultureInfo.InvariantCulture, out var code)) return null;
+        if (ScanNote().Match(note) is not { Success: true } match
+            || !int.TryParse(match.Groups[2].Value, CultureInfo.InvariantCulture, out var round)
+            || !int.TryParse(match.Groups[3].Value, CultureInfo.InvariantCulture, out var code)) return null;
         var said = match.Groups[4].Value;
         var unfinished = code == ScanUnfinished && (said.StartsWith(ScanStopped, StringComparison.Ordinal) || said.StartsWith(ScanNotRun, StringComparison.Ordinal));
-        return (match.Groups[1].Value, unfinished ? null : (int?)code);
+        return (match.Groups[1].Value, round, unfinished ? null : (int?)code);
     }
 
     [GeneratedRegex(@"^Security scan `(.+?)` ran before review round (\d+): exit code (-?\d+); (.*)")]

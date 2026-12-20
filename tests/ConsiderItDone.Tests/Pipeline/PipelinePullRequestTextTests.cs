@@ -293,12 +293,87 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         Assert.Contains("<details><summary>Checked automatically: 2 scanners found nothing</summary>", Above(_store.Load(state.Id)!));
     }
 
+    [Fact]
+    public async Task A_run_taken_up_in_its_report_counts_the_scanners_its_last_review_round_ran_whatever_the_repository_names_now()
+    {
+        // The audit reports a package, and then the reporter fails.
+        var agent = new FakeAgent { FailOn = "report", FailsOnce = true };
+        var before = new CidConfig { SecurityCommands = [.. Scanners] };
+        var state = await Pipeline.CreateRunAsync(_store, before, _repo, "Add a greeting", _ct);
+        await new Pipeline(_store, before, agent, new ScriptedUser(), state, Scanning(1)).RunAsync(_ct);
+        var saved = _store.Load(state.Id)!;
+        Assert.Equal((RunStatus.Failed, StageStatus.Failed), (saved.Status, saved.Stage(StageId.Report).Status));
+
+        // Meanwhile the repository no longer names the audit; taken up, the run writes its report without scanning again.
+        var after = new CidConfig { SecurityCommands = ["secrets --scan"] };
+        var scanned = _store.ReadJournal(state.Id).Count(entry => entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal));
+        await new Pipeline(_store, after, agent, new ScriptedUser(), saved, Scanning(1)).ResumeAsync(_ct);
+
+        Assert.Equal(RunStatus.Done, saved.Status);
+        Assert.Equal(scanned, _store.ReadJournal(state.Id).Count(entry => entry.Text.StartsWith(Texts.ScanPrefix, StringComparison.Ordinal)));
+        Assert.Contains("<details><summary>Checked automatically: 1 of 2 scanners reported something</summary>", Above(saved));
+    }
+
+    [Fact]
+    public async Task A_tag_of_a_fold_or_a_comment_in_what_the_reporter_writes_opens_closes_and_hides_none_of_cids_folds()
+    {
+        var agent = new FakeAgent
+        {
+            Acceptance = [Criterion1],
+            HotPaths = [HotPath],
+            AcceptanceTests =
+            [
+                new AcceptanceTest { Criterion = "A1", Test = "tests/GreetingTests.cs: Says_hello" },
+                new AcceptanceTest { Criterion = "H1", Test = "tests/GreetingTests.cs: Greets_with_one_read" },
+            ],
+            During = LooksAtThePill,
+            Report = new ReportResult
+            {
+                Title = "Greet",
+                Changes = ["Adds a greeting."],
+                Retest = [],
+                NoRetest = "</details> The agents tried it all. <!-- what stands in for the steps",
+                KnownIssues = [],
+                Tests = "12 tests passed",
+                Checked = "Built it and ran a `List<string>` of tests.\n</details>\n\n| Test | Result |\n|---|---|\n| Says_hello | passed |\n\nThen <DETAILS><Summary>more</Summary> follows.",
+                Also = ["<details><summary>Screenshots</summary>", "Closes #76"],
+            },
+        };
+        var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
+
+        await new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state).RunAsync(_ct);
+
+        // Only cid's folds open and close, each at the start of a line, in their order; nothing hides what follows.
+        var above = Above(state);
+        string[] folds =
+        [
+            "<details><summary>Acceptance criteria: 1 of 1 tested</summary>",
+            "<details><summary>Performance: 1 hot path, counted by a test</summary>",
+            "<details><summary>Checked automatically: 12 tests passed</summary>",
+            "<details><summary>What the agents looked at: 2 pictures</summary>",
+        ];
+        Assert.Equal(folds, Lines(above).Where(line => line.StartsWith("<details>", StringComparison.Ordinal)));
+        Assert.Equal(4, Regex.Count(above, "<details", RegexOptions.IgnoreCase));
+        Assert.Equal(4, Regex.Count(above, "</details", RegexOptions.IgnoreCase));
+        Assert.DoesNotContain("<!--", above);
+        Assert.Contains("Built it and ran a `List<string>` of tests.\n&lt;/details>\n\n| Test | Result |", above);
+
+        // The four summary lines stay at the top level, after what the reporter wrote, which stays as text.
+        var visible = PullRequestText.Visible(above);
+        Assert.Equal(["&lt;/details> The agents tried it all. &lt;!-- what stands in for the steps"], Section(visible, PullRequestText.RetestHeading));
+        Assert.EndsWith(
+            "\n\n&lt;details>&lt;summary>Screenshots&lt;/summary> Closes #76\n\n"
+            + "Acceptance criteria: 1 of 1 tested\n\nPerformance: 1 hot path, counted by a test\n\n"
+            + "Checked automatically: 12 tests passed\n\nWhat the agents looked at: 2 pictures",
+            visible.TrimEnd());
+        Assert.DoesNotContain("| Test |", visible);
+    }
+
     // ---- What cid counts, without a run ----------------------------------------------------------
 
     /// <summary>The visible part of the text cid builds of a report with one change, and of what else is given.</summary>
-    private static string Built(
-        ReportResult? report = null, AnalysisResult? analysis = null, IReadOnlyList<JournalEntry>? journal = null, IReadOnlyList<Mutant>? mutants = null, IReadOnlyCollection<string>? scanners = null) =>
-        PullRequestText.Visible(PullRequestText.Build(report ?? new ReportResult { Title = "Greet", Changes = ["Adds a greeting."] }, analysis, journal ?? [], mutants ?? [], scanners ?? [], []));
+    private static string Built(ReportResult? report = null, AnalysisResult? analysis = null, IReadOnlyList<JournalEntry>? journal = null, IReadOnlyList<Mutant>? mutants = null) =>
+        PullRequestText.Visible(PullRequestText.Build(report ?? new ReportResult { Title = "Greet", Changes = ["Adds a greeting."] }, analysis, journal ?? [], mutants ?? [], []));
 
     private static JournalEntry Note(StageId stage, string text) => new() { Stage = stage, Kind = JournalKind.Note, Text = text, Time = DateTimeOffset.Now };
 
@@ -347,21 +422,25 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         };
 
         // The audit found a package before the fix, and nothing after it.
-        Assert.EndsWith("\n\nChecked automatically: 2 scanners found nothing", Built(journal: journal, scanners: Scanners));
+        Assert.EndsWith("\n\nChecked automatically: 2 scanners found nothing", Built(journal: journal));
 
         // In the next round the audit hangs and cid stops it, and the other finds a key.
         journal.Add(Scan("audit --vulnerable", Texts.ScanUnfinished, Texts.ScanStopped, 3));
-        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners did not finish", Built(journal: journal, scanners: Scanners));
         journal.Add(Scan("secrets --scan", 1, "A key in config.json", 3));
-        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something, 1 of 2 scanners did not finish", Built(journal: journal, scanners: Scanners));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something, 1 of 2 scanners did not finish", Built(journal: journal));
+
+        // A round cut off is done again under its number: what each scanner said last in it counts.
+        journal.Add(Scan("audit --vulnerable", 0, "", 3));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something", Built(journal: journal));
 
         // A scanner of its own that ends with the same code and says something else did finish.
         journal.Add(Scan("audit --vulnerable", Texts.ScanUnfinished, "Json.Old 1.0.0 High", 4));
-        Assert.EndsWith("\n\nChecked automatically: 2 of 2 scanners reported something", Built(journal: journal, scanners: Scanners));
+        journal.Add(Scan("secrets --scan", 0, "", 4));
+        Assert.EndsWith("\n\nChecked automatically: 1 of 2 scanners reported something", Built(journal: journal));
 
-        // Taken out of the repository's commands, a scanner no longer counts, whatever it said last.
-        Assert.EndsWith("\n\nChecked automatically: 1 of 1 scanner reported something", Built(journal: journal, scanners: ["secrets --scan"]));
-        Assert.EndsWith("\n\n## Retest required\n\n" + PullRequestText.NothingToRetest, Built(journal: journal));
+        // Taken out before the next round, a scanner is not in it, and no longer counts, whatever it said last.
+        journal.Add(Scan("secrets --scan", 0, "", 5));
+        Assert.EndsWith("\n\nChecked automatically: 1 scanner found nothing", Built(journal: journal));
     }
 
     [Fact]
@@ -444,7 +523,7 @@ public sealed class PipelinePullRequestTextTests : PipelineTestBase
         {
             var (changes, retest, issues, (noRetest, tests, @checked, also)) = made;
             var report = new ReportResult { Title = "t", Changes = changes, Retest = retest, NoRetest = noRetest, KnownIssues = issues, Tests = tests, Checked = @checked, Also = also };
-            var visible = PullRequestText.Visible(PullRequestText.Build(report, null, [], [], [], []));
+            var visible = PullRequestText.Visible(PullRequestText.Build(report, null, [], [], []));
             var lines = Lines(visible);
 
             // Each item is a line of its own, and a line of the reporter's that is not an item stands alone:
