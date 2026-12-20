@@ -297,6 +297,24 @@ public sealed class SteeringTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_button_the_page_draws_only_seconds_later_is_still_clicked()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        using var pages = Pages();
+        var page = Page(pages);
+
+        // As on a busy machine: Retry is there only once the run has ended, seconds after it was to be clicked.
+        var later = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            await runner.RunAsync("run-1", RunStatus.Aborted);
+        });
+        Act(() => page.Find("#do-retry").Click());
+        page.WaitForAssertion(() => Assert.Equal(RunCommand.Retry, Assert.Single(runner.Commands).Verb));
+        await later;
+    }
+
+    [Fact]
     public async Task A_run_at_a_terminal_is_shown_and_not_steered_from_here()
     {
         await RunnerAsync(RunStatus.Waiting, more: report => (report.Hosted, report.Active) = (false, false));
