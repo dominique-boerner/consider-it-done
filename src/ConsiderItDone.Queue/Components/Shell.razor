@@ -167,7 +167,9 @@
     </aside>
     <main class="page">
         <div class="dots" aria-hidden="true"></div>
-        @ChildContent
+        <CascadingValue Value="this" IsFixed="true">
+            @ChildContent
+        </CascadingValue>
     </main>
 </div>
 
@@ -273,8 +275,28 @@
         _ => $"Notifications: {count} runs need you",
     };
 
+    /// <summary>A choice of the page whose popover is open: it and the panels of the bar are open one at a time.</summary>
+    private Choice? _choice;
+
+    /// <summary>A choice of the page opened its popover: what else is open closes.</summary>
+    internal void Opened(Choice choice)
+    {
+        if (!ReferenceEquals(_choice, choice)) _choice?.CloseFor();
+        _choice = choice;
+        if (_open == Panel.None) return;
+        _open = Panel.None;
+        StateHasChanged();
+    }
+
+    internal void Closed(Choice choice)
+    {
+        if (ReferenceEquals(_choice, choice)) _choice = null;
+    }
+
     private void Toggle(Panel panel)
     {
+        (_choice, var open) = (null, _choice);
+        open?.CloseFor();
         _open = _open == panel ? Panel.None : panel;
         (_focus, _back) = (_open == Panel.Runs ? _runsClose : null, false);
     }

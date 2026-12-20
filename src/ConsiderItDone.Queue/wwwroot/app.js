@@ -204,6 +204,28 @@
             const hour = new Date().getHours();
             element.textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
         },
+        // The popover of a choice: below its button, or above where there is no room below, and inside
+        // the edges of the window. It is placed against the window, as the frame it stands in cuts
+        // off what reaches past it.
+        placeChoice(button, pop, end) {
+            if (!button || !pop) return;
+            const place = () => {
+                if (!pop.isConnected || !button.isConnected) return;
+                const edge = 8, gap = 6;
+                const from = button.getBoundingClientRect();
+                pop.style.position = 'fixed';
+                pop.style.right = 'auto';
+                const width = pop.offsetWidth, height = pop.offsetHeight;
+                const left = Math.max(edge, Math.min(end ? from.right - width : from.left, window.innerWidth - edge - width));
+                const below = from.bottom + gap + height <= window.innerHeight - edge || from.top - gap - height < edge;
+                pop.style.left = `${left}px`;
+                pop.style.top = `${below ? from.bottom + gap : from.top - gap - height}px`;
+            };
+            pop.cidPlace = place;
+            place();
+            const marked = pop.querySelector('li.at');
+            if (marked) marked.scrollIntoView({ block: 'nearest' });
+        },
         // The look of the pages: System, Light or Dark, kept by this browser alone (theme.js).
         theme() {
             return window.cidTheme ? window.cidTheme.get() : 'system';
@@ -224,6 +246,17 @@
             if (button && lost) button.focus();
         },
     };
+
+    // An open popover of a choice stays at its button while the page scrolls or the window changes.
+    const replace = () => { for (const pop of document.querySelectorAll('.choice .pop')) if (pop.cidPlace) pop.cidPlace(); };
+    window.addEventListener('resize', replace);
+    document.addEventListener('scroll', event => { if (!(event.target instanceof Element && event.target.closest('.choice .pop'))) replace(); }, { capture: true, passive: true });
+    // The arrows move through the rows of a choice and do not scroll the page behind it.
+    document.addEventListener('keydown', event => {
+        if (!(event.target instanceof Element) || !event.target.closest('.choice')) return;
+        const moves = ['ArrowDown', 'ArrowUp'].includes(event.key) || (['Home', 'End', ' '].includes(event.key) && event.target.tagName !== 'INPUT' && event.target.closest('.choice.open'));
+        if (moves && event.key !== ' ') event.preventDefault();
+    });
 
     // A page that came by a link within the pages is written into the one that stands: what the
     // server sent knows nothing of the look chosen, so it is written to the page again.

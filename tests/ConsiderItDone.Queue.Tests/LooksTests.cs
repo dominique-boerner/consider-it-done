@@ -129,7 +129,7 @@ public sealed class LooksTests : IDisposable
         Assert.True(fields.Success);
         Assert.True(double.Parse(fields.Groups["size"].Value, CultureInfo.InvariantCulture) >= 16, $"Fields have text of {fields.Groups["size"].Value} px on a phone.");
         Assert.Equal(
-            ["input", "select", "textarea", ".search input", ".only select", ".prompt textarea", ".prompt input[type=text]"],
+            ["input", "select", "textarea", ".search input", ".choice .find input", ".prompt textarea", ".prompt input[type=text]"],
             fields.Groups["for"].Value.Split(',').Select(selector => selector.Trim()));
     }
 
@@ -153,6 +153,34 @@ public sealed class LooksTests : IDisposable
         var both = Regex.Replace(root, @"light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)", "$1|$2");
         string One(int which) => Regex.Replace(both, @"(#[0-9a-fA-F]{6})\|(#[0-9a-fA-F]{6})", match => match.Groups[which].Value);
         return (Colours(One(2)), Colours(One(1)));
+    }
+
+    [Fact]
+    public async Task The_rows_of_a_choice_keep_their_contrast_in_both_looks_and_are_a_finger_high_on_a_narrow_screen()
+    {
+        var sheet = await _server.CreateClient().GetStringAsync("/app.css");
+        var (dark, light) = Looks(sheet);
+
+        // The popover and its rows are drawn with these, and nothing else.
+        Assert.Matches(@"\.choice \.pop \{[^}]*background: var\(--card\);[^}]*border: 1px solid var\(--border\);[^}]*color: var\(--text\);", sheet);
+        Assert.Matches(@"\.choice li\[role=option\]:hover, \.choice li\.at \{ background: var\(--hover\); \}", sheet);
+        Assert.Matches(@"\.choice li small \{[^}]*color: var\(--muted\);", sheet);
+        Assert.Matches(@"\.choice li \.mark \{[^}]*color: var\(--accent\);", sheet);
+
+        foreach (var (look, colours) in new[] { ("dark", dark), ("light", light) })
+        {
+            foreach (var ground in new[] { "--card", "--hover" })
+            {
+                // 1.4.3: the name of a row and the line under it are text; the check is a picture (1.4.11).
+                Assert.True(Contrast(colours["--text"], colours[ground]) >= 4.5, $"The name of a row on {ground} in the {look} look.");
+                Assert.True(Contrast(colours["--muted"], colours[ground]) >= 4.5, $"The line under a row has {Contrast(colours["--muted"], colours[ground]):0.00}:1 on {ground} in the {look} look, and needs 4.5:1.");
+                Assert.True(Contrast(colours["--accent"], colours[ground]) >= 3, $"The check of a row on {ground} in the {look} look.");
+            }
+        }
+
+        var narrow = sheet[sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)..];
+        Assert.Matches(@"\.choice \.pop \{ width: calc\(100vw - 16px\); \}", narrow);
+        Assert.Matches(@"\.choice li\[role=option\] \{ min-height: 44px; \}", narrow);
     }
 
     [Fact]
