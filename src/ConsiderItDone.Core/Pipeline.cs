@@ -928,6 +928,25 @@ public sealed class Pipeline
                 }
             }
 
+            // The whole suite, once, run by the pipeline itself: what fails goes back as a round of its own.
+            if (from <= FinishFrom.Report && _config.TestCommand.Trim().Length > 0)
+            {
+                for (var failed = 0; !Inbox.HasMail && await SuiteAsync(ct) is { } failing; failed++)
+                {
+                    var head = await _git.LineAsync(ct, "rev-parse", "HEAD");
+                    await ReviewAsync(requirements, [], ct, broken: failing, first: 1 + 2 * failed);
+
+                    // Accepted as it is by the user, or nothing was changed for it: it is not run again.
+                    if (await _git.LineAsync(ct, "rev-parse", "HEAD") == head) break;
+                }
+
+                if (Inbox.HasMail)
+                {
+                    from = FinishFrom.CatchingUp;
+                    continue;
+                }
+            }
+
             var draft = from == FinishFrom.Publish && drafted is not null ? drafted : await ReportAsync(requirements, ct);
             from = FinishFrom.CatchingUp;
             if (Inbox.HasMail) continue;
@@ -1615,7 +1634,10 @@ public sealed class Pipeline
     /// In a run taken up again where the findings that stay after the last round waited for the
     /// user: that review, whose findings are put to the user again without another review.
     /// </param>
-    private async Task ReviewAsync(string requirements, List<Finding> unnoticed, CancellationToken ct, ReviewResult? escalated = null)
+    /// <param name="broken">The whole test suite failed once the review had ended: that goes to the implementer as a round of its own, and its fix is reviewed.</param>
+    /// <param name="first">The number this call begins to count its rounds at: the rounds a failing suite took before count on.</param>
+    private async Task ReviewAsync(
+        string requirements, List<Finding> unnoticed, CancellationToken ct, ReviewResult? escalated = null, Finding? broken = null, int first = 1)
     {
         var maxRounds = Math.Max(1, _config.MaxReviewRounds);
 
@@ -1637,7 +1659,15 @@ public sealed class Pipeline
             handedFrom = _history.Length;
         }
 
-        for (var rounds = 1; ; rounds++)
+        if (broken is not null)
+        {
+            passedAt = await _git.LineAsync(ct, "rev-parse", "HEAD");
+            handedFrom = _history.Length;
+            resolution = null;
+            merged = null;
+        }
+
+        for (var rounds = first; ; rounds++)
         {
             int round;
             ReviewResult review;
@@ -1663,12 +1693,20 @@ public sealed class Pipeline
                 }
 
                 round = _state.Stage(StageId.Review).Round + 1;
-                review = passedAt is null
+                if (broken is not null && passedAt is not null)
+                {
+                    // No reviewer found this: the suite did. It is a round like any other, with one finding.
+                    Begin(StageId.Review, "the whole test suite fails");
+                    review = new ReviewResult { Summary = "The whole test suite fails.", Findings = [broken] };
+                    Keep(round, review);
+                }
+                else review = passedAt is null
                     ? await ReviewRoundAsync(requirements, round, unnoticed, ct)
                     : resolution is not null
                         ? await ReviewMergeAsync(requirements, round, resolution, ct)
                         : await ReviewFixesAsync(requirements, round, passedAt, _history.ToString()[Math.Min(handedFrom, _history.Length)..], ct);
                 resolution = null;
+                broken = null;
             }
 
             var blocking = review.Findings.Where(f => f.IsBlocking).ToList();
@@ -1960,6 +1998,81 @@ public sealed class Pipeline
         return await ReviewerAsync(round, prompt, ct);
     }
 
+    /// <summary>The commit the whole suite last passed at: it is not run again for the same code.</summary>
+    private string? _suitePassedAt;
+
+    /// <summary>
+    /// Runs the whole test suite of the repository in the worktree, as <c>test_command</c> says, and
+    /// keeps what it wrote in suite.log. One that fails is run once more: a test that fails once and
+    /// passes then is flaky, which is said and stops nothing.
+    /// </summary>
+    /// <returns>Null where it passed; otherwise the finding that goes to the implementer.</returns>
+    private async Task<Finding?> SuiteAsync(CancellationToken ct)
+    {
+        var command = _config.TestCommand.Trim();
+        var head = await _git.LineAsync(ct, "rev-parse", "HEAD");
+        if (head == _suitePassedAt) return null;
+
+        Begin(StageId.Report, "running the whole test suite", resumed: true);
+        Activity(StageId.Report, $"running {command}");
+        var run = await SuiteRunAsync(command, ct);
+        var log = $"$ {command}\n{run.Out}\n{run.Err}".TrimEnd() + $"\n(exit code {run.Code})\n";
+        _store.Write(_state.Id, "suite.log", log);
+        if (run.Code == 0)
+        {
+            _suitePassedAt = head;
+            Journal(StageId.Review, JournalKind.Note, $"Verification by cid after the last review: the whole test suite passed (`{command}`). Its output ends: {Texts.OneLine(Tail(run, 3))}");
+            End(StageId.Report, StageStatus.Pending);
+            return null;
+        }
+
+        Activity(StageId.Report, $"it failed; running {command} once more");
+        var second = await SuiteRunAsync(command, ct);
+        _store.Write(_state.Id, "suite.log", log + $"\n$ {command} (once more)\n{second.Out}\n{second.Err}".TrimEnd() + $"\n(exit code {second.Code})\n");
+        End(StageId.Report, StageStatus.Pending);
+        if (second.Code == 0)
+        {
+            _suitePassedAt = head;
+            Journal(StageId.Review, JournalKind.Note, $"Verification by cid after the last review: the whole test suite passed when run a second time (`{command}`). Its output ends: {Texts.OneLine(Tail(second, 3))}");
+            Journal(
+                StageId.Review,
+                JournalKind.Open,
+                $"The whole test suite failed once and passed when run again without a change, so a test in it is flaky. The run that failed ended: {Texts.OneLine(Tail(run, 12))}");
+            return null;
+        }
+
+        return new Finding
+        {
+            Severity = "blocking",
+            Title = "The whole test suite fails",
+            Detail = $"`{command}` failed twice in the worktree, run by the pipeline once the review had ended. Fix what fails, or the test where the test is wrong. "
+                + $"The whole output is in {_store.FilePath(_state.Id, "suite.log")}. It ends:\n\n{Tail(second, 60)}",
+        };
+    }
+
+    /// <summary>The last lines a command wrote that are not empty.</summary>
+    private static string Tail(ProcResult run, int lines) =>
+        string.Join('\n', $"{run.Out}\n{run.Err}".Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0).TakeLast(lines));
+
+    /// <summary>The whole suite, for at most an hour: one that hangs fails, and says so.</summary>
+    private async Task<ProcResult> SuiteRunAsync(string command, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromHours(1));
+        try
+        {
+            return await _shell(command, _state.WorktreePath, limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new ProcResult(-1, "", "It ran for an hour and was stopped.");
+        }
+        catch (Exception e) when (e is PipelineException or System.ComponentModel.Win32Exception or IOException)
+        {
+            return new ProcResult(-1, "", $"It could not be run: {e.Message}");
+        }
+    }
+
     /// <summary>
     /// One scanner of the repository in the worktree, for at most ten minutes. One that cannot be
     /// started or takes longer says so in its result, and the review goes on without it.
@@ -2064,11 +2177,13 @@ public sealed class Pipeline
 
         // Once the review has passed, nothing reviews the change as a whole again: the whole suite
         // stands in for that. Said below the findings, as it holds for the round and not for a refusal.
-        var suite = fixing == Fixing.Round
+        var whole = _config.TestCommand.Trim().Length == 0;
+        var suite = fixing == Fixing.Round || !whole
             ? ""
             : "\n\nWhen you are done, build and run the whole test suite, not only the tests near your change, "
               + "and say in `verification` what ran and with what result.";
-        var prompt = _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again + suite), ("after", after), ("pictures", PicturesDir()));
+        var prompt = _prompts.Fill("fix", ("round", round), ("findings", Texts.Findings(findings) + again + suite), ("after", after), ("pictures", PicturesDir()),
+            ("suite", whole), ("near", !whole));
         var fix = await ImplementerCallAsync(prompt, ct);
 
         _history.AppendLine($"Round {round}:");
@@ -2511,6 +2626,34 @@ public sealed class Pipeline
 
         _state.BaseCommit = tip;
         var caughtUp = await _git.LineAsync(ct, "rev-parse", "HEAD");
+
+        // Without a conflict there is nothing for the implementer to resolve: where the repository
+        // names the command of its whole suite, the pipeline runs it itself, and asks the implementer
+        // only where the two changes fail together.
+        if (conflicts.Count == 0 && _config.TestCommand.Trim() is { Length: > 0 } command)
+        {
+            Activity(StageId.Implementation, $"running {command}");
+            var suite = await SuiteRunAsync(command, ct);
+            _store.Write(_state.Id, "suite.log", $"$ {command}\n{suite.Out}\n{suite.Err}".TrimEnd() + $"\n(exit code {suite.Code})\n");
+            if (suite.Code == 0)
+            {
+                _suitePassedAt = caughtUp;
+                var fit = $"Brought the branch up to date: {(count == 1 ? $"1 commit came in on {target}" : $"{count} commits came in on {target}")}, and "
+                    + $"{(rebased ? "the branch was rebased onto it" : "it was merged")} without a conflict. The whole test suite passed on what came of it (`{command}`), run by cid.";
+                Journal(StageId.Implementation, JournalKind.Note, fit);
+                Chat(StageId.Implementation, ChatKind.Note, fit);
+                if (_state.Stage(StageId.Review).Round > 0)
+                {
+                    _history.AppendLine(fit).AppendLine();
+                    KeepHistory();
+                }
+
+                await MeasureAsync(ct);
+                End(StageId.Implementation, StageStatus.Done);
+                if (rebased) _resolved = null;
+                return CatchUp.Clean;
+            }
+        }
         var fix = await ImplementerCallAsync(
             context => _prompts.Fill(
                 "catch-up",

@@ -835,6 +835,17 @@ public abstract class PipelineTestBase : IDisposable
                     // Taken up again in the round of what the user asked, it goes on with those requests.
                     result = GoesOnWithoutAnswers ? new FixResult { CommitMessage = "" } : Requests(cut.Prompt, greeting);
                     break;
+                case "fix" when request.Prompt.Contains("The whole test suite fails"):
+                    File.AppendAllText(greeting, "mended\n");
+                    result = new FixResult
+                    {
+                        CommitMessage = "Mend what the suite found",
+                        Responses = Regex.Matches(request.Prompt, @"^- (R\d+-\d+) \[", RegexOptions.Multiline)
+                            .Select(match => new FindingResponse { FindingId = match.Groups[1].Value, Action = "fixed", Note = "Mended the test that failed." })
+                            .ToList(),
+                        Verification = "Ran the tests near the fix: they pass.",
+                    };
+                    break;
                 case "fix" when request.Prompt.Contains("Drops what came in"):
                     File.AppendAllText(greeting, "hallo\n");
                     result = new FixResult

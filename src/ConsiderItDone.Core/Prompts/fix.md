@@ -17,9 +17,16 @@ Go through every finding, the minor ones too.
   small: fix it. Reject only what is wrong, outside the task, needs a decision of the user, or
   cannot be done, and say which.
 - Do not pass over a finding without an answer.
+{{#suite}}
 - Once every finding is answered and nothing is left to edit, texts and the README too, run
   the whole test suite once, as the last thing before you answer. Run none if you changed
   nothing.
+{{/suite}}
+{{#near}}
+- Do not run the whole test suite: build, and run only the tests near your fixes. The pipeline
+  runs the whole suite itself once the review has ended, and comes back to you with what
+  fails.
+{{/near}}
 
 Do not commit or push; the pipeline commits.
 
