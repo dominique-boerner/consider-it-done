@@ -247,7 +247,9 @@ any tracker.
 
 **The setting** is a list of addresses, each followed by the headers it is sent with, as
 `Name=value`. The parts are separated by spaces or line breaks. A space in a value is written
-`%20`, and a `%` as `%25`. In `.env`, beside the other settings, the list goes in double quotes:
+`%20`, and a `%` as `%25`; an `=` in a value stays as it is. A value holds visible ASCII and spaces
+alone, as HTTP sends nothing else in a header. In `.env`, beside the other settings, the list goes
+in double quotes:
 
 ```
 CID_QUEUE_WEBHOOKS="https://hooks.example.com/<secret> https://jira.example.com/hook X-Automation-Webhook-Token=<secret> https://api.github.com/repos/<owner>/<repo>/dispatches Authorization=Bearer%20<token>"
@@ -270,6 +272,7 @@ GitHub directly:
   "client_payload": {
     "event": "done",
     "at": "2026-12-21T15:04:05.1234567+00:00",
+    "delivery": "5117e661cc864a6191e5be3d179946e6",
     "task": {
       "id": "3f2a9c1b7d4e",
       "key": "SHOP-123",
@@ -284,7 +287,8 @@ GitHub directly:
 }
 ```
 
-`event` is `taken`, `released` or `done`, and `event_type` the same with `cid-` before it. The task
+`event` is `taken`, `released` or `done`, and `event_type` the same with `cid-` before it. `at` is
+when it happened, in UTC, and `delivery` the id of the call, as in `X-Cid-Delivery`. The task
 is named by the fields of `GET /tasks/<id>`; `key` is empty and `link` null where the sender gave
 none. `taken_by` is who had the task: for one given back, who had it until then. `run_id` and
 `pr_url` are known once it is done, and null before, as a machine takes a task before its run
@@ -296,7 +300,7 @@ exists; `pr_url` is null as well for a run that opened no pull request.
 |---|---|
 | `Content-Type` | `application/json; charset=utf-8` |
 | `X-Cid-Event` | `taken`, `released` or `done` |
-| `X-Cid-Delivery` | an id of the call, the same on every try of it |
+| `X-Cid-Delivery` | an id of the call, the same on every try of it, as `delivery` in the body |
 | `X-Cid-Signature` | `sha256=<hex>`, the HMAC-SHA256 of the body with `CID_QUEUE_WEBHOOK_SECRET`; not there without one |
 
 `Content-Length`, `Host` and `Transfer-Encoding` are not named either. A `User-Agent` of
@@ -326,9 +330,17 @@ https://jira.example.com could not be told that SHOP-123 was done, after 4 tries
 ```
 
 A call that fails never changes the task, and no request of the queue waits for one: the calls go
-out in the background, in order for each receiver, and one that is down holds up only itself. Up
-to 1000 calls wait for a receiver; beyond that the oldest is dropped, with a line in the log. They
-wait in memory only: a restart drops what was not told yet.
+out in the background, in the order the changes were made for each receiver, and one that is down
+holds up only itself. Up to 1000 calls wait for a receiver; beyond that the oldest is dropped, with
+a line in the log. They wait in memory only: a restart drops what was not told yet. A call of more
+than 64 KB, as of a task with a title of that length, is told to nobody, with a line in the log.
+
+**A call can come more than once.** Where a receiver took a call but its answer came too late, or
+the connection broke after the body went out, the queue counts the try as failed and sends the
+same call again. `delivery` in the body, and `X-Cid-Delivery`, are the same on every try of one
+call and differ between calls: a receiver that must act once keeps those it has had. Calls to
+different receivers, and the runs a receiver starts for them, are in no order among themselves:
+`at` says when each event happened.
 
 **Why the configuration alone.** The addresses and their headers come from the setting of the
 server, and from no task: otherwise whoever sends a task could make the server call any address in
@@ -366,8 +378,10 @@ https://api.github.com/repos/<owner>/<repo>/dispatches Authorization=Bearer%20<t
 GitHub answers 204 and starts every workflow of the repository that listens to the event. This
 repository has one, [`.github/workflows/queue-events.yml`](../.github/workflows/queue-events.yml),
 to copy: it comments who took an issue, that it was given back, and the pull request it is done
-with. It acts only where the link of the task is an issue of its own repository, so the events of
-other tasks pass by.
+with, each with the time of its event, as runs started close together may comment in the other
+order. A call that comes again is commented once: the comment keeps its `delivery` out of sight.
+It acts only where the link of the task is an issue of its own repository, so the events of other
+tasks pass by.
 
 ## Backing it up
 

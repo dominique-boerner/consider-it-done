@@ -12,12 +12,21 @@ name: Queue events
 # The queue tells every event to every receiver, also of tasks that came from elsewhere: only a task
 # whose link is an issue of this repository is commented on. Nothing is closed here: the pull
 # request closes its issue with Closes #<number>.
+#
+# Each event starts a run of its own, and nothing orders them: two events close together may be
+# commented in the other order, so each comment says when its event happened. A call the queue sends
+# again, as its answer came too late, is commented once: the comment keeps the id of the call, and
+# the runs of one call go one after another.
 on:
   repository_dispatch:
     types: [cid-taken, cid-released, cid-done]
 
 permissions:
   issues: write
+
+concurrency:
+  group: cid-delivery-${{ github.event.client_payload.delivery || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   comment:
@@ -35,6 +44,8 @@ jobs:
           KEY: ${{ github.event.client_payload.task.key }}
           TAKEN_BY: ${{ github.event.client_payload.taken_by }}
           PR_URL: ${{ github.event.client_payload.pr_url }}
+          AT: ${{ github.event.client_payload.at }}
+          DELIVERY: ${{ github.event.client_payload.delivery }}
         run: |
           # An issue of this repository, by its number alone: whatever else the link holds is not passed on.
           issues="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/issues/"
@@ -50,11 +61,28 @@ jobs:
               ;;
           esac
 
+          # The id of the call, kept in the comment out of sight: a call that came before is not commented again.
+          marker=""
+          case "$DELIVERY" in
+            ''|*[!0-9a-f]*) ;;
+            *) marker="<!-- cid-delivery: $DELIVERY -->" ;;
+          esac
+          if [ -n "$marker" ] && gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF -- "$marker"; then
+            echo "#$number has a comment of this call already: the queue sent it again, and it is not commented twice." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # When it happened, in UTC as the queue says it: runs that start close together may comment in the other order.
+          when=""
+          case "$AT" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*) when=" (${AT:0:10} ${AT:11:8} UTC)" ;;
+          esac
+
           case "$EVENT" in
-            taken) text="$TAKEN_BY took this with cid." ;;
-            released) text="$TAKEN_BY gave this back to the queue; it is open again." ;;
+            taken) text="$TAKEN_BY took this with cid$when." ;;
+            released) text="$TAKEN_BY gave this back to the queue; it is open again$when." ;;
             done)
-              if [ -n "$PR_URL" ]; then text="Done with $PR_URL."; else text="Done."; fi
+              if [ -n "$PR_URL" ]; then text="Done with $PR_URL$when."; else text="Done$when."; fi
               ;;
             *)
               echo "The queue told of an event this workflow does not know; nothing to comment." >> "$GITHUB_STEP_SUMMARY"
@@ -62,5 +90,7 @@ jobs:
               ;;
           esac
 
-          gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$text"
+          body="$text"
+          if [ -n "$marker" ]; then body="$text"$'\n\n'"$marker"; fi
+          gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
           echo "Commented on #$number: $text" >> "$GITHUB_STEP_SUMMARY"

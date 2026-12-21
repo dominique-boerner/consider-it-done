@@ -79,9 +79,10 @@ internal sealed record WebhookSettings(IReadOnlyList<WebhookReceiver> Receivers,
         if (Reserved.Contains(name, StringComparer.OrdinalIgnoreCase))
             return $"a header the queue sets itself, one of {string.Join(", ", Reserved)}";
 
+        // HttpClient sends ASCII alone in a header, and refuses every call with anything else in it.
         var value = Uri.UnescapeDataString(part[(equals + 1)..]);
-        if (value.Length == 0 || value.Any(char.IsControl))
-            return "a header whose value is empty or holds a control character, such as a line break";
+        if (value.Length == 0 || value.Any(c => c is < ' ' or > '~'))
+            return "a header whose value is empty or holds what is not visible ASCII or a space, such as a line break or an umlaut";
 
         header = new KeyValuePair<string, string>(name, value);
         return null;
@@ -109,8 +110,9 @@ internal sealed record WebhookBody(string EventType, WebhookPayload ClientPayloa
 /// What happened to which task. GitHub takes at most 10 properties at the top of client_payload:
 /// what is added goes under one of these.
 /// </summary>
+/// <param name="Delivery">The id of the call, as X-Cid-Delivery: the same on every try, for a receiver that sees the body alone to know a call it has had.</param>
 /// <param name="TakenBy">Who had the task: for one given back, who had it before.</param>
-internal sealed record WebhookPayload(string Event, DateTimeOffset At, WebhookTask Task, string? TakenBy, string? RunId, string? PrUrl);
+internal sealed record WebhookPayload(string Event, DateTimeOffset At, string Delivery, WebhookTask Task, string? TakenBy, string? RunId, string? PrUrl);
 
 /// <summary>The task, by the fields of the task API: key is empty where the sender gave none.</summary>
 internal sealed record WebhookTask(string Id, string Key, string? Link, string Repository, string Title);
@@ -180,12 +182,18 @@ internal sealed class Webhooks : BackgroundService
         _ => null,
     };
 
+    /// <summary>
+    /// The most bytes a call may have. Its fields are as senders wrote them, with nothing that limits
+    /// their length: what waits for a receiver is bounded by the bytes of each call as well as by their number.
+    /// </summary>
+    internal const int MostBytes = 64 * 1024;
+
     /// <summary>The body of the call for an event, as the receivers get it: who had a task given back is read from before.</summary>
-    internal static byte[] Body(string said, QueueTask before, QueueTask after, DateTimeOffset at)
+    internal static byte[] Body(string said, QueueTask before, QueueTask after, DateTimeOffset at, string delivery)
     {
         var whose = said == "released" ? before : after;
         var payload = new WebhookPayload(
-            said, at, new WebhookTask(after.Id, after.Key, after.Link, after.Repository, after.Title), whose.TakenBy, whose.RunId, whose.PrUrl);
+            said, at, delivery, new WebhookTask(after.Id, after.Key, after.Link, after.Repository, after.Title), whose.TakenBy, whose.RunId, whose.PrUrl);
         return JsonSerializer.SerializeToUtf8Bytes(new WebhookBody($"cid-{said}", payload), Json.Line);
     }
 
@@ -195,7 +203,16 @@ internal sealed class Webhooks : BackgroundService
         try
         {
             if (EventOf(before, after) is not { } said) return;
-            var call = new Call(said, after.Name, Guid.NewGuid().ToString("N"), Body(said, before, after, DateTimeOffset.UtcNow));
+            var delivery = Guid.NewGuid().ToString("N");
+            var call = new Call(said, after.Name, delivery, Body(said, before, after, DateTimeOffset.UtcNow, delivery));
+            if (call.Body.Length > MostBytes)
+            {
+                _log.LogWarning(
+                    "That {Task} was {Event} is told to nobody: its call would have {Bytes} bytes, and a call has {Most} at most",
+                    call.Task, call.Event, call.Body.Length, MostBytes);
+                return;
+            }
+
             foreach (var waiting in _waiting) waiting.Writer.TryWrite(call);
         }
         catch (Exception e)

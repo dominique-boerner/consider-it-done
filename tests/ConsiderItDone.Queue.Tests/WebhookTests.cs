@@ -110,6 +110,8 @@ public sealed class WebhookTests : IDisposable
             Assert.InRange(call.Payload.EnumerateObject().Count(), 1, 10);
         });
         Assert.Equal(4, calls.Select(call => call.Headers["X-Cid-Delivery"]).Distinct().Count());
+        // The body has the id of the call as well, for a receiver that sees the body alone, as a workflow of GitHub or a rule of Jira.
+        Assert.All(calls, call => Assert.Equal(call.Headers["X-Cid-Delivery"], call.Payload.GetProperty("delivery").GetString()));
 
         // The run is known once it is done, with its pull request; nulls are written as such.
         Assert.Equal(JsonValueKind.Null, calls[0].Payload.GetProperty("run_id").ValueKind);
@@ -289,6 +291,8 @@ public sealed class WebhookTests : IDisposable
         { "https://hooks.example.com/a s3cr3t-bare", 2, "s3cr3t-bare" },
         { "https://hooks.example.com/a X:Token=s3cr3t-name", 2, "s3cr3t-name" },
         { "https://hooks.example.com/a https://hooks.example.com/b X-Token=s3cr3t%0Aline", 3, "s3cr3t" },
+        { "https://hooks.example.com/a X-Team=s3cr3t-B%C3%B6r", 2, "s3cr3t-B" },
+        { "https://hooks.example.com/a =s3cr3t-noname", 2, "s3cr3t-noname" },
         { "https://hooks.example.com/a X-Token=", 2, "X-Token=" },
         { "https://hooks.example.com/a Content-Type=s3cr3t-type", 2, "s3cr3t-type" },
         { "https://hooks.example.com/a content-length=s3cr3t-length", 2, "s3cr3t-length" },
@@ -405,17 +409,77 @@ public sealed class WebhookTests : IDisposable
         await Waiting.UntilAsync(() => !holding.Received.IsEmpty, "the first call, which is held");
 
         // Four more changes, each answered while the first call is still held: no request waits for a receiver.
-        foreach (var change in new[] { "release", "take", "release", "take" })
+        foreach (var (change, body) in new[] { ("release", """{ "by": "Alex" }"""), ("take", """{ "by": "Kim" }"""), ("release", """{ "by": "Kim" }"""), ("done", "{}") })
         {
-            Assert.Equal(HttpStatusCode.OK, (await http.PostAsync($"/tasks/{task.Id}/{change}", Body("""{ "by": "Alex" }"""))).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await http.PostAsync($"/tasks/{task.Id}/{change}", Body(body))).StatusCode);
         }
 
         Assert.Single(holding.Received);
-        Assert.Equal(QueueTaskStatus.Taken, (await Read<QueueTask>(await http.GetAsync($"/tasks/{task.Id}"))).Status);
+        Assert.Equal(QueueTaskStatus.Done, (await Read<QueueTask>(await http.GetAsync($"/tasks/{task.Id}"))).Status);
 
-        // Two wait behind the held one; the two oldest of the four were dropped, each noted.
+        // Two wait behind the held one, the newest: the receiver is still told where the task stands last. The two oldest were dropped, each noted.
         await Waiting.UntilAsync(() => Dropped(said).Count >= 2, "two dropped calls");
-        Assert.All(Dropped(said), line => Assert.Contains($"{holding.Address} is 2 calls behind", line));
+        var dropped = Dropped(said);
+        Assert.Equal(2, dropped.Count);
+        Assert.All(dropped, line => Assert.Contains($"{holding.Address} is 2 calls behind", line));
+        Assert.Contains(" was released, is dropped untold", dropped[0]);
+        Assert.Contains(" was taken, is dropped untold", dropped[1]);
+    }
+
+    [Fact]
+    public async Task A_call_larger_than_a_call_may_be_is_told_to_nobody_and_noted()
+    {
+        var receiver = Keep(Receiver.Answering(204));
+        var said = new Said();
+        var http = Start(receiver.Address, log: said);
+        var huge = await Read<QueueTask>(await http.PostAsync("/tasks", Body($$"""{ "repository": "{{Shop}}", "title": "{{new string('x', Webhooks.MostBytes)}}" }""")));
+        var task = await AddAsync(http);
+
+        Assert.Equal(HttpStatusCode.OK, (await http.PostAsync($"/tasks/{huge.Id}/take", Body("""{ "by": "Alex" }"""))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.PostAsync($"/tasks/{task.Id}/take", Body("""{ "by": "Alex" }"""))).StatusCode);
+
+        // The second call is the only one: nothing of the first was put in line before it.
+        await Waiting.UntilAsync(() => !receiver.Received.IsEmpty, "the call of the second take");
+        Assert.Equal(task.Id, Assert.Single(receiver.Received).Payload.GetProperty("task").GetProperty("id").GetString());
+        var noted = Assert.Single(said.Lines, line => line.Contains("is told to nobody", StringComparison.Ordinal));
+        Assert.Contains($"was taken is told to nobody: its call would have ", noted);
+        Assert.Contains($"a call has {Webhooks.MostBytes} at most", noted);
+    }
+
+    /// <summary>
+    /// Changes of one task made at the same moment are told in the order they were written: each
+    /// one begins where the one told before it ended, and the last one told is where the task stands.
+    /// </summary>
+    [Fact]
+    public async Task Changes_made_at_the_same_moment_are_told_in_the_order_they_were_written()
+    {
+        var store = new QueueStore(Path.Combine(_root, "order"));
+        var id = store.Add(Shop, "Task", "", "", null).Task.Id;
+        var heard = new List<(QueueTaskStatus Before, QueueTaskStatus After)>();
+        store.TaskChanged += (before, after) =>
+        {
+            lock (heard) heard.Add((before.Status, after.Status));
+        };
+        // As the pages are drawn anew after a change, which reads the file and takes a while, longer or shorter.
+        store.Changed += () => Thread.Sleep(Random.Shared.Next(0, 4));
+
+        // A take is accepted where the task is open; a release and a done by hand always are.
+        await Task.WhenAll(Enumerable.Range(0, 6).Select(who => Task.Run(() =>
+        {
+            for (var i = 0; i < 60; i++)
+            {
+                switch ((who + i) % 3)
+                {
+                    case 0: store.Take(id, $"dev-{who}", null); break;
+                    case 1: store.Release(id, null); break;
+                    default: store.Done(id, null, null, null); break;
+                }
+            }
+        })));
+
+        Assert.NotEmpty(heard);
+        for (var i = 1; i < heard.Count; i++) Assert.True(heard[i].Before == heard[i - 1].After, $"Change {i} began at {heard[i].Before}, but the one told before it ended at {heard[i - 1].After}.");
+        Assert.Equal(store.Get(id)!.Status, heard[^1].After);
     }
 
     /// <summary>
@@ -437,7 +501,7 @@ public sealed class WebhookTests : IDisposable
             void Hear(QueueTask before, QueueTask after)
             {
                 if (after.Id != id || Webhooks.EventOf(before, after) is not { } said) return;
-                var payload = JsonDocument.Parse(Webhooks.Body(said, before, after, DateTimeOffset.UtcNow)).RootElement.GetProperty("client_payload");
+                var payload = JsonDocument.Parse(Webhooks.Body(said, before, after, DateTimeOffset.UtcNow, "delivery")).RootElement.GetProperty("client_payload");
                 told.Add((after.Id, said, payload.GetProperty("taken_by").GetString()));
             }
 
@@ -500,7 +564,8 @@ public sealed class WebhookTests : IDisposable
     {
         const string tokenCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~";
         var names = Gen.String[Gen.Char[tokenCharacters], 1, 12].Where(name => !WebhookSettings.Reserved.Contains(name, StringComparer.OrdinalIgnoreCase));
-        var values = Gen.String[Gen.Char[" !\"#$%&'()*+,-./0123456789:;<=>?@AZaz[\\]^_`{|}~äöüß€"], 1, 24];
+        // What HttpClient sends in a header: visible ASCII and the space.
+        var values = Gen.String[Gen.Char[" !\"#$%&'()*+,-./0123456789:;<=>?@AZaz[\\]^_`{|}~"], 1, 24];
         string[] schemes = ["http", "https", "HTTPS"];
         var addresses = Gen.Select(Gen.Int[0, schemes.Length - 1].Select(i => schemes[i]),Gen.String[Gen.Char["abcdefghij"], 1, 8], Gen.Int[0, 65535], Gen.String[Gen.Char["abc0123/-_"], 0, 16], Gen.String[Gen.Char["abc=&%20"], 0, 12],
             (scheme, host, port, path, query) => $"{scheme}://{host}.example.com{(port == 0 ? "" : $":{port}")}/{path}{(query.Length > 0 ? "?" + query : "")}");
@@ -508,8 +573,9 @@ public sealed class WebhookTests : IDisposable
 
         receivers.Sample(written =>
         {
+            // An '=' in a value is written as it is, as base64 has it: a header is split at its first.
             var setting = string.Join("\n  ", written.Select(receiver =>
-                string.Join(" ", receiver.Item2.Select(header => $"{header.Item1}={Uri.EscapeDataString(header.Item2)}").Prepend(receiver.Item1))));
+                string.Join(" ", receiver.Item2.Select(header => $"{header.Item1}={Uri.EscapeDataString(header.Item2).Replace("%3D", "=")}").Prepend(receiver.Item1))));
 
             var (settings, refusal) = WebhookSettings.Read(Settings(setting));
 

@@ -292,25 +292,28 @@ public sealed class QueueStore
     private QueueAnswer? Change(string id, string sql, params (string Name, object? Value)[] values)
     {
         QueueAnswer answer;
-        QueueTask before;
-        using (var connection = Open())
+        // Who hears of the changes hears of them in the order they were written: the next change of
+        // this server waits until this one is told. Its handlers only put a call in line.
+        lock (_changing)
         {
-            // The transaction holds the lock for writing from its start: nobody changes the task between the two readings.
-            using var transaction = connection.BeginTransaction(deferred: false);
-            if (Find(connection, id) is not { } was) return null;
-            before = was;
-            var changed = Execute(connection, sql, [("$id", id), .. values]);
-            if (Find(connection, id) is not { } task) return null;
-            transaction.Commit();
-            answer = new QueueAnswer(changed == 1, task);
+            QueueTask before;
+            using (var connection = Open())
+            {
+                // The transaction holds the lock for writing from its start: nobody changes the task between the two readings.
+                using var transaction = connection.BeginTransaction(deferred: false);
+                if (Find(connection, id) is not { } was) return null;
+                before = was;
+                var changed = Execute(connection, sql, [("$id", id), .. values]);
+                if (Find(connection, id) is not { } task) return null;
+                transaction.Commit();
+                answer = new QueueAnswer(changed == 1, task);
+            }
+
+            if (answer.Accepted) TaskChanged?.Invoke(before, answer.Task);
         }
 
-        if (answer.Accepted)
-        {
-            Changed?.Invoke();
-            TaskChanged?.Invoke(before, answer.Task);
-        }
-
+        // The pages are drawn anew outside of it: that reads the file, and may take a while.
+        if (answer.Accepted) Changed?.Invoke();
         return answer;
     }
 
@@ -320,10 +323,13 @@ public sealed class QueueStore
     /// <summary>
     /// Called with a task as it was before and after each change this store accepted: taken,
     /// assigned, withdrawn, given back or done; not for a task added or removed. From any thread,
-    /// within the request that made the change, so a handler must not block; and what it keeps of
-    /// the task it reads at once, since the caller goes on with the same objects.
+    /// in the order the changes were written, as the next change waits for its handlers: a handler
+    /// must not block. What it keeps of the task it reads at once, since the caller goes on with the
+    /// same objects.
     /// </summary>
     public event Action<QueueTask, QueueTask>? TaskChanged;
+
+    private readonly Lock _changing = new();
 
     /// <summary>Says that the tasks changed, where the store itself does not know it.</summary>
     internal void Tell() => Changed?.Invoke();
