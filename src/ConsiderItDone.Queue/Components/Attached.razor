@@ -1,0 +1,37 @@
+@* The images attached to what is being written: a small picture, the name, the size, and a button that removes each. *@
+@if (Of.Images.Count > 0)
+{
+    <ul class="attached" id="@Id" aria-label="Attached images">
+        @foreach (var image in Of.Images)
+        {
+            <li @key="image">
+                @if (Of.Preview(image) is { } preview)
+                {
+                    <img src="@preview" alt="" />
+                }
+                else
+                {
+                    <span class="icon" aria-hidden="true">@RunLines.Attach</span>
+                }
+                <span class="name">@image.Name</span>
+                <span class="size">@Attaching.Weight(image.Size)</span>
+                <button type="button" class="bare" aria-label="@($"Remove {image.Name}")" title="@($"Remove {image.Name}")" @onclick="() => Remove(image)"><span class="icon" aria-hidden="true">@RunLines.Cross</span></button>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter, EditorRequired] public Attaching Of { get; set; } = default!;
+
+    [Parameter] public string Id { get; set; } = "attached";
+
+    /// <summary>Called after one was removed, for the page that shows what was refused.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private Task Remove(QueueImage image)
+    {
+        Of.Remove(image);
+        return Changed.InvokeAsync();
+    }
+}

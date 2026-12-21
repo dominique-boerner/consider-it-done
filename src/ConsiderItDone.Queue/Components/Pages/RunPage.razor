@@ -2,6 +2,8 @@
 @attribute [Authorize]
 @rendermode InteractiveServer
 @inherits LivePage
+@inject TaskImages Images
+@inject IJSRuntime Script
 
 <PageTitle>@(_run is null ? "Run" : RunLines.Title(_run.State)) · cid</PageTitle>
 
@@ -119,11 +121,19 @@
                             }
                         </div>
                     }
-                    <div class="glow say" data-spin="@(_busy ? "true" : "false")">
+                    @if (_attaching.Refused.Count > 0)
+                    {
+                        <p id="say-refused" class="said-line bad" role="alert">@string.Join(" ", _attaching.Refused)</p>
+                    }
+                    <Attached Of="_attaching" Id="say-attached" Changed="StateHasChanged" />
+                    <div class="glow say" data-images="say-images" data-spin="@(_busy ? "true" : "false")">
                         <canvas class="glow-light" aria-hidden="true"></canvas>
                         <textarea id="say" class="grows" rows="1" aria-label="A message to the run" disabled="@(!CanSay(run))"
                                   placeholder="@(CanSay(run) ? "Ask something or ask for a change …" : Elsewhere(run) ? "This run is answered where it works." : "Resume the run or start it anew to write to it.")"
                                   @bind="_text" @bind:event="oninput" @onkeydown="OnKey"></textarea>
+                        <InputFile id="say-images" class="sr" multiple accept="image/png,image/jpeg,image/gif,image/webp" tabindex="-1" aria-hidden="true" disabled="@(!CanSay(run))" OnChange="_attaching.AddAsync" />
+                        <button type="button" class="bare clip" id="say-attach" aria-label="Attach images" disabled="@(!CanSay(run))" title="@($"Attach images: {Attachments.Kinds}, up to 10 MB each. Or paste one, or drop it here.")"
+                                onclick="document.getElementById('say-images').click()"><span class="icon" aria-hidden="true">@RunLines.Attach</span></button>
                         <button type="button" id="say-send" class="send" aria-label="Send the message to the run" title="Send (Ctrl+Enter)"
                                 disabled="@(_busy || !CanSay(run) || _text.Trim().Length == 0)" @onclick="SayAsync"><span class="icon" aria-hidden="true">@RunLines.Send</span></button>
                     </div>
@@ -211,7 +221,43 @@
     private async Task SayAsync()
     {
         if (Me is null || _run is not { } run || !CanSay(run) || _text.Trim() is not { Length: > 0 } text || _busy) return;
-        if (await DoAsync(RunCommand.Say, text)) _text = "";
+        if (Me is not { } me) return;
+        var command = new RunCommand { RunId = Id, Verb = RunCommand.Say, Text = text };
+        var draft = _attaching.Take();
+        string? message = null;
+        try
+        {
+            // The images wait on the server for the machine, which fetches them while it answers the command.
+            if (draft is not null) (message, command.Images) = Images.Hand(draft, me.Id);
+            command.Message = message;
+            if (await AskAsync(() => Runners.CommandAsync(me.Id, command))) _text = "";
+            else if (message is not null) _said += " The images were not sent: attach them again.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _said = $"The images could not be handed to the machine, so nothing was sent: {e.Message}";
+        }
+        finally
+        {
+            // Whatever the machine fetched, nothing of the message stays on the server.
+            if (message is not null) Images.Withdraw(message);
+            draft?.Dispose();
+        }
+    }
+
+    /// <summary>The images of the message that is being written.</summary>
+    private Attaching _attaching = default!;
+
+    protected override void OnInitialized()
+    {
+        _attaching = new Attaching(Images, Script, "say-images");
+        base.OnInitialized();
+    }
+
+    public override void Dispose()
+    {
+        _attaching.Dispose();
+        base.Dispose();
     }
 
     private async Task<bool> DoAsync(string verb, string? text = null)
@@ -239,7 +285,11 @@
 
     protected override void OnParametersSet()
     {
-        if (_watched is not null && _watched != Id) (_text, _said) = ("", "");
+        if (_watched is not null && _watched != Id)
+        {
+            (_text, _said) = ("", "");
+            _attaching.Take()?.Dispose();
+        }
         if (Me is not null) Read();
     }
 

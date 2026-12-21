@@ -19,6 +19,9 @@ internal sealed class PlayedRunner(HubConnection connection)
     /// <summary>What it answers when asked to do something: what went wrong, or null.</summary>
     public string? Says { get; set; }
 
+    /// <summary>What it does with a command before it answers, as a runner that fetches the images of a message.</summary>
+    public Func<RunCommand, Task>? WhenTold { get; set; }
+
     public Task HelloAsync(params string[] runs) => connection.SendAsync(RunnerProtocol.Hello, RunnerProtocol.Write(new RunnerHello
     {
         Machine = "alex-laptop",
@@ -44,6 +47,9 @@ internal sealed class PlayedRunner(HubConnection connection)
     /// <summary>What the agents of a run wrote down on the way, all of it.</summary>
     public Task JournalAsync(string run, params JournalEntry[] entries) => connection.SendAsync(RunnerProtocol.Journal, run, RunnerProtocol.Write(entries.ToList()));
 
+    /// <summary>What was said in a run, as the runner has it.</summary>
+    public Task SaidAsync(string run, int from, List<ChatEntry> entries) => connection.SendAsync(RunnerProtocol.Chat, run, from, RunnerProtocol.Write(entries));
+
     public Task ChatAsync(string run, int from, params string[] texts) => connection.SendAsync(RunnerProtocol.Chat, run, from,
         RunnerProtocol.Write(texts.Select(text => new ChatEntry { Kind = ChatKind.Said, Agent = "analyst", Text = text }).ToList()));
 
@@ -66,9 +72,11 @@ internal sealed class PlayedRunner(HubConnection connection)
             runner.Answers.Add(RunnerProtocol.Read<RunAnswer>(json)!);
             return runner.Says;
         });
-        connection.On<string, string?>(RunnerProtocol.Command, json =>
+        connection.On<string, string?>(RunnerProtocol.Command, async json =>
         {
-            runner.Commands.Add(RunnerProtocol.Read<RunCommand>(json)!);
+            var command = RunnerProtocol.Read<RunCommand>(json)!;
+            if (runner.WhenTold is { } told) await told(command);
+            lock (runner.Commands) runner.Commands.Add(command);
             return runner.Says;
         });
         connection.On(RunnerProtocol.Replaced, () => { runner.Replaced = true; });

@@ -153,6 +153,18 @@ app.MapGet("/tasks/{id}/images/{name}", (string id, string name, HttpRequest req
     return Results.File(path, TaskImages.ContentType(name));
 });
 
+// One image of a message a developer wrote to a run on the pages, for their machine alone, while
+// the message is on its way: the command to the runner names it, and the runner fetches it here,
+// so that the message itself stays small. Nothing of it is kept once the runner has answered.
+app.MapGet("/messages/{id}/images/{name}", (string id, string name, HttpRequest request) =>
+{
+    if (Program.Person(request) is not { } person || images.PathOf(id, name, person.Id) is not { } path)
+        return Program.Json(Program.Error("There is no such image of a message for this machine."), StatusCodes.Status404NotFound);
+
+    request.HttpContext.Response.Headers.XContentTypeOptions = "nosniff";
+    return Results.File(path, TaskImages.ContentType(name));
+});
+
 // The one way a task comes in: by hand, or from any tool that can send a request. One task per key:
 // while a task of the repository has the key and is open or taken, a POST of it is answered with that one.
 // Its repository is named by its address, or by a project, or by the key alone, whose prefix is one.
@@ -349,7 +361,7 @@ public partial class Program
     /// goes elsewhere, such as /admin/projects.
     /// </summary>
     internal static bool IsApi(PathString path) =>
-        path.StartsWithSegments("/tasks") || path.StartsWithSegments("/projects") || path.StartsWithSegments(RunnerProtocol.Path);
+        path.StartsWithSegments("/tasks") || path.StartsWithSegments("/projects") || path.StartsWithSegments("/messages") || path.StartsWithSegments(RunnerProtocol.Path);
 
     /// <summary>The folder of the file the tasks are kept in: CID_QUEUE_DATA, or a folder of the user the queue runs as.</summary>
     internal static string DataFolder(IConfiguration configuration) =>

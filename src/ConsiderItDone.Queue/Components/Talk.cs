@@ -96,7 +96,11 @@ public sealed record QuestionTalk(DateTimeOffset Time, string Agent, string Head
 }
 
 /// <summary>What the user wrote or answered.</summary>
-public sealed record YourTalk(DateTimeOffset Time, string Text) : TalkItem(Time);
+public sealed record YourTalk(DateTimeOffset Time, string Text) : TalkItem(Time)
+{
+    /// <summary>The names of the images that came with what was written.</summary>
+    public IReadOnlyList<string> Images { get; init; } = [];
+}
 
 /// <summary>What the pipeline did by itself, such as pushing, or a step the user allowed or refused an agent.</summary>
 public sealed record NoteTalk(DateTimeOffset Time, string Text) : TalkItem(Time);
@@ -243,7 +247,8 @@ public static partial class Talk
                 items.Add(new QuestionTalk(entry.Time, asker, heading, parts[0], parts.Length > 1 ? parts[1] : "", entry.Options ?? []));
                 break;
             case ChatKind.You:
-                items.Add(new YourTalk(entry.Time, entry.Text));
+                // The paths are those of the machine; the page says the names.
+                items.Add(new YourTalk(entry.Time, entry.Text) { Images = [.. (entry.Images ?? []).Select(path => path.Replace('\\', '/')).Select(path => path[(path.LastIndexOf('/') + 1)..])] });
                 break;
             case ChatKind.Permission or ChatKind.Decided when IsPermission(entry):
                 // A step allowed or refused is part of the history of the run, as a line, and no decision.

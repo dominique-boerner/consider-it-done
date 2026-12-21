@@ -334,13 +334,14 @@ public sealed class Pipeline
     /// implementer as a request of its own, and the review and the report follow again.
     /// </summary>
     /// <param name="pictures">The pictures of the run it is about, which the agent is told to look at again.</param>
-    public void Say(string text, IReadOnlyList<string>? pictures = null)
+    /// <param name="attached">Images the user attached to what they wrote, kept in the folder of the attachments of the run.</param>
+    public void Say(string text, IReadOnlyList<string>? pictures = null, IReadOnlyList<string>? attached = null)
     {
         text = text.Trim();
         if (text.Length == 0) return;
         var stage = _state.Current.Id;
-        var about = pictures is { Count: > 0 } ? Texts.AboutPictures(pictures) : "";
-        Chat(stage, ChatKind.You, text, images: pictures);
+        var about = (pictures is { Count: > 0 } ? Texts.AboutPictures(pictures) : "") + (attached is { Count: > 0 } ? Texts.AboutAttached(attached) : "");
+        Chat(stage, ChatKind.You, text, images: attached is { Count: > 0 } ? [.. pictures ?? [], .. attached] : pictures);
         Journal(stage, JournalKind.Human, Texts.WroteToTheRun + text + about);
         Inbox.Post(text + about);
     }
@@ -3007,8 +3008,9 @@ public sealed class Pipeline
         return fresh;
     }
 
+    /// <summary>What the agents may read outside the worktree: the folder of the attachments, once anything is in it, came it with the task or with a message.</summary>
     private string[] Readable() =>
-        _state.Attachments.Count > 0 && Directory.Exists(_store.AttachmentsDir(_state.Id)) ? [_store.AttachmentsDir(_state.Id)] : [];
+        _store.AttachmentsDir(_state.Id) is var folder && Directory.Exists(folder) && Directory.EnumerateFiles(folder).Any() ? [folder] : [];
 
     private AgentRequest ReadOnly(string name, string modelKey, string prompt, string schema, string session, bool resume = false) => new()
     {
