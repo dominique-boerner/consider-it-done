@@ -42,6 +42,22 @@ public sealed class LooksTests : IDisposable
         Assert.Contains("white-space: pre;", css[css.IndexOf(".changes .lines .l {", StringComparison.Ordinal)..]);
     }
 
+    [Fact]
+    public void No_page_asks_for_a_culture_by_its_name_as_the_server_runs_without_the_cultures_of_the_system()
+    {
+        // The server and cid are built with InvariantGlobalization: there CultureInfo.GetCultureInfo("en-US") throws, and
+        // a page that does it answers 500. The tests run with the cultures of the system and would not see it.
+        var folder = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(folder, "ConsiderItDone.slnx"))) folder = Path.GetDirectoryName(folder)!;
+        var named = new[] { "ConsiderItDone.Queue", "ConsiderItDone.Cli", "ConsiderItDone.Core" }
+            .SelectMany(project => Directory.EnumerateFiles(Path.Combine(folder, "src", project), "*", SearchOption.AllDirectories))
+            .Where(file => (file.EndsWith(".cs", StringComparison.Ordinal) || file.EndsWith(".razor", StringComparison.Ordinal))
+                && !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Where(file => File.ReadAllText(file) is var text && (text.Contains("GetCultureInfo(", StringComparison.Ordinal) || text.Contains("new CultureInfo(", StringComparison.Ordinal)))
+            .Select(file => Path.GetFileName(file));
+        Assert.Empty(named);
+    }
+
     public void Dispose()
     {
         _server.Dispose();
