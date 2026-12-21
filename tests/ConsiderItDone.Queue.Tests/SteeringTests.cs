@@ -574,8 +574,76 @@ public sealed class SteeringTests : IAsyncDisposable
             await runner.RunAsync("run-1", RunStatus.Aborted);
         });
         Act(() => page.Find("#do-retry").Click());
+        Act(() => page.Find("#anew-yes").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Retry, Assert.Single(runner.Commands).Verb));
         await later;
+    }
+
+    [Fact]
+    public async Task Starting_anew_asks_first_and_then_goes_to_the_new_run()
+    {
+        var runner = await RunnerAsync(RunStatus.Failed);
+        using var pages = Pages();
+        var page = Page(pages);
+        var address = pages.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        var first = address.Uri;
+
+        // Pressed: nothing is asked of the machine yet. The question says what it would do, and how to go on instead.
+        Act(() => page.Find("#do-retry").Click());
+        Assert.Empty(runner.Commands);
+        var asks = page.Find("#anew-confirm");
+        Assert.Equal(("group", "anew-asks"), (asks.GetAttribute("role"), asks.GetAttribute("aria-labelledby")));
+        Assert.Contains("Start this task anew as a run of its own?", page.Find("#anew-asks").TextContent);
+        Assert.Contains("To go on where it stopped, use Resume instead.", page.Find("#anew-asks").TextContent);
+        Assert.Equal(["Start a new run", "Cancel"], page.FindAll("#anew-confirm button").Select(button => button.TextContent));
+        // The other buttons give way to it, so that none is pressed by the way.
+        Assert.Empty(page.FindAll("#do-retry, #do-resume"));
+
+        // Cancelled: the buttons are back, and still nothing was asked.
+        Act(() => page.Find("#anew-no").Click());
+        Assert.Equal(["Resume", "Start anew"], page.FindAll("#run-acts button").Select(button => button.TextContent));
+        Assert.Empty(runner.Commands);
+
+        // Confirmed: asked once, and the page says that it waits for the new run.
+        Act(() => page.Find("#do-retry").Click());
+        Act(() => page.Find("#anew-yes").Click());
+        page.WaitForAssertion(() => Assert.Equal(RunCommand.Retry, Assert.Single(runner.Commands).Verb));
+        page.WaitForAssertion(() => Assert.Equal("status", page.Find("#run-starting").GetAttribute("role")));
+        Assert.Empty(page.FindAll("#anew-confirm"));
+        Assert.Equal(first, address.Uri);
+
+        // A run of another task that the machine starts meanwhile is not it.
+        await runner.HelloAsync("run-1", "run-other", "run-2");
+        await runner.RunAsync("run-other", RunStatus.Running, more: report => report.State.Task = "Something else");
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id).Runs.Count == 2, "the other run to reach the server");
+        Assert.Equal(first, address.Uri);
+
+        // The new run of this task: the page goes to it.
+        await runner.RunAsync("run-2", RunStatus.Running);
+        await Waiting.UntilAsync(() => address.Uri.EndsWith("/runs/run-2", StringComparison.Ordinal), "the page to go to the new run");
+    }
+
+    [Fact]
+    public async Task A_refused_start_stays_on_the_run_and_says_why()
+    {
+        var runner = await RunnerAsync(RunStatus.Aborted);
+        runner.Says = "This run is at work.";
+        using var pages = Pages();
+        var page = Page(pages);
+        var address = pages.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        var first = address.Uri;
+
+        Act(() => page.Find("#do-retry").Click());
+        // An aborted run cannot be resumed: the question does not speak of it.
+        Assert.DoesNotContain("Resume", page.Find("#anew-asks").TextContent);
+        Act(() => page.Find("#anew-yes").Click());
+
+        page.WaitForAssertion(() => Assert.Equal("This run is at work.", page.Find("#run-said").TextContent));
+        Assert.Empty(page.FindAll("#run-starting"));
+        await runner.HelloAsync("run-1", "run-2");
+        await runner.RunAsync("run-2", RunStatus.Running);
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id).Runs.Count == 2, "the second run to reach the server");
+        Assert.Equal(first, address.Uri);
     }
 
     [Fact]
