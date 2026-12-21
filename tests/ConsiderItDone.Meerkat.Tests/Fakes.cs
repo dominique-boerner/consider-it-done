@@ -78,7 +78,16 @@ internal sealed class FakeQueue : HttpMessageHandler
     public List<QueueTask> Tasks { get; } = [];
 
     /// <summary>What was asked of it, as "POST /tasks/t1/take by Test" or "DELETE /tasks/t1?force=true".</summary>
-    public List<string> Told { get; } = [];
+    /// <remarks>A copy: the queue is told from other threads while a test reads what it was told.</remarks>
+    public IReadOnlyList<string> Told
+    {
+        get
+        {
+            lock (Tasks) return [.. _told];
+        }
+    }
+
+    private readonly List<string> _told = [];
 
     /// <summary>Someone took every task meanwhile, as another developer who was a moment faster: before it is taken, or removed.</summary>
     public string? TakenMeanwhileBy { get; set; }
@@ -96,7 +105,7 @@ internal sealed class FakeQueue : HttpMessageHandler
         var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken)) as JsonObject;
         var by = body?["by"]?.GetValue<string>();
         var removing = request.Method == HttpMethod.Delete;
-        lock (Tasks) Told.Add($"{request.Method} {path}{(removing ? request.RequestUri.Query : "")}{(by is null ? "" : $" by {by}")}");
+        lock (Tasks) _told.Add($"{request.Method} {path}{(removing ? request.RequestUri.Query : "")}{(by is null ? "" : $" by {by}")}");
         if (path.EndsWith("/done", StringComparison.Ordinal) && HoldsDone is { } hold) await hold.Task.WaitAsync(cancellationToken);
         if (path.EndsWith("/release", StringComparison.Ordinal) && HoldsRelease is { } held) await held.Task.WaitAsync(cancellationToken);
 

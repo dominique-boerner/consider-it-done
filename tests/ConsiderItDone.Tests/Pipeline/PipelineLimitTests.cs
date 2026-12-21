@@ -23,7 +23,8 @@ public sealed class PipelineLimitTests : PipelineTestBase
         var state = await Pipeline.CreateRunAsync(_store, new CidConfig(), _repo, "Add a greeting", _ct);
         var run = new Pipeline(_store, new CidConfig(), agent, new ScriptedUser(), state, time: time).RunAsync(_ct);
 
-        await UntilAsync(() => state.Limit is not null, "the run to wait");
+        // Until it is written down, which comes a moment after the run itself knows of it.
+        await UntilAsync(() => _store.Load(state.Id)?.Limit is not null, "the run to wait");
 
         // It waits, and says so; it is no fault of the run, which stays at work in this process, its clock standing still.
         var pause = new LimitPause("session", Start, resets.AddMinutes(1));
