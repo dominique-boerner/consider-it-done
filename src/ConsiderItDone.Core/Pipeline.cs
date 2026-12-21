@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ConsiderItDone.Core;
 
@@ -2104,31 +2105,44 @@ public sealed class Pipeline
         var head = await _git.LineAsync(ct, "rev-parse", "HEAD");
         if (head == _suitePassedAt) return null;
 
+        // The time of the suite is counted with the report, which waits for it: the journal says how long each run of it took.
         Begin(StageId.Report, "running the whole test suite", resumed: true);
         Activity(StageId.Report, $"running {command}");
+        var began = _time.GetTimestamp();
         var run = await SuiteRunAsync(command, ct);
-        var log = $"$ {command}\n{run.Out}\n{run.Err}".TrimEnd() + $"\n(exit code {run.Code})\n";
+        var took = Lasted(_time.GetElapsedTime(began));
+        var log = $"$ {command}\n{run.Out}\n{run.Err}".TrimEnd() + $"\n(exit code {run.Code}, {took})\n";
         _store.Write(_state.Id, "suite.log", log);
         if (run.Code == 0)
         {
             _suitePassedAt = head;
-            Journal(StageId.Review, JournalKind.Note, $"Verification by cid after the last review: the whole test suite passed (`{command}`). Its output ends: {Texts.OneLine(Tail(run, 3))}");
+            Journal(StageId.Review, JournalKind.Note, $"Verification by cid after the last review: the whole test suite passed (`{command}`, {took}). Its output ends: {Texts.OneLine(Tail(run, 3))}");
             End(StageId.Report, StageStatus.Pending);
             return null;
         }
 
-        Activity(StageId.Report, $"it failed; running {command} once more");
-        var second = await SuiteRunAsync(command, ct);
-        _store.Write(_state.Id, "suite.log", log + $"\n$ {command} (once more)\n{second.Out}\n{second.Err}".TrimEnd() + $"\n(exit code {second.Code})\n");
+        // Only what failed, where the repository says how: the whole suite a second time costs as much as the first.
+        var (again, failed) = Again(run);
+        var whole = failed.Count == 0;
+        Activity(StageId.Report, whole ? $"it failed; running {command} once more" : $"it failed; running what failed once more: {again}");
+        began = _time.GetTimestamp();
+        var second = await SuiteRunAsync(again, ct);
+        var tookAgain = Lasted(_time.GetElapsedTime(began));
+        _store.Write(_state.Id, "suite.log", log + $"\n$ {again} (once more)\n{second.Out}\n{second.Err}".TrimEnd() + $"\n(exit code {second.Code}, {tookAgain})\n");
         End(StageId.Report, StageStatus.Pending);
+        var names = string.Join(", ", failed);
         if (second.Code == 0)
         {
             _suitePassedAt = head;
-            Journal(StageId.Review, JournalKind.Note, $"Verification by cid after the last review: the whole test suite passed when run a second time (`{command}`). Its output ends: {Texts.OneLine(Tail(second, 3))}");
+            Journal(StageId.Review, JournalKind.Note, whole
+                ? $"Verification by cid after the last review: the whole test suite passed when run a second time (`{command}`, {took} and {tookAgain}). Its output ends: {Texts.OneLine(Tail(second, 3))}"
+                : $"Verification by cid after the last review: the whole test suite failed (`{command}`, {took}), and what failed in it passed when run again on its own (`{again}`, {tookAgain}). Its output ends: {Texts.OneLine(Tail(second, 3))}");
             Journal(
                 StageId.Review,
                 JournalKind.Open,
-                $"The whole test suite failed once and passed when run again without a change, so a test in it is flaky. The run that failed ended: {Texts.OneLine(Tail(run, 12))}");
+                whole
+                    ? $"The whole test suite failed once and passed when run again without a change, so a test in it is flaky. The run that failed ended: {Texts.OneLine(Tail(run, 12))}"
+                    : $"The whole test suite failed once, and what failed passed when run again on its own without a change, so it is flaky: {names}. The run that failed ended: {Texts.OneLine(Tail(run, 12))}");
             return null;
         }
 
@@ -2136,10 +2150,48 @@ public sealed class Pipeline
         {
             Severity = "blocking",
             Title = "The whole test suite fails",
-            Detail = $"`{command}` failed twice in the worktree, run by the pipeline once the review had ended. Fix what fails, or the test where the test is wrong. "
+            Detail = (whole
+                    ? $"`{command}` failed twice in the worktree, run by the pipeline once the review had ended. "
+                    : $"`{command}` failed in the worktree, run by the pipeline once the review had ended, and what failed in it failed again when run on its own (`{again}`): {names}. ")
+                + "Fix what fails, or the test where the test is wrong. "
                 + $"The whole output is in {_store.FilePath(_state.Id, "suite.log")}. It ends:\n\n{Tail(second, 60)}",
         };
     }
+
+    /// <summary>What a name of a test is made of. A name goes into a line for the shell, so one with anything else in it is not put there.</summary>
+    private static readonly Regex NameOfATest = new("^[A-Za-z0-9_.+`-]+$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The command for the second try of a suite that failed, and the tests it runs: only those that
+    /// failed, where <c>test_failed</c> finds them in what the suite wrote and <c>test_again</c> says
+    /// how they are run. Otherwise the whole suite again, and no names: where nothing is set, no
+    /// test is found (as when the build failed), a name is none, or there are more than fifty.
+    /// </summary>
+    private (string Command, IReadOnlyList<string> Failed) Again(ProcResult run)
+    {
+        var whole = (_config.TestCommand.Trim(), (IReadOnlyList<string>)[]);
+        var (pattern, again) = (_config.TestFailed.Trim(), _config.TestAgain.Trim());
+        if (pattern.Length == 0 || !again.Contains("{tests}", StringComparison.Ordinal)) return whole;
+        List<string> names;
+        try
+        {
+            names = [.. Regex.Matches($"{run.Out}\n{run.Err}", pattern, RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5))
+                .Select(match => match.Groups[1].Value.Trim())
+                .Where(name => name.Length > 0)
+                .Distinct(StringComparer.Ordinal)];
+        }
+        catch (Exception e) when (e is ArgumentException or RegexMatchTimeoutException)
+        {
+            return whole;
+        }
+
+        if (names.Count is 0 or > 50 || names.Any(name => !NameOfATest.IsMatch(name))) return whole;
+        return (again.Replace("{tests}", string.Join(_config.TestAgainJoin, names), StringComparison.Ordinal), names);
+    }
+
+    /// <summary>How long something took, as "6 m 30 s" or "12 s".</summary>
+    private static string Lasted(TimeSpan time) =>
+        time.TotalMinutes >= 1 ? $"{(int)time.TotalMinutes} m {time.Seconds} s" : $"{(int)time.TotalSeconds} s";
 
     /// <summary>The last lines a command wrote that are not empty.</summary>
     private static string Tail(ProcResult run, int lines) =>

@@ -19,6 +19,9 @@ For developers who use cid: what config.json and .cid.json can set, what an agen
   "mutation_build": "",
   "mutation_timeout_minutes": 10,
   "test_command": "",
+  "test_failed": "",
+  "test_again": "",
+  "test_again_join": " ",
   "branch_prefix": "cid/",
   "remote": "origin",
   "agent_timeout_minutes": 60,
@@ -46,10 +49,37 @@ and before the report, with its output kept as `suite.log` in the folder of the 
 round then builds and runs only the tests near its fixes. A suite that fails is run once more.
 Where it passes then, a test in it is flaky, which the pull request says under Known issues,
 and the run goes on. Where it fails again, the end of its output goes to the implementer as a
-blocking finding of a round of its own, the fix is reviewed, and the suite runs again. The same
+blocking finding of a round of its own, the fix is reviewed, and the suite runs again. The
+journal says how long each run of the suite took; in the steps of a run that time is counted
+with the report, which waits for it. The same
 command tests what came in on the main branch without a conflict: the implementer is asked only
 where there are conflicts or the suite fails on the two together. Without `test_command`, the
 implementer runs the whole suite in every round, and after every catch-up.
+
+`test_failed` and `test_again` make the second try of a suite that failed run only what failed,
+which is much shorter where one test of many fails by chance. `test_failed` is a regular
+expression whose first group is the name of a failed test in what the suite wrote. `test_again`
+is the command that runs only some tests: `{tests}` stands for the names that were found,
+joined by `test_again_join` (a blank where it is not set). For `dotnet test` with xUnit:
+
+```json
+{
+  "test_command": "dotnet test --configuration Release",
+  "test_failed": "\\]\\s+([\\w.+]+)(?:\\(.*\\))? \\[FAIL\\]",
+  "test_again": "dotnet test --configuration Release --filter \"FullyQualifiedName~{tests}\"",
+  "test_again_join": "|FullyQualifiedName~"
+}
+```
+
+The whole suite is run again instead where no failed test is found, as when the build failed,
+where there are more than fifty, or where a name has a character in it that is none of a test's
+name: letters, digits, `_`, `.`, `+`, `-` and a backtick. A name goes into a line for the
+shell, so nothing else is put there.
+
+Only what `test_failed` finds is run again. What failed without a line the expression matches,
+such as a test process that broke off beside a test that failed, is not, and the second try can
+then pass without it: write the expression so that it finds every failure the suite can write,
+and keep a check that runs the whole suite, such as the pipeline of the pull request.
 
 `language` is what the agents write in for you: questions, the plan, the journal, and the pull
 request with its title. Without it, all of that is written in the language of the repository,

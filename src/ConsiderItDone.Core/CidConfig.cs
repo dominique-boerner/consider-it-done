@@ -102,6 +102,23 @@ public sealed class CidConfig
     public string TestCommand { get; set; } = "";
 
     /// <summary>
+    /// How the tests that failed are read from what <see cref="TestCommand"/> wrote: a regular
+    /// expression whose first group is the name of one. With <see cref="TestAgain"/>, a suite that
+    /// failed is not run again as a whole, only what failed in it.
+    /// </summary>
+    public string TestFailed { get; set; } = "";
+
+    /// <summary>
+    /// The command that runs only some tests, for the second try of a suite that failed:
+    /// <c>{tests}</c> stands for the names <see cref="TestFailed"/> found, joined by
+    /// <see cref="TestAgainJoin"/>. Such as <c>dotnet test --filter "FullyQualifiedName~{tests}"</c>.
+    /// </summary>
+    public string TestAgain { get; set; } = "";
+
+    /// <summary>What stands between two names in <see cref="TestAgain"/>: a blank where nothing is set.</summary>
+    public string TestAgainJoin { get; set; } = " ";
+
+    /// <summary>
     /// A command run before <see cref="MutationTest"/>, with the same placeholders. A fault with
     /// which it fails does not build and counts for nothing; without it, such a fault looks like
     /// one the tests noticed.
