@@ -185,7 +185,9 @@ public sealed class ProjectsPageTests : IDisposable
         var refused = await PutAsync(name, repository);
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
         var sentence = (await Read<Refused>(refused)).Error;
-        Assert.NotEmpty(sentence);
+        // Of the name where the name is wrong, also where the address is wrong as well; of the address otherwise.
+        Assert.Equal(field == "project-name" ? Projects.NameRule : Projects.NeedsRepository, sentence);
+        Assert.Contains(field == "project-name" ? "SHOP for SHOP-123" : "the address it is cloned from", sentence);
         using var pages = Pages(Alex);
         var page = Page(pages);
 
@@ -283,6 +285,26 @@ public sealed class ProjectsPageTests : IDisposable
         Assert.Contains(new Project("SHOP", Shop), await ProjectsAsync());
         Assert.Equal("", page.Find("#said").TextContent);
 
+        // Escape cancels from "Save" and "Cancel" beside the field as well, not only in the field.
+        foreach (var button in new[] { "#save-SHOP", "#cancel-SHOP" })
+        {
+            Act(() => page.Find("#change-SHOP").Click());
+            Act(() => page.Find("#address-SHOP").Input(Other));
+            Act(() => page.Find(button).KeyDown(new KeyboardEventArgs { Key = "Tab" }));
+            Assert.Single(page.FindAll(".project input"));
+            focus = FocusAfter(pages, page, () => page.Find(button).KeyDown(Escape));
+            Assert.Equal("change-SHOP", focus);
+            Assert.Empty(page.FindAll(".project input"));
+            Assert.Contains(new Project("SHOP", Shop), await ProjectsAsync());
+        }
+
+        // Escape on the buttons of a row that is not being changed does nothing: no focus is moved.
+        var moved = pages.JSInterop.Invocations.Count(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal));
+        Act(() => page.Find("#change-WEB").KeyDown(Escape));
+        page.Render();
+        Assert.Equal(moved, pages.JSInterop.Invocations.Count(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal)));
+        Assert.Equal("", page.Find("#said").TextContent);
+
         // Another key in the field closes nothing.
         Act(() => page.Find("#change-SHOP").Click());
         Act(() => page.Find("#address-SHOP").KeyDown(new KeyboardEventArgs { Key = "e" }));
@@ -293,6 +315,11 @@ public sealed class ProjectsPageTests : IDisposable
         focus = FocusAfter(pages, page, () => page.Find("#edit-SHOP").Submit());
         Assert.Equal("change-SHOP", focus);
         Assert.Empty(page.FindAll(".project input"));
+        // The focus is given once: a page drawn anew, as it is twice a minute, leaves it where its reader took it.
+        var given = pages.JSInterop.Invocations.Count(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal));
+        page.Render();
+        page.Render();
+        Assert.Equal(given, pages.JSInterop.Invocations.Count(call => call.Identifier.EndsWith(".focus", StringComparison.Ordinal)));
         Assert.Equal(("github.com:team/shop-2", "git@github.com:team/shop-2.git"), (page.Find("#project-SHOP .from").TextContent, page.Find("#project-SHOP .from").GetAttribute("title")));
         Assert.Equal("SHOP is cloned from github.com:team/shop-2 now.", page.Find("#said").TextContent);
         Assert.Contains("muted", page.Find("#said").ClassList);
@@ -427,6 +454,128 @@ public sealed class ProjectsPageTests : IDisposable
         Assert.Equal("No projects yet.", page.Find("#no-projects").TextContent);
         Assert.Empty(page.FindAll(".project"));
         Assert.Empty(await ProjectsAsync());
+
+        // A second press that was on its way while the first was answered: the page still says what happened.
+        Assert.Equal("WEB is removed.", page.Find("#said").TextContent);
+        await page.InvokeAsync(() => page.Instance.Remove("WEB"));
+        page.Render();
+        Assert.Equal("WEB is removed.", page.Find("#said").TextContent);
+        Assert.DoesNotContain("bad", page.Find("#said").ClassList);
+
+        // Added again, a project has a row as any other: the question of the one that was removed is not kept for it.
+        Add(page, "WEB", Web);
+        Assert.Empty(page.FindAll(".project .confirm"));
+        Assert.Equal(["Change", "Remove"], page.FindAll("#project-WEB button").Select(button => button.TextContent));
+        // And is not removed by a call that no question of its row stands behind.
+        await page.InvokeAsync(() => page.Instance.Remove("WEB"));
+        page.Render();
+        Assert.Equal(("WEB is added.", 1), (page.Find("#said").TextContent, (await ProjectsAsync()).Count));
+    }
+
+    [Fact]
+    public async Task A_second_Enter_that_was_on_its_way_while_a_project_was_added_is_no_entry_and_an_empty_form_sent_later_is_refused()
+    {
+        using var pages = Pages(Alex);
+        var page = Page(pages);
+        Add(page, "SHOP", Shop);
+        Assert.Equal("SHOP is added.", page.Find("#said").TextContent);
+
+        // The second event still has the handler of the drawing before, and finds the fields the first one emptied.
+        Act(() => page.Find("#add-project").Submit());
+
+        Assert.Equal("SHOP is added.", page.Find("#said").TextContent);
+        Assert.DoesNotContain("bad", page.Find("#said").ClassList);
+        Assert.Empty(page.FindAll("[aria-invalid]"));
+
+        // Once something was typed, an empty form is an entry again, and is refused as the API refuses it.
+        Act(() => page.Find("#project-name").Input("W"));
+        Act(() => page.Find("#project-name").Input(""));
+        Act(() => page.Find("#add-project").Submit());
+        Assert.Equal(Projects.NameRule, page.Find("#said").TextContent);
+        Assert.Equal("true", page.Find("#project-name").GetAttribute("aria-invalid"));
+        // And a refused one is not passed over the next time either.
+        Act(() => page.Find("#add-project").Submit());
+        Assert.Equal(Projects.NameRule, page.Find("#said").TextContent);
+        Assert.Equal([new Project("SHOP", Shop)], await ProjectsAsync());
+    }
+
+    [Fact]
+    public async Task A_name_and_an_address_of_one_letter_are_kept_by_the_page_and_by_the_api()
+    {
+        using var pages = Pages(Alex);
+        var page = Page(pages);
+
+        Add(page, "a", "x");
+        Assert.Equal(HttpStatusCode.Created, (await PutAsync("b", "y")).StatusCode);
+
+        Assert.Equal("a is added.", page.Find("#said").TextContent);
+        Assert.Equal("x", page.Find("#project-a .from").TextContent);
+        Assert.Equal([new Project("a", "x"), new Project("b", "y")], await ProjectsAsync());
+
+        // And an address of one letter is saved in a row.
+        Act(() => page.Find("#change-a").Click());
+        Act(() => page.Find("#address-a").Input("z"));
+        Act(() => page.Find("#edit-a").Submit());
+        Assert.Equal("a is cloned from z now.", page.Find("#said").TextContent);
+        Assert.Contains(new Project("a", "z"), await ProjectsAsync());
+    }
+
+    [Fact]
+    public async Task Change_opens_the_address_that_is_there_now_and_not_the_one_the_page_read_earlier()
+    {
+        await PutAsync("SHOP", Shop);
+        await PutAsync("WEB", Web);
+        using var pages = Pages(Alex);
+        var page = Page(pages);
+        // Meanwhile, through the API or by another admin: SHOP moved, and WEB is gone.
+        await PutAsync("SHOP", Other);
+        await _team.DeleteAsync("/projects/WEB");
+        Assert.Equal("github.com/team/shop", page.Find("#project-SHOP .from").TextContent);
+
+        Act(() => page.Find("#change-SHOP").Click());
+
+        Assert.Equal(Other, Value(page.Find("#address-SHOP")));
+        // Saved as it stands, the newer address stays.
+        Act(() => page.Find("#save-SHOP").Click());
+        Assert.Equal("SHOP is cloned from github.com/kim/elsewhere now.", page.Find("#said").TextContent);
+        Assert.Equal([new Project("SHOP", Other)], await ProjectsAsync());
+        Assert.Equal(["SHOP"], Names(page));
+    }
+
+    [Fact]
+    public async Task Change_on_a_project_that_was_removed_meanwhile_says_so_and_opens_no_field()
+    {
+        await PutAsync("SHOP", Shop);
+        await PutAsync("WEB", Web);
+        using var pages = Pages(Alex);
+        var page = Page(pages);
+        await _team.DeleteAsync("/projects/WEB");
+
+        var focus = FocusAfter(pages, page, () => page.Find("#change-WEB").Click());
+
+        Assert.Equal(("There is no project WEB.", "projects-title"), (page.Find("#said").TextContent, focus));
+        Assert.Contains("bad", page.Find("#said").ClassList);
+        Assert.Empty(page.FindAll(".project input"));
+        Assert.Equal(["SHOP"], Names(page));
+    }
+
+    [Theory]
+    [InlineData("https://github.com/team/shop.git", "github.com/team/shop")]
+    [InlineData("git@github.com:team/shop.git", "github.com:team/shop")]
+    // An SSH address with no slash in it loses its user as well.
+    [InlineData("git@gitea.example.com:shop.git", "gitea.example.com:shop")]
+    [InlineData("https://alex@git.example.com:8443/team/shop.GIT", "git.example.com:8443/team/shop")]
+    [InlineData("ssh://git@git.example.com/team/shop/", "git.example.com/team/shop")]
+    // What stands behind the first slash is of the path, also an @.
+    [InlineData("https://git.example.com/team/@shop", "git.example.com/team/@shop")]
+    public async Task The_line_under_a_name_is_the_host_and_the_path_of_its_address(string repository, string shown)
+    {
+        await PutAsync("SHOP", repository);
+        using var pages = Pages(Kim);
+
+        var page = Page(pages);
+
+        Assert.Equal((shown, repository), (page.Find("#project-SHOP .from").TextContent, page.Find("#project-SHOP .from").GetAttribute("title")));
     }
 
     [Fact]
@@ -483,12 +632,12 @@ public sealed class ProjectsPageTests : IDisposable
             var page = Page(pages);
             foreach (var (row, press) in steps)
             {
-                var target = presses[press] == "escape"
-                    ? page.FindAll($"#address-{names[row]}, #remove-ask-{names[row]}").FirstOrDefault()
-                    : page.FindAll(string.Format(presses[press], names[row])).FirstOrDefault();
-                if (target is null) continue;
-                if (presses[press] == "escape") target.KeyDown(Escape);
-                else target.Click();
+                // Found and pressed in one go, anew where the page was drawn in between; what is not there is not pressed.
+                Act(() =>
+                {
+                    if (presses[press] == "escape") page.FindAll($"#address-{names[row]}, #remove-ask-{names[row]}").FirstOrDefault()?.KeyDown(Escape);
+                    else page.FindAll(string.Format(presses[press], names[row])).FirstOrDefault()?.Click();
+                });
 
                 var open = page.FindAll(".project .edit, .project .confirm");
                 Assert.True(open.Count <= 1, "Two rows are open.");
@@ -580,6 +729,8 @@ public sealed class ProjectsPageTests : IDisposable
         await admin.InvokeAsync(() => admin.Instance.Add("WEB", Web));
         await admin.InvokeAsync(() => admin.Instance.Save("SHOP", Other));
         Assert.Equal([new Project("SHOP", Other), new Project("WEB", Web)], await ProjectsAsync());
+        admin.Render();
+        Act(() => admin.Find("#remove-SHOP").Click());
         await admin.InvokeAsync(() => admin.Instance.Remove("SHOP"));
         Assert.Equal([new Project("WEB", Web)], await ProjectsAsync());
     }
@@ -639,6 +790,14 @@ public sealed class ProjectsPageTests : IDisposable
         // Following it closes the menu.
         Act(() => page.Find("#me-projects").Click());
         Assert.Empty(page.FindAll("#me-menu"));
+
+        // And so does the link in the opened list of runs: on this page nothing else would take the list off the page.
+        Act(() => page.Find("#runs-open").Click());
+        Assert.Contains("listing", page.Find(".shell").ClassList);
+        Assert.Equal("true", page.Find("#runs-open").GetAttribute("aria-expanded"));
+        Act(() => page.Find("#to-projects").Click());
+        Assert.DoesNotContain("listing", page.Find(".shell").ClassList);
+        Assert.Equal("false", page.Find("#runs-open").GetAttribute("aria-expanded"));
     }
 
     [Fact]

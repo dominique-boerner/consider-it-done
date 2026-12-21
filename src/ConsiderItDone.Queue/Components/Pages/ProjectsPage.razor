@@ -59,7 +59,7 @@
                                 else if (admin)
                                 {
                                     @* What is done with a project. What everyone does with one comes first here, before what only an admin does. *@
-                                    <div class="acts">
+                                    <div class="acts" @onkeydown="key => OnEditKey(key, name)">
                                         @if (changing)
                                         {
                                             <button type="button" class="primary" id="@($"save-{name}")" aria-label="@($"Save the address of {name}")" @onclick="() => Save(name, _address)">Save</button>
@@ -89,12 +89,12 @@
                         <label>Name
                             <input id="@NameField" @ref="_at[NameField]" placeholder="SHOP" autocomplete="off" autocapitalize="characters" spellcheck="false"
                                    aria-invalid="@(_refused == NameField ? "true" : null)" aria-describedby="@(_refused == NameField ? "said" : null)"
-                                   @bind="_name" @bind:event="oninput" />
+                                   @bind="_name" @bind:event="oninput" @bind:after="Typed" />
                         </label>
                         <label>Clone address
                             <input id="@RepositoryField" @ref="_at[RepositoryField]" placeholder="https://github.com/team/shop.git" autocomplete="off" autocapitalize="none" spellcheck="false"
                                    aria-invalid="@(_refused == RepositoryField ? "true" : null)" aria-describedby="@(_refused == RepositoryField ? "said" : null)"
-                                   @bind="_repository" @bind:event="oninput" />
+                                   @bind="_repository" @bind:event="oninput" @bind:after="Typed" />
                         </label>
                         <button type="submit" class="primary" id="add">Add</button>
                     </div>
@@ -129,6 +129,14 @@
     /// <summary>The project whose row asks whether to remove it.</summary>
     private string? _asking;
 
+    /// <summary>
+    /// Whether the form was just emptied by a project that was added, and nothing was typed since. A
+    /// second Enter or click that was on its way meanwhile then sends the empty form, and is no entry.
+    /// </summary>
+    private bool _added;
+
+    private void Typed() => _added = false;
+
     /// <summary>The id of the field the last entry was refused for, which says so to a screen reader.</summary>
     private string? _refused;
 
@@ -158,6 +166,8 @@
     {
         if (!Allowed()) return;
         name = name.Trim();
+        if (_added && name.Length == 0 && repository.Trim().Length == 0) return;
+        _added = false;
         if (Projects.Refusal(name, repository) is { } refused)
         {
             Refuse(refused, Projects.IsName(name) ? RepositoryField : NameField);
@@ -172,7 +182,7 @@
             return;
         }
 
-        (_name, _repository) = ("", "");
+        (_name, _repository, _added) = ("", "", true);
         Say($"{project.Name} is added.");
         _focus = NameField;
     }
@@ -201,9 +211,10 @@
         _focus = ChangeOf(project.Name);
     }
 
+    /// <summary>Removes the project whose row asks. A second press that was on its way while the first was answered finds no question, and does nothing.</summary>
     internal void Remove(string name)
     {
-        if (!Allowed()) return;
+        if (!Allowed() || _asking != name) return;
         var removed = Known.Remove(name);
         _projects = Known.All();
         _asking = null;
@@ -213,11 +224,25 @@
         _focus = Heading;
     }
 
-    /// <summary>Opens the address of a row as a field, and closes the question of another.</summary>
+    /// <summary>
+    /// Opens the address of a row as a field, and closes the question of another. The address is read
+    /// anew: what is saved from the field must not put back one that was changed elsewhere meanwhile.
+    /// </summary>
     private void Change(Project project)
     {
-        (_changing, _address, _asking, _refused) = (project.Name, project.Repository, null, null);
-        _focus = FieldOf(project.Name);
+        var now = Known.Find(project.Name);
+        _projects = Known.All();
+        (_asking, _refused) = (null, null);
+        if (now is null)
+        {
+            _changing = null;
+            Say(Projects.Missing(project.Name), bad: true);
+            _focus = Heading;
+            return;
+        }
+
+        (_changing, _address) = (now.Name, now.Repository);
+        _focus = FieldOf(now.Name);
     }
 
     private void Leave(string name)
@@ -228,7 +253,8 @@
 
     private void OnEditKey(KeyboardEventArgs key, string name)
     {
-        if (key.Key == "Escape") Leave(name);
+        // From the field or from "Save" and "Cancel" beside it, and only while this row is being changed.
+        if (key.Key == "Escape" && _changing == name) Leave(name);
     }
 
     /// <summary>Asks in the row whether to remove it. The focus goes to "Cancel", so that a second press of the key does not remove it.</summary>
