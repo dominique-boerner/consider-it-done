@@ -18,7 +18,7 @@
 # and the people in "keycloak-db", and both stay. docker compose down -v deletes them. All of it
 # wants about 1 GB of memory. A company with an identity provider of its own takes
 # docker-compose.external-idp.yml, which is this without Keycloak. A team with a proxy of its own
-# leaves Caddy out and starts the image alone, as the README says.
+# leaves Caddy out and starts the image alone, as docs/server.md says.
 #
 # The project has a name of its own, so that the volumes keep theirs wherever this file lies.
 name: cid-queue
