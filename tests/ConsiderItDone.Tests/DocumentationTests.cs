@@ -63,22 +63,25 @@ public sealed class DocumentationTests : IDisposable
     public void A_long_readme_a_missing_document_a_broken_link_and_a_missing_heading_are_each_named()
     {
         // Every document but docs/web.md. What must not be reported is in it too: a link to a heading that is
-        // there twice, to the same file, to a folder and to the web, and broken links that are only code.
+        // there twice, to the same file, to a folder and to the web, and broken links that are only code. A file
+        // has more than one fault, a link is a reference, one is in a folder below docs/, one is in the wrong case.
         var readme = new List<string>
         {
             "# Made up",
             "",
             "[a](docs/pipeline.md) [b](docs/commands.md#commands) [c](docs/configuration.md) [d](docs/server.md) [e](docs/meerkat.md) [f](docs/contributing.md)",
             "[gone](docs/gone.md) and [the folder](docs) and [the web](https://example.invalid/nowhere.md) and [here](#made-up)",
+            "[not on this page](#not-here)",
         };
         while (readme.Count < LongestReadme + 1) readme.Add("A line.");
         Write("README.md", [.. readme]);
-        Write("CLAUDE.md", "See [what is lost](docs/lost.md).");
+        Write("CLAUDE.md", "See [what is lost](docs/lost.md) and [what is kept][kept] and [this too][lost].", "", "[kept]: docs/pipeline.md", "[lost]: docs/lost-too.md");
         Write("docs/pipeline.md", "# Pipeline", "", "## Same", "", "## Same", "", "## With `code`, and more");
         Write("docs/commands.md", "[x](pipeline.md#no-such-heading)", "", "## Commands");
         Write("docs/configuration.md", "[the second of two](pipeline.md#same-1) and [one with code](pipeline.md#with-code-and-more) and [up](../README.md#made-up)");
         Write("docs/server.md", "1. A step:", "", "   ```", "   [x](nowhere.md)", "   ```", "", "And `[y](nowhere.md)` as code.");
-        Write("docs/meerkat.md", "# Meerkat");
+        Write("docs/meerkat.md", "# Meerkat", "", "[in the wrong case](Pipeline.md)");
+        Write("docs/mockups/note.md", "[up](../pipeline.md) and [nowhere](../nowhere.md)");
         Write("docs/contributing.md", "# Contributing");
 
         var faults = Faults(_root);
@@ -89,10 +92,37 @@ public sealed class DocumentationTests : IDisposable
                 "docs/web.md is missing",
                 "README.md does not link to docs/web.md",
                 "README.md:4 links to docs/gone.md, which is not there",
+                "README.md:5 links to #not-here, which has no heading #not-here",
                 "CLAUDE.md:1 links to docs/lost.md, which is not there",
+                "CLAUDE.md:4 links to docs/lost-too.md, which is not there",
                 "docs/commands.md:1 links to pipeline.md#no-such-heading, which has no heading #no-such-heading",
+                "docs/meerkat.md:3 links to Pipeline.md, which is not there",
+                "docs/mockups/note.md:1 links to ../nowhere.md, which is not there",
             ],
             faults);
+    }
+
+    [Fact]
+    public void A_readme_of_150_lines_that_links_to_every_document_has_no_fault()
+    {
+        Complete(readmeLines: LongestReadme, without: null);
+
+        Assert.Empty(Faults(_root));
+    }
+
+    [Theory]
+    [InlineData("docs/pipeline.md")]
+    [InlineData("docs/commands.md")]
+    [InlineData("docs/configuration.md")]
+    [InlineData("docs/web.md")]
+    [InlineData("docs/server.md")]
+    [InlineData("docs/meerkat.md")]
+    [InlineData("docs/contributing.md")]
+    public void Each_of_the_seven_documents_is_missed_where_it_is_not_there_and_the_readme_does_not_link_to_it(string document)
+    {
+        Complete(readmeLines: 10, without: document);
+
+        Assert.Equal([$"{document} is missing", $"README.md does not link to {document}"], Faults(_root));
     }
 
     /// <summary>
@@ -243,6 +273,25 @@ public sealed class DocumentationTests : IDisposable
         var folder = AppContext.BaseDirectory;
         while (!File.Exists(Path.Combine(folder, "ConsiderItDone.slnx"))) folder = Path.GetDirectoryName(folder)!;
         return folder;
+    }
+
+    /// <summary>A made-up folder with nothing wrong in it: a README of so many lines that links to every document, and the documents, but for the one named.</summary>
+    private void Complete(int readmeLines, string? without)
+    {
+        string[] documents =
+        [
+            "docs/pipeline.md", "docs/commands.md", "docs/configuration.md", "docs/web.md",
+            "docs/server.md", "docs/meerkat.md", "docs/contributing.md",
+        ];
+        var readme = new List<string> { "# Made up", "" };
+        foreach (var document in documents.Where(document => document != without))
+        {
+            readme.Add($"[{document}]({document})");
+            Write(document, "# A document");
+        }
+
+        while (readme.Count < readmeLines) readme.Add("A line.");
+        Write("README.md", [.. readme]);
     }
 
     private void Write(string name, params string[] lines)
