@@ -21,8 +21,9 @@ The documentation is under `docs/`, one file per reader:
 A change that a user, an admin or a contributor has to know about is written into the file of that
 reader, in the section it belongs to, not into `README.md`.
 
-The README stays short: what cid is, how to install it, a first run, and the list of these
-documents.
+The README stays short and leads with CID Web, the pages in the browser, as what cid is: how it
+works with the runner on a developer's machine, the workflow it comes with, how to get started,
+and the list of these documents. The terminal and Meerkat are other ways to the same pipeline.
 
 `DocumentationTests` (in `tests/ConsiderItDone.Tests`) fails when `README.md` has more than 150
 lines, when one of the seven documents is missing, or when a relative link in `README.md`,
