@@ -47,8 +47,9 @@ public sealed class PagesTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
-        catch (IOException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            // A file of the test is still held, as an image that is being put away: the folder is temporary, and stays.
         }
     }
 
@@ -141,19 +142,7 @@ public sealed class PagesTests : IDisposable
         Assert.Equal("What should be done?", page.Find("h2.ask").TextContent);
     }
 
-    private BunitContext Pages(Person person)
-    {
-        var pages = new BunitContext();
-        pages.JSInterop.Mode = JSRuntimeMode.Loose;
-        pages.Services.AddSingleton(Runners);
-        pages.Services.AddSingleton(Store);
-        pages.Services.AddSingleton(Kept);
-        pages.Services.AddSingleton(_server.Services.GetRequiredService<TaskImages>());
-        pages.Services.AddSingleton(_server.Services.GetRequiredService<Machines>());
-        pages.Services.AddSingleton(TimeProvider.System);
-        pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(SignIn.Principal(person).Claims.ToArray());
-        return pages;
-    }
+    private BunitContext Pages(Person person) => TestPages.Of(_server, person);
 
     /// <summary>The runner of a developer says that it is there, and which repositories it serves.</summary>
     private void Runner(Person person, params string[] remotes)
@@ -1425,7 +1414,7 @@ public sealed class PagesTests : IDisposable
         frame.Find("#fold").Click();
         Assert.Contains("folded", frame.Find(".shell").ClassList);
         // Folded, the three stand in the row in the order they are shown below one another.
-        Assert.Equal(["search-open", "home", "fold"], frame.FindAll("#side .top > *").Where(part => part.Id is { Length: > 0 } && part.Id != "runs-close").Select(part => part.Id));
+        Assert.Equal(["search-open", "home", "to-projects", "fold"], frame.FindAll("#side .top > *").Where(part => part.Id is { Length: > 0 } && part.Id != "runs-close").Select(part => part.Id));
 
         frame.Find("#search-open").Click();
 

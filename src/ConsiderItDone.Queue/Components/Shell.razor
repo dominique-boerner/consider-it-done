@@ -65,6 +65,7 @@
                     <span id="me-machine-state">@MachineSays</span>
                 </p>
                 <a href="/machine" id="me-machine" @onclick="Close">Your machine and signing out</a>
+                <a href="/all-projects" id="me-projects" aria-current="@(Current == "/all-projects" ? "page" : null)" @onclick="Close">Projects</a>
             </div>
         }
     </header>
@@ -82,10 +83,16 @@
                     <path d="M10.3 10.3l3.4 3.4" />
                 </svg>
             </button>
-            <a class="home" id="home" href="/" aria-label="Start page" title="Start page" aria-current="@(Start ? "page" : null)" @onclick="Close">
+            <a class="home" id="home" href="/" aria-label="Start page" title="Start page" aria-current="@(Current == "/" ? "page" : null)" @onclick="Close">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M2.2 7.4L8 2.4l5.8 5v5.3a.9.9 0 0 1-.9.9H3.1a.9.9 0 0 1-.9-.9z" />
                     <path d="M6.5 13.6V9.7h3v3.9" />
+                </svg>
+            </a>
+            <a class="to-projects" id="to-projects" href="/all-projects" aria-label="Projects" title="Projects" aria-current="@(Current == "/all-projects" ? "page" : null)" @onclick="Close">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4.6 4.1V3.4a.8.8 0 0 1 .8-.8h2l1 1.1h3.9a.8.8 0 0 1 .8.8v5.6" />
+                    <path d="M2.2 6.3a.8.8 0 0 1 .8-.8h2.2l1 1.1h4.5a.8.8 0 0 1 .8.8v5a.8.8 0 0 1-.8.8H3a.8.8 0 0 1-.8-.8z" />
                 </svg>
             </a>
             <span class="gap"></span>
@@ -186,8 +193,8 @@
     [Parameter, EditorRequired] public RunnerView View { get; set; } = RunnerView.None;
     [Parameter] public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
 
-    /// <summary>Whether the page is the start page, which the house of the list then says.</summary>
-    [Parameter] public bool Start { get; set; }
+    /// <summary>The address of the page the frame holds, such as "/" or "/all-projects": a link of the frame that leads there says that it is the current page.</summary>
+    [Parameter] public string? Current { get; set; }
 
     /// <summary>The title of the page, which the tab shows behind the number of runs that need one.</summary>
     [Parameter] public string Title { get; set; } = "cid";

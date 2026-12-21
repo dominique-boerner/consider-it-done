@@ -66,18 +66,7 @@ public sealed class SteeringTests : IAsyncDisposable
 
     private IRenderedComponent<RunPage> Page(BunitContext pages) => pages.Render<RunPage>(parameters => parameters.Add(run => run.Id, "run-1"));
 
-    private BunitContext Pages(Person? person = null)
-    {
-        person ??= Alex;
-        var pages = new BunitContext();
-        pages.JSInterop.Mode = JSRuntimeMode.Loose;
-        pages.Services.AddSingleton(Runners);
-        pages.Services.AddSingleton(_server.Services.GetRequiredService<QueueStore>());
-        pages.Services.AddSingleton(_server.Services.GetRequiredService<TaskImages>());
-        pages.Services.AddSingleton(TimeProvider.System);
-        pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(SignIn.Principal(person).Claims.ToArray());
-        return pages;
-    }
+    private BunitContext Pages(Person? person = null) => TestPages.Of(_server, person ?? Alex);
 
     private static RunPrompt Asks(string kind, object payload, string id = "p1") =>
         new() { Id = id, Kind = kind, Payload = JsonSerializer.SerializeToElement(payload, payload.GetType(), Json.Line) };

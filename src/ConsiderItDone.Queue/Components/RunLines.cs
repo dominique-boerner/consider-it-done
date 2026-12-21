@@ -156,6 +156,18 @@ public static class RunLines
     public static string? Link(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var address) && (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp) ? address.ToString() : null;
 
+    /// <summary>Host and path of a clone address, without its scheme, its user and ".git".</summary>
+    public static string From(string remote)
+    {
+        var from = remote.Trim();
+        var scheme = from.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) from = from[(scheme + 3)..];
+        var user = from.IndexOf('@');
+        if (user >= 0 && (from.IndexOf('/') is var slash && (slash < 0 || user < slash))) from = from[(user + 1)..];
+        if (from.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) from = from[..^4];
+        return from.TrimEnd('/');
+    }
+
     /// <summary>How long ago, in a few letters: "now", "5m", "2h", "3d".</summary>
     public static string Ago(DateTimeOffset when, DateTimeOffset now)
     {

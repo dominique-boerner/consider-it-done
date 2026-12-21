@@ -228,6 +228,61 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
+    public async Task The_rows_of_the_projects_and_the_link_to_them_keep_their_contrast_in_both_looks_and_stand_in_one_column_on_a_narrow_screen()
+    {
+        var sheet = await _server.CreateClient().GetStringAsync("/app.css");
+        var (dark, light) = Looks(sheet);
+
+        // A row is drawn on its card with these, and nothing else: it has no ground of its own, and none on hover.
+        Assert.Matches(@"(?m)^\.card \{ background: var\(--card\);", sheet);
+        Assert.Matches(@"(?m)^\.project \.name \{ font: 600 15px/1\.3 var\(--mono\); color: var\(--text\);", sheet);
+        Assert.Matches(@"(?m)^\.project \.from \{ color: var\(--muted\);[^}]*overflow-wrap: anywhere;", sheet);
+        Assert.Matches(@"(?m)^\.project \.confirm p \{[^}]*color: var\(--soft\);", sheet);
+        Assert.Matches(@"(?m)^\.add-project label \{[^}]*color: var\(--soft\);", sheet);
+        Assert.DoesNotMatch(@"\.project(:hover)?\s*\{[^}]*background", sheet);
+        Assert.DoesNotMatch(@"\.project[^{]*\{[^}]*(text-overflow|white-space: nowrap)", sheet);
+        // The link of the frame: its picture in the colour of those beside it, on the ground of the list.
+        Assert.Matches(@"(?m)^\.side \.top a \{[^}]*color: var\(--muted\);", sheet);
+        Assert.Matches(@"(?m)^\.side \.top a:hover, \.side \.top a\[aria-current\] \{ color: var\(--text\); \}", sheet);
+        Assert.Matches(@"(?m)^\.side \{ background: var\(--side\);", sheet);
+        Assert.Matches(@"(?m)^\.side svg \{ width: 16px; height: 16px;", sheet);
+
+        foreach (var (look, colours) in new[] { ("dark", dark), ("light", light) })
+        {
+            // 1.4.3: the name, the line under it, the question of a row and the labels of the form are text.
+            foreach (var text in new[] { "--text", "--muted", "--soft" })
+            {
+                var has = Contrast(colours[text], colours["--card"]);
+                Assert.True(has >= 4.5, $"{text} on a card has {has:0.00}:1 in the {look} look, and needs 4.5:1.");
+            }
+
+            // What happened is said under the list, on the page: muted, or as a fault.
+            foreach (var said in new[] { "--muted", "--danger" })
+            {
+                var has = Contrast(colours[said], colours["--page"]);
+                Assert.True(has >= 4.5, $"{said} on the page has {has:0.00}:1 in the {look} look, and needs 4.5:1.");
+            }
+
+            // 1.4.11: the picture of the link is what one sees of it.
+            var picture = Contrast(colours["--muted"], colours["--side"]);
+            Assert.True(picture >= 3, $"The picture of the link to the projects has {picture:0.00}:1 in the {look} look, and needs 3:1.");
+            // 1.4.11: the outline of what has the focus, on the card and on the list.
+            Assert.True(Contrast(colours["--accent"], colours["--card"]) >= 3 && Contrast(colours["--accent"], colours["--side"]) >= 3, $"The outline of the focus in the {look} look.");
+        }
+
+        Assert.Matches(@"a:focus-visible, input:focus-visible[^{]*\{\s*outline: 2px solid var\(--accent\);", sheet);
+
+        // 1.4.10: on a narrow screen the buttons stand under the name and the fields below one another, and the link is a finger wide.
+        var wide = sheet[..sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)];
+        var narrow = sheet[sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)..];
+        Assert.Matches(@"(?m)^\.project \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;", wide);
+        Assert.Matches(@"(?m)^\.add-project \.fields \{ display: grid; grid-template-columns: minmax\(0, 200px\) minmax\(0, 1fr\) auto;", wide);
+        Assert.Matches(@"(?m)^\s+\.project \{ grid-template-columns: minmax\(0, 1fr\); \}", narrow);
+        Assert.Matches(@"(?m)^\s+\.add-project \.fields \{ grid-template-columns: minmax\(0, 1fr\); \}", narrow);
+        Assert.Matches(@"(?m)^\s+\.side \.top \.bare, \.side \.top a \{ width: 40px; height: 40px;", narrow);
+    }
+
+    [Fact]
     public async Task The_look_follows_the_system_unless_one_is_chosen_and_the_choice_is_on_the_page_before_its_sheet()
     {
         var http = _server.CreateClient();

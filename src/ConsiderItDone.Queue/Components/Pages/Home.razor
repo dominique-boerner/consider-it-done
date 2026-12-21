@@ -10,7 +10,7 @@
 
 @if (Me is { } me)
 {
-    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Start="true">
+    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Current="/">
         <div class="start">
             @{
                 var waiting = View.Runs.Count(run => RunLines.Group(run) == RunGroup.NeedsYou);
@@ -151,19 +151,7 @@ cid runner</code></pre>
     private bool _sending;
 
     /// <summary>The repositories of one's machine to choose from: each by its name, and under it where it is cloned from, which tells two of one name apart.</summary>
-    private IReadOnlyList<Choice.Option> Repositories => [.. View.Repositories.Select(repository => new Choice.Option(repository.Remote, repository.Name, From(repository.Remote)))];
-
-    /// <summary>Host and path of a clone address, without its scheme, its user and ".git".</summary>
-    private static string From(string remote)
-    {
-        var from = remote.Trim();
-        var scheme = from.IndexOf("://", StringComparison.Ordinal);
-        if (scheme >= 0) from = from[(scheme + 3)..];
-        var user = from.IndexOf('@');
-        if (user >= 0 && (from.IndexOf('/') is var slash && (slash < 0 || user < slash))) from = from[(user + 1)..];
-        if (from.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) from = from[..^4];
-        return from.TrimEnd('/');
-    }
+    private IReadOnlyList<Choice.Option> Repositories => [.. View.Repositories.Select(repository => new Choice.Option(repository.Remote, repository.Name, RunLines.From(repository.Remote)))];
 
     private string Server => new Uri(Addresses.BaseUri).GetLeftPart(UriPartial.Authority);
 

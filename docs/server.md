@@ -1,6 +1,6 @@
 # The queue
 
-For admins who run the CID server of a team: what the queue is, how to start it with Caddy and Keycloak or without them, how people sign in, how to back it up, and its API.
+For admins who run the CID server of a team: what the queue is, how to start it with Caddy and Keycloak or without them, how people sign in, the projects of the team, how to back it up, and its API.
 
 Tasks can also come from outside. A POST to the queue puts one there, from whatever sends it: a
 person with curl, a rule in an issue tracker, a script. The queue knows none of them. It is a small
@@ -199,6 +199,31 @@ name as password. The Keycloak runs in its development mode on `localhost:8180` 
 two users. `dotnet run` takes its settings from `Properties/launchSettings.json`, the token `dev`
 among them. None of it is for a real server. The automated tests need no Keycloak: they sign in by
 a header of the request (`TestSignIn`).
+
+## The projects
+
+The server keeps the projects of the team: for each a name, as an issue tracker writes it before
+the number of its keys, such as `SHOP`, and the address its repository is cloned from. With them a
+sender of tasks names the project, or only a key such as `SHOP-123`, and not the clone address:
+see [Putting a task there](web.md#putting-a-task-there).
+
+Everyone who is signed in sees them on the page `/all-projects`, which the link **Projects** of
+the frame leads to. An admin, who has the role `cid-admin`, keeps them up there:
+
+- **Add a project**, below the list: its name and its clone address.
+- **Change**, in the row of a project: its address becomes a field, with **Save** and **Cancel**.
+  The name is not changed there, as it is the key of its tasks: to rename a project, remove it and
+  add it under the new name.
+- **Remove**, in the row: the row asks first, and removes the project only then.
+
+Through the API it works as before, with the token of the team: `PUT /projects/<name>` adds a
+project or replaces the one of that name, and `DELETE /projects/<name>` removes it. The page and
+the API refuse the same names and addresses, with the same sentences. They differ in one thing:
+the page does not replace a project. A name that is there already is refused where a project is
+added, and its address is changed in its row.
+
+A task keeps the address it came in with: changing or removing a project moves no task that is in
+the queue already. What the API changes shows on the page when it is loaded the next time.
 
 ## Backing it up
 
