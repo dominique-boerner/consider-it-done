@@ -1457,8 +1457,12 @@ public sealed class PagesTests : IDisposable
 
         var elsewhere = pages.Render<StatisticsPage>().Find("#side .top #home");
         Assert.Equal(("/", "Start page", false), (elsewhere.GetAttribute("href"), elsewhere.GetAttribute("aria-label"), elsewhere.HasAttribute("aria-current")));
-        // A narrow screen keeps the word in the bar above the page: it is its way to the start page.
-        Assert.Equal("cid", pages.Render<StatisticsPage>().Find(".topbar a.brand[href='/']").TextContent);
+        // A narrow screen has the house in the bar above the page, in place of the word "cid": it is its way to the start page.
+        var narrow = pages.Render<StatisticsPage>().Find(".topbar a#bar-home");
+        Assert.Equal(("/", "Start page", "Start page", false), (narrow.GetAttribute("href"), narrow.GetAttribute("aria-label"), narrow.GetAttribute("title"), narrow.HasAttribute("aria-current")));
+        Assert.Equal("true", narrow.QuerySelector("svg")!.GetAttribute("aria-hidden"));
+        Assert.Equal("page", pages.Render<Home>().Find(".topbar a#bar-home").GetAttribute("aria-current"));
+        Assert.Empty(pages.Render<StatisticsPage>().FindAll(".topbar .brand"));
     }
 
     [Fact]

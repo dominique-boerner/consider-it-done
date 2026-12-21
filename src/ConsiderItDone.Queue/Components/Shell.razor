@@ -21,7 +21,12 @@
                 <path d="M6.1 2.9v10.2" />
             </svg>
         </button>
-        <a class="brand" href="/">cid</a>
+        <a class="home" id="bar-home" href="/" aria-label="Start page" title="Start page" aria-current="@(Start ? "page" : null)">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.2 7.4L8 2.4l5.8 5v5.3a.9.9 0 0 1-.9.9H3.1a.9.9 0 0 1-.9-.9z" />
+                <path d="M6.5 13.6V9.7h3v3.9" />
+            </svg>
+        </a>
         <span class="gap"></span>
         <button type="button" class="bare" id="bell" @ref="_bell" aria-label="@BellSays(count)" title="@BellSays(count)"
                 aria-expanded="@(_open == Panel.Notifications ? "true" : "false")" aria-controls="@(_open == Panel.Notifications ? "notifications" : null)" @onclick="() => Toggle(Panel.Notifications)">
