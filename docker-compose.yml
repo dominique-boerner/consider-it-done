@@ -8,6 +8,11 @@
 #   KEYCLOAK_ADMIN_PASSWORD=<another>
 #   KEYCLOAK_DB_PASSWORD=<another>
 #
+# and, where the queue is to tell whoever sent a task what became of it, as docs/server.md says:
+#
+#   CID_QUEUE_WEBHOOKS="<address> [Name=value …] …"
+#   CID_QUEUE_WEBHOOK_SECRET=<another>
+#
 # docker compose up -d starts it, and Caddy gets the certificate for the domain by itself. The server
 # answers at https://cid.example.com, and Keycloak at https://cid.example.com/auth: sign in there as
 # "admin" with KEYCLOAK_ADMIN_PASSWORD and create the people of the team in the realm "cid". At its
@@ -33,6 +38,9 @@ services:
       CID_OIDC_AUTHORITY: "https://${CID_QUEUE_DOMAIN}/auth/realms/cid"
       CID_OIDC_CLIENT_ID: cid-web
       CID_OIDC_CLIENT_SECRET: "${CID_OIDC_CLIENT_SECRET:?Set CID_OIDC_CLIENT_SECRET in the .env beside docker-compose.yml to a long random secret: the server and Keycloak share it.}"
+      # Whom the queue tells when a task is taken, given back or done, and the key it signs with; empty: nobody.
+      CID_QUEUE_WEBHOOKS: "${CID_QUEUE_WEBHOOKS:-}"
+      CID_QUEUE_WEBHOOK_SECRET: "${CID_QUEUE_WEBHOOK_SECRET:-}"
     volumes:
       - data:/data
     # No port of its own: it is reached through Caddy alone.

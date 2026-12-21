@@ -1,6 +1,6 @@
 # The queue
 
-For admins who run the CID server of a team: what the queue is, how to start it with Caddy and Keycloak or without them, how people sign in, the projects of the team, how to back it up, and its API.
+For admins who run the CID server of a team: what the queue is, how to start it with Caddy and Keycloak or without them, how people sign in, the projects of the team, telling whoever sent a task, how to back it up, and its API.
 
 Tasks can also come from outside. A POST to the queue puts one there, from whatever sends it: a
 person with curl, a rule in an issue tracker, a script. The queue knows none of them. It is a small
@@ -19,8 +19,9 @@ later tells the queue its pull request then, and one taken up again after its en
 once more. A task given back by hand or removed from the queue meanwhile is no longer the run's:
 the queue stays as it is, and the run says which. Where the queue cannot be reached at that
 moment, the run says so in its journal and stays as it ended. The queue keeps who took which task
-and what came of it, and sends nothing anywhere: whoever put a task there asks it with
-`GET /tasks/<id>`.
+and what came of it. Whoever put a task there asks it with `GET /tasks/<id>`, or is told: when a
+task is taken, given back or done, the queue calls the addresses its configuration names, such as
+a rule in Jira or a workflow on GitHub. See [Telling whoever sent a task](#telling-whoever-sent-a-task).
 
 ## Starting it
 
@@ -155,6 +156,10 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
   It trusts the `X-Forwarded-For` and `X-Forwarded-Proto` of that proxy, so that it knows it is
   reached over HTTPS and from whom, from whatever address they come: the queue decides nothing on
   them.
+- `CID_QUEUE_WEBHOOKS` names the addresses the queue tells when a task is taken, given back or
+  done, each followed by the headers it is sent with; `CID_QUEUE_WEBHOOK_SECRET` is the key the
+  calls are signed with. Without them the queue tells nobody. See
+  [Telling whoever sent a task](#telling-whoever-sent-a-task).
 
 | | |
 |---|---|
@@ -232,6 +237,159 @@ added, and its address is changed in its row.
 
 A task keeps the address it came in with: changing or removing a project moves no task that is in
 the queue already. What the API changes shows on the page when it is loaded the next time.
+
+## Telling whoever sent a task
+
+The queue tells the addresses of `CID_QUEUE_WEBHOOKS` what became of a task, with a POST to each:
+
+- **taken**: the machine of a developer took it, and its run began. A task only assigned in the
+  browser is not told, and neither is an assignment that is withdrawn.
+- **released**: a task that was taken or done is open again.
+- **done**: it was marked done; again each time, as when a run published later says it once more
+  with its pull request.
+
+A change that is refused tells nothing, and neither does a new task or one that is removed. The
+queue knows nothing of who receives it: every address gets every event, also of tasks that came
+from elsewhere, and what it makes of it is up to its own rules. The queue keeps no credentials of
+any tracker.
+
+**The setting** is a list of addresses, each followed by the headers it is sent with, as
+`Name=value`. The parts are separated by spaces or line breaks. A space in a value is written
+`%20`, and a `%` as `%25`; an `=` in a value stays as it is. A value holds visible ASCII and spaces
+alone, as HTTP sends nothing else in a header. In `.env`, beside the other settings, the list goes
+in double quotes:
+
+```
+CID_QUEUE_WEBHOOKS="https://hooks.example.com/<secret> https://jira.example.com/hook X-Automation-Webhook-Token=<secret> https://api.github.com/repos/<owner>/<repo>/dispatches Authorization=Bearer%20<token>"
+CID_QUEUE_WEBHOOK_SECRET=<a long random key, such as one from openssl rand -hex 32>
+```
+
+Only `http://` and `https://` addresses are called. A user and password before the host, as in
+`https://user:password@…`, are refused: send them as an `Authorization` header after the address.
+A part the queue cannot read keeps it from starting, as a missing token does, and it says which
+part by its position, such as "The 3. part of CID_QUEUE_WEBHOOKS", never by its text, which may
+hold a secret. Where the queue does tell, its log says at the start whom, by their hosts, and
+whether the calls are signed.
+
+**The body** has the shape GitHub's `repository_dispatch` asks for, so that the queue can call
+GitHub directly:
+
+```json
+{
+  "event_type": "cid-done",
+  "client_payload": {
+    "event": "done",
+    "at": "2026-12-21T15:04:05.1234567+00:00",
+    "delivery": "5117e661cc864a6191e5be3d179946e6",
+    "task": {
+      "id": "3f2a9c1b7d4e",
+      "key": "SHOP-123",
+      "link": "https://jira.example.com/browse/SHOP-123",
+      "repository": "https://github.com/team/shop.git",
+      "title": "Pay by invoice"
+    },
+    "taken_by": "Alex Example",
+    "run_id": "20261221-1500-pay-by-invoice",
+    "pr_url": "https://github.com/team/shop/pull/7"
+  }
+}
+```
+
+`event` is `taken`, `released` or `done`, and `event_type` the same with `cid-` before it. `at` is
+when it happened, in UTC, and `delivery` the id of the call, as in `X-Cid-Delivery`. The task
+is named by the fields of `GET /tasks/<id>`; `key` is empty and `link` null where the sender gave
+none. `taken_by` is who had the task: for one given back, who had it until then. `run_id` and
+`pr_url` are known once it is done, and null before, as a machine takes a task before its run
+exists; `pr_url` is null as well for a run that opened no pull request.
+
+**The headers** the queue sets itself, which an entry cannot name:
+
+| Header | |
+|---|---|
+| `Content-Type` | `application/json; charset=utf-8` |
+| `X-Cid-Event` | `taken`, `released` or `done` |
+| `X-Cid-Delivery` | an id of the call, the same on every try of it, as `delivery` in the body |
+| `X-Cid-Signature` | `sha256=<hex>`, the HMAC-SHA256 of the body with `CID_QUEUE_WEBHOOK_SECRET`; not there without one |
+
+`Content-Length`, `Host` and `Transfer-Encoding` are not named either. A `User-Agent` of
+`cid-queue/<version>` goes along unless the entry names another, as GitHub refuses a request
+without one.
+
+**Checking the signature**, for a receiver that wants to know where the call came from: compute
+the HMAC over the body exactly as it came, before it is read as JSON, and compare it with what
+follows `sha256=`, in constant time where the language has a way to:
+
+```
+openssl dgst -sha256 -hmac "$CID_QUEUE_WEBHOOK_SECRET" body.json
+```
+
+Without `CID_QUEUE_WEBHOOK_SECRET` the calls go out unsigned, and the log says so at the start. An
+address can carry a secret of the receiver as well, in its path, its query or a header, as Jira's
+does.
+
+**What fails.** A call that is not answered with 2xx within 10 seconds failed; a redirect counts as
+failed too, and is not followed, since the headers of the address would go along to wherever it
+points. It is tried again after 10 seconds, a minute and five minutes, with the same body and
+`X-Cid-Delivery`. After the fourth try the log says so, naming the receiver by its scheme, host and
+port, and never its path, its query or its headers:
+
+```
+https://jira.example.com could not be told that SHOP-123 was done, after 4 tries: it answered 500
+```
+
+A call that fails never changes the task, and no request of the queue waits for one: the calls go
+out in the background, in the order the changes were made for each receiver, and one that is down
+holds up only itself. Up to 1000 calls wait for a receiver; beyond that the oldest is dropped, with
+a line in the log. They wait in memory only: a restart drops what was not told yet. A call of more
+than 64 KB, as of a task with a title of that length, is told to nobody, with a line in the log.
+
+**A call can come more than once.** Where a receiver took a call but its answer came too late, or
+the connection broke after the body went out, the queue counts the try as failed and sends the
+same call again. `delivery` in the body, and `X-Cid-Delivery`, are the same on every try of one
+call and differ between calls: a receiver that must act once keeps those it has had. Calls to
+different receivers, and the runs a receiver starts for them, are in no order among themselves:
+`at` says when each event happened.
+
+**Why the configuration alone.** The addresses and their headers come from the setting of the
+server, and from no task: otherwise whoever sends a task could make the server call any address in
+its network, such as an admin interface or the metadata of a cloud, with any header. The `link` of
+a task goes along in the body, and is never called.
+
+### Jira
+
+An automation rule moves the ticket to **In Review** and comments the link to the pull request:
+
+1. In the project settings of Jira, under **Automation**, create a rule with the trigger
+   **Incoming webhook**. Under its issues, choose **Issues provided by running the following JQL
+   search**, with `key = {{webhookData.client_payload.task.key}}`.
+2. Add the condition **Advanced compare condition**: `{{webhookData.client_payload.event}}` equals
+   `done`.
+3. Add the action **Transition issue** to **In Review**, and the action **Comment on issue** with
+   `The pull request: {{webhookData.client_payload.pr_url}}`.
+4. Turn the rule on, and take its webhook URL and its secret into the setting. Jira Cloud wants the
+   secret in a header: `<webhook URL> X-Automation-Webhook-Token=<secret>`. For Jira Data Center,
+   and for hooks of Jira Cloud made before, the URL alone holds the secret: `<webhook URL>`.
+
+A task that came from elsewhere, whose key Jira does not know, finds no issue, and the rule does
+nothing.
+
+### GitHub
+
+A workflow on `repository_dispatch` comments on the issue the task came from. The address is the
+API of the repository, with a fine-grained token that has **Contents: read and write** on that
+repository:
+
+```
+https://api.github.com/repos/<owner>/<repo>/dispatches Authorization=Bearer%20<token>
+```
+
+GitHub answers 204 and starts every workflow of the repository that listens to the event. This
+repository has one, [`.github/workflows/queue-events.yml`](../.github/workflows/queue-events.yml),
+to copy: it comments who took an issue, that it was given back, and the pull request it is done
+with, each with the time of its event, as runs started close together may comment in the other
+order. A call that comes again is commented once: the comment keeps its `delivery` out of sight.
+It acts only where the link of the task is an issue of its own repository, so the events of other
+tasks pass by.
 
 ## Backing it up
 

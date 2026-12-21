@@ -118,7 +118,7 @@ For developers:
 For admins:
 
 - [docs/server.md](docs/server.md): starting the server, signing in, the projects of the team,
-  backing it up, and its API.
+  telling whoever sent a task, backing it up, and its API.
 
 For whoever works on cid itself:
 
