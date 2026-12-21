@@ -7,7 +7,11 @@
 #   CID_OIDC_AUTHORITY=https://sso.example.com/realms/company
 #   CID_OIDC_CLIENT_SECRET=<the secret of the client there>
 #
-# and, where they are not "cid-web" and "roles", CID_OIDC_CLIENT_ID and CID_OIDC_ROLES_CLAIM.
+# and, where they are not "cid-web" and "roles", CID_OIDC_CLIENT_ID and CID_OIDC_ROLES_CLAIM. Where
+# the queue is to tell whoever sent a task what became of it, as docs/server.md says:
+#
+#   CID_QUEUE_WEBHOOKS="<address> [Name=value …] …"
+#   CID_QUEUE_WEBHOOK_SECRET=<a long random key>
 #
 #   docker compose -f docker-compose.external-idp.yml up -d
 #
@@ -34,6 +38,9 @@ services:
       CID_OIDC_CLIENT_ID: "${CID_OIDC_CLIENT_ID:-cid-web}"
       CID_OIDC_CLIENT_SECRET: "${CID_OIDC_CLIENT_SECRET:?Set CID_OIDC_CLIENT_SECRET in the .env beside docker-compose.external-idp.yml to the secret of the client at the identity provider.}"
       CID_OIDC_ROLES_CLAIM: "${CID_OIDC_ROLES_CLAIM:-roles}"
+      # Whom the queue tells when a task is taken, given back or done, and the key it signs with; empty: nobody.
+      CID_QUEUE_WEBHOOKS: "${CID_QUEUE_WEBHOOKS:-}"
+      CID_QUEUE_WEBHOOK_SECRET: "${CID_QUEUE_WEBHOOK_SECRET:-}"
     volumes:
       - data:/data
 

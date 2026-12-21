@@ -14,7 +14,7 @@ The documentation is under `docs/`, one file per reader:
   a task in the browser and the runner, the pages, putting a task there, taking a task.
 - [docs/meerkat.md](docs/meerkat.md), for developers who use cid in Meerkat: the plugin.
 - [docs/server.md](docs/server.md), for admins who run the CID server: what the queue is, starting
-  it, signing in, backing it up, the API.
+  it, signing in, telling whoever sent a task, backing it up, the API.
 - [docs/contributing.md](docs/contributing.md), for whoever works on cid: the layout, trying a
   change by hand, releases.
 

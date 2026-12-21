@@ -10,13 +10,17 @@ using Microsoft.AspNetCore.HttpOverrides;
 // person with curl, a rule of an issue tracker, a script. The queue knows none of them. The cid of
 // each developer lists the tasks, takes one on purpose, and says what came of it; the queue keeps
 // who has which task and the pull request it led to. A task that should not be worked, sent by
-// mistake or no longer wanted, is removed with a DELETE. It sends nothing anywhere.
+// mistake or no longer wanted, is removed with a DELETE. When a task is taken, given back or done,
+// it tells the addresses of CID_QUEUE_WEBHOOKS, and those alone: what they make of it is up to them.
 //
 // The server keeps the projects of the team as well, each with the address its repository is cloned
 // from, in the same file: a sender names a project, or only a key of one, instead of the address.
 //
 // CID_QUEUE_TOKEN  the token every request has to bring; the queue does not start without one
 // CID_QUEUE_DATA   the folder of the one file the queue keeps its tasks in, cid-queue.db
+// CID_QUEUE_WEBHOOKS  whom to tell what became of a task, as <address> [Name=value …] …: addresses,
+//                     each followed by the headers sent to it; none where it is empty
+// CID_QUEUE_WEBHOOK_SECRET  the key the calls are signed with, in X-Cid-Signature; unsigned without one
 // --urls, ASPNETCORE_URLS  where it listens; HTTPS is for a proxy in front of it, whose
 //                          X-Forwarded-For and X-Forwarded-Proto it trusts
 //
@@ -40,6 +44,11 @@ builder.Services.AddSingleton<Projects>();
 builder.Services.AddSingleton<TaskImages>();
 builder.Services.AddSingleton<Statistics>();
 builder.Services.AddSingleton<Runners>();
+// A setting that cannot be read keeps the queue from starting, below, before anything is told.
+builder.Services.AddSingleton(services => WebhookSettings.Read(services.GetRequiredService<IConfiguration>()).Settings);
+builder.Services.AddSingleton(WebhookPatience.Default);
+builder.Services.AddSingleton<Webhooks>();
+builder.Services.AddHostedService(services => services.GetRequiredService<Webhooks>());
 // What a runner says of a run, with its plan and its findings, is larger than the 32 KB a message may have by default.
 builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 4 * 1024 * 1024);
 
@@ -69,6 +78,14 @@ if (token.Length == 0)
     return 1;
 }
 
+// The text of the setting is never written out: an address or a header in it may hold a secret.
+var (webhooks, refusal) = WebhookSettings.Read(app.Configuration);
+if (refusal is not null)
+{
+    Console.Error.WriteLine(refusal);
+    return 1;
+}
+
 var store = app.Services.GetRequiredService<QueueStore>();
 app.Logger.LogInformation("The tasks are kept in {Database}", store.Database);
 if (store.TakenOver > 0)
@@ -79,6 +96,16 @@ if (store.TakenOver > 0)
 }
 
 foreach (var problem in store.NotTakenOver) app.Logger.LogWarning("{Problem}", problem);
+
+if (webhooks.Receivers.Count > 0)
+{
+    // By their hosts alone, without their paths and headers.
+    app.Logger.LogInformation(
+        "Tells {Count} {Receivers} ({Hosts}) when a task is taken, given back or done, {Signed}",
+        webhooks.Receivers.Count, webhooks.Receivers.Count == 1 ? "receiver" : "receivers",
+        string.Join(", ", webhooks.Receivers.Select(receiver => receiver.Name)),
+        webhooks.Secret.Length > 0 ? "signed with CID_QUEUE_WEBHOOK_SECRET" : "unsigned: CID_QUEUE_WEBHOOK_SECRET is not set");
+}
 
 var machines = app.Services.GetRequiredService<Machines>();
 var runners = app.Services.GetRequiredService<Runners>();

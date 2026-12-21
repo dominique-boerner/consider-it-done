@@ -292,21 +292,38 @@ public sealed class QueueStore
     private QueueAnswer? Change(string id, string sql, params (string Name, object? Value)[] values)
     {
         QueueAnswer answer;
+        QueueTask before;
         using (var connection = Open())
         {
+            // The transaction holds the lock for writing from its start: nobody changes the task between the two readings.
             using var transaction = connection.BeginTransaction(deferred: false);
+            if (Find(connection, id) is not { } was) return null;
+            before = was;
             var changed = Execute(connection, sql, [("$id", id), .. values]);
             if (Find(connection, id) is not { } task) return null;
             transaction.Commit();
             answer = new QueueAnswer(changed == 1, task);
         }
 
-        if (answer.Accepted) Changed?.Invoke();
+        if (answer.Accepted)
+        {
+            Changed?.Invoke();
+            TaskChanged?.Invoke(before, answer.Task);
+        }
+
         return answer;
     }
 
     /// <summary>Called whenever a task was added, changed or removed through this store, for the pages that show the queue. From any thread.</summary>
     public event Action? Changed;
+
+    /// <summary>
+    /// Called with a task as it was before and after each change this store accepted: taken,
+    /// assigned, withdrawn, given back or done; not for a task added or removed. From any thread,
+    /// within the request that made the change, so a handler must not block; and what it keeps of
+    /// the task it reads at once, since the caller goes on with the same objects.
+    /// </summary>
+    public event Action<QueueTask, QueueTask>? TaskChanged;
 
     /// <summary>Says that the tasks changed, where the store itself does not know it.</summary>
     internal void Tell() => Changed?.Invoke();

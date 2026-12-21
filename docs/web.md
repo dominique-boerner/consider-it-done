@@ -227,6 +227,11 @@ that may want to take its task back later keeps that id, as a task is removed by
 rule, for one, puts `{{webResponse.body.id}}` into a property of the issue, and a later rule for an
 issue that leaves the status sends `DELETE /tasks/<id>` with it.
 
+What became of a task, taken, given back or done with its pull request, the server tells the
+addresses its admin names, such as a rule in Jira that moves the issue to In Review, or a workflow
+on GitHub that comments on it. A task cannot name such an address itself: see
+[Telling whoever sent a task](server.md#telling-whoever-sent-a-task).
+
 ## Taking a task
 
 Set `queue_url` and `queue_token` in your `~/.consider-it-done/config.json`, or "Queue address" and
