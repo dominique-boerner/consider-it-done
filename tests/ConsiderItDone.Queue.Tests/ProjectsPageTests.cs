@@ -264,7 +264,7 @@ public sealed class ProjectsPageTests : IDisposable
         // The name is no field: it is the key of its tasks.
         Assert.Equal("SPAN", page.Find("#project-SHOP .name").TagName);
         // The other rows keep their buttons.
-        Assert.Equal(["Change", "Remove"], page.FindAll("#project-WEB button").Select(button => button.TextContent));
+        Assert.Equal(["Join", "Change", "Remove"], page.FindAll("#project-WEB button").Select(button => button.TextContent));
 
         // Cancel: the field is gone, nothing changed, and the focus is back on "Change".
         Act(() => page.Find("#address-SHOP").Input(Other));
@@ -416,7 +416,7 @@ public sealed class ProjectsPageTests : IDisposable
         focus = FocusAfter(pages, page, () => page.Find("#remove-no-SHOP").Click());
         Assert.Equal("remove-SHOP", focus);
         Assert.Empty(page.FindAll(".project .confirm"));
-        Assert.Equal(["Change", "Remove"], page.FindAll("#project-SHOP button").Select(button => button.TextContent));
+        Assert.Equal(["Join", "Change", "Remove"], page.FindAll("#project-SHOP button").Select(button => button.TextContent));
         Assert.Equal(3, (await ProjectsAsync()).Count);
 
         // Escape in the question is Cancel; another key is not.
@@ -465,7 +465,7 @@ public sealed class ProjectsPageTests : IDisposable
         // Added again, a project has a row as any other: the question of the one that was removed is not kept for it.
         Add(page, "WEB", Web);
         Assert.Empty(page.FindAll(".project .confirm"));
-        Assert.Equal(["Change", "Remove"], page.FindAll("#project-WEB button").Select(button => button.TextContent));
+        Assert.Equal(["Join", "Change", "Remove"], page.FindAll("#project-WEB button").Select(button => button.TextContent));
         // And is not removed by a call that no question of its row stands behind.
         await page.InvokeAsync(() => page.Instance.Remove("WEB"));
         page.Render();
@@ -662,7 +662,9 @@ public sealed class ProjectsPageTests : IDisposable
         Assert.Equal(["github.com:team/api", "github.com/team/shop", "github.com/team/web"], page.FindAll(".project .from").Select(from => from.TextContent));
         Assert.Equal([Api, Shop, Web], page.FindAll(".project .from").Select(from => from.GetAttribute("title")));
         Assert.Empty(page.FindAll("#add-project"));
-        Assert.Empty(page.FindAll(".project button"));
+        // One button a row, to join it; nothing that changes it.
+        Assert.Equal([("Join", "Join api_2"), ("Join", "Join SHOP"), ("Join", "Join WEB")], page.FindAll(".project button").Select(button => (button.TextContent, button.GetAttribute("aria-label")!)));
+        Assert.Empty(page.FindAll(".project button[id^=change-], .project button[id^=remove-], .project input"));
         Assert.Empty(page.FindAll(".start input"));
         Assert.Empty(page.FindAll("#no-projects"));
         Assert.Equal(("status", ""), (page.Find("#said").GetAttribute("role"), page.Find("#said").TextContent));
@@ -694,7 +696,11 @@ public sealed class ProjectsPageTests : IDisposable
 
         // The name a screen reader says begins with the word that is shown (2.5.3).
         Assert.Equal(
-            [("Change", "Change the address of api_2"), ("Remove", "Remove api_2"), ("Change", "Change the address of SHOP"), ("Remove", "Remove SHOP"), ("Change", "Change the address of WEB"), ("Remove", "Remove WEB")],
+            [
+                ("Join", "Join api_2"), ("Change", "Change the address of api_2"), ("Remove", "Remove api_2"),
+                ("Join", "Join SHOP"), ("Change", "Change the address of SHOP"), ("Remove", "Remove SHOP"),
+                ("Join", "Join WEB"), ("Change", "Change the address of WEB"), ("Remove", "Remove WEB"),
+            ],
             page.FindAll(".project .acts button").Select(button => (button.TextContent, button.GetAttribute("aria-label")!)));
         Assert.All(page.FindAll(".project button"), button => Assert.Equal("button", button.GetAttribute("type")));
         // The list is named by the heading of the page.
@@ -720,7 +726,7 @@ public sealed class ProjectsPageTests : IDisposable
 
         Assert.Equal("Only an admin changes the projects.", page.Find("#said").TextContent);
         Assert.Equal(["SHOP"], Names(page));
-        Assert.Empty(page.FindAll(".project button, .project input, #add-project"));
+        Assert.Empty(page.FindAll(".project button:not([id^=join-]), .project input, #add-project"));
         Assert.Equal([new Project("SHOP", Shop)], await ProjectsAsync());
 
         // The same calls change the projects for an admin: it is the person, not the call, that is refused.

@@ -338,7 +338,10 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .project { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; padding: 13px 20px 14px; }
 .project + .project { border-top: 1px solid var(--border); }
 .project .what { display: grid; gap: 3px; min-width: 0; }
+.project .named { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .project .name { font: 600 15px/1.3 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+/* A word beside the name, not a colour: one joined it. */
+.project .joined { font-size: 12px; font-weight: 600; line-height: 1.4; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--soft); }
 /* A long address goes on in the next line: a phone has no way to show what is cut off. */
 .project .from { color: var(--muted); overflow-wrap: anywhere; }
 .project .acts { display: flex; gap: 8px; }
@@ -423,6 +426,9 @@ footer .attached { padding: 0 0 8px; }
 .queue > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px 15px; }
 .queue h2 { font-size: 12px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--soft); }
 .queue h2 .count { letter-spacing: 0; font-weight: 600; color: var(--muted); margin-left: 6px; }
+/* The joined projects in the heading lead to their page: underlined, as a link is told by more than its colour. */
+.queue h2 a { color: inherit; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.queue h2 a:hover { color: var(--text); }
 .only { color: var(--muted); font-size: 13.5px; }
 .only > button { gap: 7px; padding: 0; }
 .task { display: flex; align-items: center; gap: 16px; padding: 13px 20px 14px; border-top: 1px solid var(--border); }
@@ -436,6 +442,8 @@ footer .attached { padding: 0 0 8px; }
 .task .text { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--soft); max-height: 320px; overflow-y: auto; }
 .task .acts { display: flex; align-items: center; gap: 10px; flex: none; }
 .task .take { height: 31px; padding: 0 14px; font-size: 14px; }
+/* In the place of "Take" where the repository is not on one's machine: a long address goes on in the next line. */
+.task .not-here { max-width: 300px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
 .queue .none { padding: 16px 20px; border-top: 1px solid var(--border); }
 .queue > footer { padding: 15px 20px 16px; border-top: 1px solid var(--border); font-size: 13.5px; color: var(--soft); }
 
@@ -701,7 +709,11 @@ footer .attached { padding: 0 0 8px; }
     .compose .send { margin-left: auto; }
     .pick { min-width: 0; flex: 1; }
     .pick > button { max-width: 100%; }
-    .queue h2 { flex: none; }
+    /* The heading names the joined projects: the choice goes under it where both do not fit, and it
+       wraps where it alone is wider than the screen. */
+    .queue h2 { flex: 1 1 auto; min-width: 0; }
+    .queue > header { flex-wrap: wrap; }
+    .task .not-here { max-width: none; }
     .only { min-width: 0; }
     .head, .scroll, .foot { padding-left: 16px; padding-right: 16px; }
     .head .names { flex-wrap: wrap; }

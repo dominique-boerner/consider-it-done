@@ -6,14 +6,14 @@
 
 <PageTitle>Projects · cid</PageTitle>
 
-@* The projects of the team, for everyone who is signed in; an admin adds one, changes where it is cloned from and removes it. Not under /projects: that path is the API's. *@
+@* The projects of the team, for everyone who is signed in, who joins those they work on; an admin adds one, changes where it is cloned from and removes it. Not under /projects: that path is the API's. *@
 @if (Me is { } me)
 {
     var admin = me.IsAdmin;
-    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Title="Projects · cid" Current="/all-projects">
+    <Shell Me="me" View="View" Joined="Joined" Now="Time.GetUtcNow()" Title="Projects · cid" Current="/all-projects">
         <div class="start">
             <h1 id="@Heading" tabindex="-1" @ref="_at[Heading]">Projects</h1>
-            <p class="intro">A task names its project, or only a key such as SHOP-123, instead of where it is cloned from.</p>
+            <p class="intro">A task names its project, or only a key such as SHOP-123, instead of where it is cloned from. Join those you work on: your start page then leaves out the tasks of the others.</p>
 
             <section class="card projects" aria-labelledby="@Heading">
                 @if (_projects.Count == 0)
@@ -31,7 +31,13 @@
                             var asking = admin && _asking == name;
                             <li class="project @(changing ? "changing" : "")" id="@($"project-{name}")" @key="name">
                                 <div class="what">
-                                    <span class="name">@name</span>
+                                    <div class="named">
+                                        <span class="name">@name</span>
+                                        @if (Joined.Has(name))
+                                        {
+                                            <span class="joined" id="@($"joined-{name}")">Joined</span>
+                                        }
+                                    </div>
                                     @if (changing)
                                     {
                                         @* Enter in the field saves; the buttons stand beside it, where those of the row were. *@
@@ -56,19 +62,26 @@
                                         <button type="button" id="@no" @ref="_at[no]" @onclick="() => Keep(name)">Cancel</button>
                                     </div>
                                 }
-                                else if (admin)
+                                else
                                 {
                                     @* What is done with a project. What everyone does with one comes first here, before what only an admin does. *@
                                     <div class="acts" @onkeydown="key => OnEditKey(key, name)">
                                         @if (changing)
                                         {
                                             <button type="button" class="primary" id="@($"save-{name}")" aria-label="@($"Save the address of {name}")" @onclick="() => Save(name, _address)">Save</button>
-                                            <button type="button" id="@($"cancel-{name}")" @onclick="() => Leave(name)">Cancel</button>
+                                            <button type="button" id="@($"cancel-{name}")" @onclick="() => Cancel(name)">Cancel</button>
                                         }
                                         else
                                         {
-                                            <button type="button" id="@change" @ref="_at[change]" aria-label="@($"Change the address of {name}")" @onclick="() => Change(project)">Change</button>
-                                            <button type="button" class="danger" id="@remove" @ref="_at[remove]" aria-label="@($"Remove {name}")" @onclick="() => Ask(name)">Remove</button>
+                                            // One button that keeps its id when it turns from Join to Leave: the focus stays on it.
+                                            var joined = Joined.Has(name);
+                                            var does = joined ? "Leave" : "Join";
+                                            <button type="button" id="@($"join-{name}")" aria-label="@($"{does} {name}")" @onclick="() => { if (joined) Leave(name); else Join(name); }">@does</button>
+                                            @if (admin)
+                                            {
+                                                <button type="button" id="@change" @ref="_at[change]" aria-label="@($"Change the address of {name}")" @onclick="() => Change(project)">Change</button>
+                                                <button type="button" class="danger" id="@remove" @ref="_at[remove]" aria-label="@($"Remove {name}")" @onclick="() => Ask(name)">Remove</button>
+                                            }
                                         }
                                     </div>
                                 }
@@ -245,7 +258,7 @@
         _focus = FieldOf(now.Name);
     }
 
-    private void Leave(string name)
+    private void Cancel(string name)
     {
         (_changing, _refused) = (null, null);
         _focus = ChangeOf(name);
@@ -254,7 +267,47 @@
     private void OnEditKey(KeyboardEventArgs key, string name)
     {
         // From the field or from "Save" and "Cancel" beside it, and only while this row is being changed.
-        if (key.Key == "Escape" && _changing == name) Leave(name);
+        if (key.Key == "Escape" && _changing == name) Cancel(name);
+    }
+
+    /// <summary>
+    /// Joins a project for whoever is signed in, admin or not: their start page and their list of runs
+    /// show what is of it, on every device. The focus stays on the button, which says "Leave" now.
+    /// </summary>
+    internal void Join(string name)
+    {
+        if (Me is not { } me) return;
+        if (!Memberships.Join(me.Id, name))
+        {
+            Gone(name);
+            return;
+        }
+
+        ReadJoined();
+        Say($"You joined {name}.");
+    }
+
+    /// <summary>Leaves a project: with nothing joined any more, the pages show everything again.</summary>
+    internal void Leave(string name)
+    {
+        if (Me is not { } me) return;
+        if (!Memberships.Leave(me.Id, name))
+        {
+            Gone(name);
+            return;
+        }
+
+        ReadJoined();
+        Say($"You left {name}.");
+    }
+
+    /// <summary>A project that was to be joined or left was removed meanwhile: its row goes, and the focus with it to the heading.</summary>
+    private void Gone(string name)
+    {
+        ReadJoined();
+        _projects = Known.All();
+        Say(Projects.Missing(name), bad: true);
+        _focus = Heading;
     }
 
     /// <summary>Asks in the row whether to remove it. The focus goes to "Cancel", so that a second press of the key does not remove it.</summary>

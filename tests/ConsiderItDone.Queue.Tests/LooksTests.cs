@@ -283,6 +283,40 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
+    public async Task The_mark_of_a_joined_project_the_sentence_of_a_task_not_on_ones_machine_and_the_link_of_the_queue_keep_their_contrast_the_link_is_underlined_and_the_heading_wraps_on_a_narrow_screen()
+    {
+        var sheet = await _server.CreateClient().GetStringAsync("/app.css");
+        var (dark, light) = Looks(sheet);
+
+        // Drawn on their card with these, and nothing else.
+        Assert.Matches(@"(?m)^\.project \.joined \{[^}]*border: 1px solid var\(--line\);[^}]*color: var\(--soft\);", sheet);
+        Assert.Matches(@"(?m)^\.task \.not-here \{[^}]*color: var\(--muted\);", sheet);
+        Assert.Matches(@"(?m)^\.queue h2 \{[^}]*color: var\(--soft\);", sheet);
+        Assert.Matches(@"(?m)^\.queue h2 a:hover \{ color: var\(--text\); \}", sheet);
+        Assert.DoesNotMatch(@"(?m)^\.(project \.joined|task \.not-here|queue h2 a)[^{]*\{[^}]*background", sheet);
+        // 1.4.1: the link is told from the heading by its line, not by its colour alone; it has the outline of the focus of every link.
+        Assert.Matches(@"(?m)^\.queue h2 a \{ color: inherit; text-decoration: underline;", sheet);
+        Assert.Matches(@"a:focus-visible, input:focus-visible[^{]*\{\s*outline: 2px solid var\(--accent\);", sheet);
+        // 1.4.10: on a narrow screen the heading with the names wraps inside its card, a long name without a space too, and the page is not moved sideways.
+        var narrow = sheet[sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)..];
+        Assert.Matches(@"(?m)^\s+\.queue h2 \{ flex: 1 1 auto; min-width: 0; \}", narrow);
+        Assert.Matches(@"(?m)^\s+\.queue > header \{ flex-wrap: wrap; \}", narrow);
+        Assert.Matches(@"(?m)^\.queue h2 a \{[^}]*overflow-wrap: anywhere;", sheet);
+
+        foreach (var (look, colours) in new[] { ("dark", dark), ("light", light) })
+        {
+            // 1.4.3: the word "Joined", the heading with its link and the link under the pointer, and the muted sentence are text.
+            foreach (var text in new[] { "--soft", "--text", "--muted" })
+            {
+                var has = Contrast(colours[text], colours["--card"]);
+                Assert.True(has >= 4.5, $"{text} on a card has {has:0.00}:1 in the {look} look, and needs 4.5:1.");
+            }
+
+            Assert.True(Contrast(colours["--accent"], colours["--card"]) >= 3, $"The outline of the focus on a card in the {look} look.");
+        }
+    }
+
+    [Fact]
     public async Task The_look_follows_the_system_unless_one_is_chosen_and_the_choice_is_on_the_page_before_its_sheet()
     {
         var http = _server.CreateClient();
@@ -297,7 +331,7 @@ public sealed class LooksTests : IDisposable
         var (dark, light) = Looks(sheet);
         Assert.Equal(dark.Keys.Order(), light.Keys.Order());
         Assert.True(Contrast(dark["--text"], dark["--page"]) >= 7 && Contrast(light["--text"], light["--page"]) >= 7);
-        // The light page is a soft grey, not white (#f2f2f2 has 0.89), and still the light one.
+        // The light page is light, if not white: #f2f2f2 has 0.89.
         Assert.True(Luminance(dark["--page"]) < 0.05 && Luminance(light["--page"]) > 0.85);
 
         // What writes the choice to the page: one key of the browser, anything else counts as the system, and another tab follows.

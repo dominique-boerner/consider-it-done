@@ -106,7 +106,10 @@ public sealed class Projects(QueueStore store)
         return project;
     }
 
-    /// <summary>Removes a project; the answer is the project as it was, or null where there was none.</summary>
+    /// <summary>
+    /// Removes a project, and with it who joined it: adding it again later brings none of them back.
+    /// The answer is the project as it was, or null where there was none.
+    /// </summary>
     public Project? Remove(string name)
     {
         using var connection = store.Open();
@@ -117,6 +120,7 @@ public sealed class Projects(QueueStore store)
             command.ExecuteNonQuery();
         }
 
+        QueueStore.Execute(connection, "DELETE FROM memberships WHERE project = $name", ("$name", project.Name));
         transaction.Commit();
         return project;
     }

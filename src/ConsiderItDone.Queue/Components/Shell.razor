@@ -1,10 +1,11 @@
 @* The frame of every page: the runs of one's machine at the left, as the list of Meerkat, and the page beside it, with its dots behind. *@
 @inject IJSRuntime Script
 @{
-    // Once for a drawing: the list and the bell both read from it.
+    // Once for a drawing: the list and the bell both read from it. The bell, the tab and the news count every run, whatever was joined.
     var groups = View.Runs.ToLookup(RunLines.Group);
     var waiting = groups[RunGroup.NeedsYou];
     var count = waiting.Count();
+    var shows = Joined.ShowsRuns(View.Repositories);
     Notice(groups);
     // Worked out here and not inside the title: what stands in it is drawn only where the page has a head.
     var title = Titled(count);
@@ -127,10 +128,11 @@
         <nav class="runs" @onkeydown="OnKey">
             @foreach (var group in Enum.GetValues<RunGroup>())
             {
-                var runs = groups[group].Where(Found).ToList();
+                // Of the projects one joined, and of no project. What waits for its user is never left out, nor what a search found, nor the run whose page is open.
+                var runs = groups[group].Where(Found).Where(run => group == RunGroup.NeedsYou || Searching || run.State.Id == Selected || shows(run)).ToList();
                 if (runs.Count == 0) continue;
                 var name = group.ToString().ToLowerInvariant();
-                // What waits for its user is never hidden, and neither is what a search found.
+                // What waits for its user is never folded away, and neither is what a search found.
                 var folds = group != RunGroup.NeedsYou;
                 var open = !folds || Searching || !_away.Contains(group);
                 <section class="group" id="@($"group-{name}")">
@@ -196,6 +198,10 @@
 
     [Parameter, EditorRequired] public Person Me { get; set; } = default!;
     [Parameter, EditorRequired] public RunnerView View { get; set; } = RunnerView.None;
+
+    /// <summary>The projects whoever is signed in joined: "Working" and "Done" list only the runs of these and of no project.</summary>
+    [Parameter, EditorRequired] public Joined Joined { get; set; } = Joined.Nothing;
+
     [Parameter] public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>The address of the page the frame holds, such as "/" or "/all-projects": a link of the frame that leads there says that it is the current page.</summary>

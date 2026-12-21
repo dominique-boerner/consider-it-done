@@ -17,6 +17,7 @@ internal static class TestPages
         pages.Services.AddSingleton(server.Services.GetRequiredService<TaskImages>());
         pages.Services.AddSingleton(server.Services.GetRequiredService<Machines>());
         pages.Services.AddSingleton(server.Services.GetRequiredService<Projects>());
+        pages.Services.AddSingleton(server.Services.GetRequiredService<Memberships>());
         pages.Services.AddSingleton(TimeProvider.System);
         pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(SignIn.Principal(person).Claims.ToArray());
         return pages;

@@ -28,11 +28,14 @@ internal sealed class PlayedRunner(HubConnection connection)
     /// <summary>What a run changed, as the runner read it from git.</summary>
     public Task DiffAsync(string run, RunDiff diff) => connection.SendAsync(RunnerProtocol.Diff, run, RunnerProtocol.Write(diff));
 
+    /// <summary>The repositories it says it serves when it says hello: shop alone, unless others are set.</summary>
+    public List<ServedRepository> Repositories { get; set; } = [new ServedRepository { Name = "shop", Remote = Remotes.Normal("https://github.com/team/shop.git") }];
+
     public Task HelloAsync(params string[] runs) => connection.SendAsync(RunnerProtocol.Hello, RunnerProtocol.Write(new RunnerHello
     {
         Machine = "alex-laptop",
         Version = "1.2.3",
-        Repositories = [new ServedRepository { Name = "shop", Remote = Remotes.Normal("https://github.com/team/shop.git") }],
+        Repositories = Repositories,
         Runs = [.. runs],
         Diffs = SendsDiffs,
     }));

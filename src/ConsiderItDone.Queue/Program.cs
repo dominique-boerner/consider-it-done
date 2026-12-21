@@ -41,6 +41,7 @@ builder.Services.AddOptions<Microsoft.AspNetCore.DataProtection.KeyManagement.Ke
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Machines>();
 builder.Services.AddSingleton<Projects>();
+builder.Services.AddSingleton<Memberships>();
 builder.Services.AddSingleton<TaskImages>();
 builder.Services.AddSingleton<Statistics>();
 builder.Services.AddSingleton<Runners>();
@@ -110,6 +111,7 @@ if (webhooks.Receivers.Count > 0)
 var machines = app.Services.GetRequiredService<Machines>();
 var runners = app.Services.GetRequiredService<Runners>();
 var projects = app.Services.GetRequiredService<Projects>();
+var memberships = app.Services.GetRequiredService<Memberships>();
 var images = app.Services.GetRequiredService<TaskImages>();
 
 // Every request to the API brings a token: as a header, or in the address, for a tool that cannot
@@ -339,6 +341,30 @@ app.MapDelete("/projects/{name}", (string name, HttpRequest request) =>
         : Program.Json(Program.Error(Projects.Missing(name)), StatusCodes.Status404NotFound);
 });
 
+// The names of the projects a developer joined on the page of the projects, for the token of their
+// machine or for whoever is signed in: the one way to the API with the cookie of the pages, which is
+// why /me is not among the paths of the API that ask for a token. Nothing in the address names a
+// person, and the token of the team is nobody's.
+app.MapGet("/me/projects", (HttpContext context) =>
+{
+    var given = Program.Given(context.Request);
+    Person? person;
+    if (given.Length > 0)
+    {
+        if (Program.Same(given, token))
+            return Program.Json(Program.Error("The token of the team is nobody's: /me/projects answers for the token of a machine joined with cid login, or for whoever is signed in."), StatusCodes.Status403Forbidden);
+        person = machines.Of(given);
+    }
+    else
+    {
+        person = SignIn.Of(context.User);
+    }
+
+    return person is null
+        ? Program.Json(Program.Error("No token, or not one this queue knows, and nobody signed in: /me/projects answers for the token of a machine joined with cid login, or for whoever is signed in."), StatusCodes.Status401Unauthorized)
+        : Program.Json(memberships.Of(person.Id).Projects.Select(project => project.Name).ToList());
+});
+
 // A machine logs in without a token, as it has none yet: it asks for a code, its developer confirms
 // the code on the page /login/device where they are signed in, and the machine asks until then.
 app.MapPost("/login/start", async (HttpRequest request) =>
@@ -382,7 +408,8 @@ public partial class Program
     /// <summary>
     /// Whether a path is of the API, which asks for the token, and not of the pages. A page must not
     /// live under one of these paths, as it would be asked for the token: that is why the page of
-    /// the projects is /all-projects.
+    /// the projects is /all-projects. /me is not among them: it answers for a person who is signed
+    /// in as well, and asks for who it answers for itself.
     /// </summary>
     internal static bool IsApi(PathString path) =>
         path.StartsWithSegments("/tasks") || path.StartsWithSegments("/projects") || path.StartsWithSegments("/messages") || path.StartsWithSegments(RunnerProtocol.Path);
