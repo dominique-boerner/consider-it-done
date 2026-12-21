@@ -297,7 +297,8 @@ public sealed class LooksTests : IDisposable
         var (dark, light) = Looks(sheet);
         Assert.Equal(dark.Keys.Order(), light.Keys.Order());
         Assert.True(Contrast(dark["--text"], dark["--page"]) >= 7 && Contrast(light["--text"], light["--page"]) >= 7);
-        Assert.True(Luminance(dark["--page"]) < 0.05 && Luminance(light["--page"]) > 0.9);
+        // The light page is a soft grey, not white (#f2f2f2 has 0.89), and still the light one.
+        Assert.True(Luminance(dark["--page"]) < 0.05 && Luminance(light["--page"]) > 0.85);
 
         // What writes the choice to the page: one key of the browser, anything else counts as the system, and another tab follows.
         var script = await http.GetStringAsync("/theme.js");
