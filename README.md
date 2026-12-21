@@ -461,6 +461,19 @@ or from a server on the machine itself.
   answered, the server holds nothing of the message any more. Where an image cannot be fetched,
   nothing is said to the run, and the page says which. The conversation names the images of a
   message; it does not show them, as they are on your machine and not on the server.
+- **What a run changed, beside its conversation.** The page of a run has a column "Changes": the
+  diff of the run against the commit it started from, what is not committed yet and the files git
+  does not know yet included. The code is on your machine, so the runner reads it from git (the
+  worktree of the run, or its branch once the worktree is gone) and sends it, only for a run whose
+  page is open, only when it changed, and looking at most every 5 seconds while the run works.
+  Each file folds, the first ten are open; lines carry their old and new numbers and `+` or `−`
+  in front. A file over 200 KB or 2,000 lines and a binary one come with their numbers and a
+  sentence instead of their lines, and so do the files after 1.5 MB in all. The server keeps the
+  newest diff in memory with the runner's connection alone: it is not written down, and gone when
+  the runner is. From 1,200 px the column stands beside the conversation, its width is dragged
+  (or moved with the arrow keys) and kept in the browser, and the button "Changes" in the head
+  folds it away; narrower, the button switches between the two. A runner older than this sends
+  no diff, and the column says to install cid anew.
 - **The tab counts what needs you.** On every page with the list of runs the title of the tab
   starts with the number of runs that need their developer, as the bell has it: `(1) cid`,
   `(3) Fix the login · cid`, `(99+)` above 99, and no brackets with none. It follows while the

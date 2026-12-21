@@ -22,12 +22,19 @@ internal sealed class PlayedRunner(HubConnection connection)
     /// <summary>What it does with a command before it answers, as a runner that fetches the images of a message.</summary>
     public Func<RunCommand, Task>? WhenTold { get; set; }
 
+    /// <summary>Whether it says that it sends diffs, as a runner does since it can; an older one does not.</summary>
+    public bool SendsDiffs { get; set; } = true;
+
+    /// <summary>What a run changed, as the runner read it from git.</summary>
+    public Task DiffAsync(string run, RunDiff diff) => connection.SendAsync(RunnerProtocol.Diff, run, RunnerProtocol.Write(diff));
+
     public Task HelloAsync(params string[] runs) => connection.SendAsync(RunnerProtocol.Hello, RunnerProtocol.Write(new RunnerHello
     {
         Machine = "alex-laptop",
         Version = "1.2.3",
         Repositories = [new ServedRepository { Name = "shop", Remote = Remotes.Normal("https://github.com/team/shop.git") }],
         Runs = [.. runs],
+        Diffs = SendsDiffs,
     }));
 
     public Task RunAsync(string id, RunStatus status, RunPrompt? prompt = null, Action<RunReport>? more = null)

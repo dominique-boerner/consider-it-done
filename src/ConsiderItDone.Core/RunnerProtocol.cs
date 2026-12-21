@@ -31,6 +31,12 @@ public static class RunnerProtocol
     /// </summary>
     public const string Journal = "Journal";
 
+    /// <summary>
+    /// Runner to server, for a run that is watched: what the run changed against the commit it
+    /// started from, as a <see cref="RunDiff"/>, whenever that changed since it was sent last.
+    /// </summary>
+    public const string Diff = "Diff";
+
     // What the server says.
     /// <summary>The tasks assigned to the developer of the runner, a list of <see cref="QueueTask"/>: it takes and starts them.</summary>
     public const string Assigned = "Assigned";
@@ -75,6 +81,9 @@ public sealed class RunnerHello
 
     /// <summary>The runs the runner reports, by their ids: what the server knew beyond these is gone from the machine.</summary>
     public List<string> Runs { get; set; } = [];
+
+    /// <summary>Whether the runner sends the diff of a run that is watched: one older than that does not, and the page says so.</summary>
+    public bool Diffs { get; set; }
 }
 
 /// <summary>A repository on a developer's machine, as the server knows it.</summary>

@@ -23,6 +23,25 @@ public sealed class LooksTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task The_changes_of_a_run_show_beside_its_conversation_where_the_page_is_wide_and_in_its_place_where_it_is_narrow()
+    {
+        var css = (await _server.CreateClient().GetStringAsync("/app.css")).ReplaceLineEndings("\n");
+
+        // Wide: both, unless the changes are folded away.
+        Assert.Contains(".run-page[data-changes=\"off\"] .changes { display: none; }", css);
+        // Narrow: one of the two, and the button says where it leads.
+        var narrow = css[css.IndexOf("@media (max-width: 1199.98px) {\n    /* Narrow: one of the two at a time", StringComparison.Ordinal)..];
+        narrow = narrow[..narrow.IndexOf("\n}", StringComparison.Ordinal)];
+        Assert.Contains(".run-page[data-changes=\"\"] .changes { display: none; }", narrow);
+        Assert.Contains(".run-page[data-changes=\"on\"] .talk-side { display: none; }", narrow);
+        Assert.Contains(".run-page[data-changes=\"on\"] #changes-toggle .to-talk { display: inline; }", narrow);
+        // Added and removed lines have their ground from the colours of both looks, and nothing wraps.
+        Assert.Contains(".changes .lines .l.add { background: color-mix(in srgb, var(--success) 16%, transparent); }", css);
+        Assert.Contains(".changes .lines .l.del { background: color-mix(in srgb, var(--danger) 15%, transparent); }", css);
+        Assert.Contains("white-space: pre;", css[css.IndexOf(".changes .lines .l {", StringComparison.Ordinal)..]);
+    }
+
     public void Dispose()
     {
         _server.Dispose();

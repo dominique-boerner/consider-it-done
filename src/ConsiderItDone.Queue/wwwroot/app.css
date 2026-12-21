@@ -412,6 +412,58 @@ footer .attached { padding: 0 0 8px; }
 
 /* ---- A run: its head ---------------------------------------------------------------------------- */
 .run-page { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+
+/* The conversation and, beside it or in its place, what the run changed. */
+.sides { flex: 1; min-height: 0; display: flex; }
+.talk-side { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.changes { position: relative; flex: none; width: var(--changes, 46%); min-width: 320px; max-width: 72%; min-height: 0; overflow: auto; border-left: 1px solid var(--border);
+    background: color-mix(in srgb, var(--page) 92%, transparent); padding: 0 0 24px; }
+.changes .split { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 3; touch-action: none; }
+.changes .split:hover, .changes .split:focus-visible, .dragging .changes .split { background: color-mix(in srgb, var(--accent) 45%, transparent); outline: none; }
+.dragging, .dragging * { cursor: col-resize !important; user-select: none; }
+.changes .none, .changes .left { padding: 18px 20px 0; font-size: 13.5px; }
+.changes .left { padding-top: 0; padding-bottom: 6px; }
+.changes .sum { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: 10px; padding: 14px 20px 12px; background: var(--page); border-bottom: 1px solid var(--border); }
+.changes .sum h2 { font-size: 13.5px; font-weight: 600; margin-right: auto; }
+.changes .plus, #changes-toggle .plus { color: var(--success); font: 12.5px var(--mono); }
+.changes .minus { color: var(--danger); font: 12.5px var(--mono); }
+.changes .files { display: grid; gap: 10px; padding: 12px 14px 0; }
+.changes .file { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--card); overflow: hidden; }
+.changes .file h3 { margin: 0; font-size: inherit; font-weight: inherit; }
+.changes .file h3 button { width: 100%; display: flex; align-items: baseline; gap: 9px; padding: 8px 12px; text-align: left; font: 12.5px var(--mono); color: var(--text); border-radius: 0; }
+.changes .file h3 button:hover { background: var(--hover); }
+.changes .file .chevron::before { content: "\E013"; font: 10px/1 CidIcons; color: var(--muted); display: inline-block; transition: transform 0.12s; }
+.changes .file h3 button[aria-expanded="true"] .chevron::before { transform: rotate(90deg); }
+.changes .file .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; margin-right: auto; }
+.changes .file .kind { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--sans, inherit); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; }
+.changes .file.added .kind { color: var(--success); }
+.changes .file.removed .kind { color: var(--danger); }
+.changes .file .fresh { flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.changes .file .in { border-top: 1px solid var(--border); }
+.changes .file .why { padding: 10px 14px; font-size: 13px; }
+.changes .lines { display: grid; grid-template-columns: auto auto minmax(0, 1fr); font: 12px/20px var(--mono); }
+.changes .lines .n { white-space: pre; padding: 0 8px; min-width: 2.2em; text-align: right; color: var(--muted); font: inherit; user-select: none; background: color-mix(in srgb, var(--page) 60%, var(--card)); }
+.changes .lines .n + .n { border-right: 1px solid var(--border); }
+.changes .lines .code { overflow-x: auto; min-width: 0; }
+.changes .lines .code > div { display: inline-block; min-width: 100%; }
+.changes .lines .l { display: block; height: 20px; white-space: pre; padding: 0 12px 0 8px; tab-size: 4; }
+.changes .lines .l.add { background: color-mix(in srgb, var(--success) 16%, transparent); }
+.changes .lines .l.del { background: color-mix(in srgb, var(--danger) 15%, transparent); }
+.changes .lines .l.stretch { color: var(--muted); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.changes .lines .l.note { color: var(--muted); font-style: italic; }
+#changes-toggle { flex: none; white-space: nowrap; }
+#changes-toggle .to-talk { display: none; }
+/* Wide: both show, unless the changes are folded away. Until the browser said what it keeps, they show. */
+.run-page[data-changes="off"] .changes { display: none; }
+@media (max-width: 1199.98px) {
+    /* Narrow: one of the two at a time; the conversation until the button is pressed. */
+    .run-page[data-changes=""] .changes { display: none; }
+    .run-page[data-changes="on"] .talk-side { display: none; }
+    .run-page[data-changes="on"] #changes-toggle .to-changes { display: none; }
+    .run-page[data-changes="on"] #changes-toggle .to-talk { display: inline; }
+    .changes { width: 100%; max-width: none; min-width: 0; border-left: 0; }
+    .changes .split { display: none; }
+}
 .head { border-bottom: 1px solid var(--border); padding: 20px 32px 18px; background: color-mix(in srgb, var(--page) 86%, transparent); }
 .head > * { max-width: 876px; margin-left: auto; margin-right: auto; }
 .head .names { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }

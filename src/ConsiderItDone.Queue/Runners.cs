@@ -59,6 +59,24 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, Statis
         }
     }
 
+    /// <summary>What a run changed, as the runner sent it last; null until it did. Kept with the runner's connection alone, and gone with it.</summary>
+    public RunDiff? DiffOf(string person, string runId)
+    {
+        lock (_gate)
+        {
+            return _runners.TryGetValue(person, out var runner) ? runner.Diffs.GetValueOrDefault(runId) : null;
+        }
+    }
+
+    /// <summary>Whether the runner of a developer sends diffs at all: one older than that does not.</summary>
+    public bool SendsDiffs(string person)
+    {
+        lock (_gate)
+        {
+            return _runners.TryGetValue(person, out var runner) && runner.Hello.Diffs;
+        }
+    }
+
     // ---- What a runner says -------------------------------------------------------------------
 
     internal void Connected(Person person, string connection)
@@ -83,6 +101,8 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, Statis
         {
             if (!_runners.TryGetValue(person.Id, out var runner) || runner.Connection != connection) return;
             runner.Connection = null;
+            // The code is on the machine: what it changed is known only while it is there.
+            runner.Diffs.Clear();
             // What its runs asked cannot be answered now, and is asked anew when it is back.
             foreach (var run in runner.Runs.Values) run.Active = false;
         }
@@ -103,6 +123,7 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, Statis
                 runner.Runs.Remove(gone);
                 runner.Chats.Remove(gone);
                 runner.Journals.Remove(gone);
+                runner.Diffs.Remove(gone);
             }
         }
 
@@ -152,6 +173,17 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, Statis
         {
             if (!Current(person, connection, out var runner)) return;
             runner.Journals[runId] = entries;
+        }
+
+        Changed?.Invoke(person.Id);
+    }
+
+    internal void Diff(Person person, string connection, string runId, RunDiff diff)
+    {
+        lock (_gate)
+        {
+            if (!Current(person, connection, out var runner)) return;
+            runner.Diffs[runId] = diff;
         }
 
         Changed?.Invoke(person.Id);
@@ -212,6 +244,7 @@ public sealed class Runners(IHubContext<RunnerHub> hub, QueueStore store, Statis
         public Dictionary<string, RunReport> Runs { get; } = [];
         public Dictionary<string, List<ChatEntry>> Chats { get; } = [];
         public Dictionary<string, IReadOnlyList<JournalEntry>> Journals { get; } = [];
+        public Dictionary<string, RunDiff> Diffs { get; } = [];
     }
 }
 
@@ -255,6 +288,11 @@ public sealed class RunnerHub(Runners runners) : Hub
     public void Journal(string runId, string json)
     {
         if (Person is { } person && RunnerProtocol.Read<List<JournalEntry>>(json) is { } entries) runners.Journal(person, Context.ConnectionId, runId, entries);
+    }
+
+    public void Diff(string runId, string json)
+    {
+        if (Person is { } person && RunnerProtocol.Read<RunDiff>(json) is { } diff) runners.Diff(person, Context.ConnectionId, runId, diff);
     }
 
     public async Task Chat(string runId, int from, string json)
