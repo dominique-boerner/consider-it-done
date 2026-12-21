@@ -43,6 +43,15 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
+    public async Task The_lines_added_and_removed_of_the_week_stay_on_one_line_and_shrink_with_their_card()
+    {
+        var css = (await _server.CreateClient().GetStringAsync("/app.css")).ReplaceLineEndings("\n");
+
+        Assert.Contains(".figures .card { container-type: inline-size; }", css);
+        Assert.Contains(".figures #week-lines { white-space: nowrap; font-size: clamp(13px, calc(100cqi / (var(--chars, 11) * 0.58)), 25px);", css);
+    }
+
+    [Fact]
     public void No_page_asks_for_a_culture_by_its_name_as_the_server_runs_without_the_cultures_of_the_system()
     {
         // The server and cid are built with InvariantGlobalization: there CultureInfo.GetCultureInfo("en-US") throws, and

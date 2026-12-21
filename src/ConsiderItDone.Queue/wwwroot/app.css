@@ -280,6 +280,9 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .figures .card { padding: 18px 20px 20px; min-height: 124px; }
 .figures dt { font-size: 14px; color: var(--soft); }
 .figures dd { margin: 8px 0 0; font-size: 25px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; }
+/* Lines added and removed stay on one line: as large as the other figures while they fit, and smaller by what they are longer than their card. */
+.figures .card { container-type: inline-size; }
+.figures #week-lines { white-space: nowrap; font-size: clamp(13px, calc(100cqi / (var(--chars, 11) * 0.58)), 25px); line-height: 30px; }
 .figures dd.sub { margin-top: 10px; font-size: 14px; font-weight: 400; letter-spacing: 0; line-height: 1.55; color: var(--soft); }
 .figures .added { color: var(--success); }
 .figures .removed { color: var(--chart-b); }
@@ -575,6 +578,9 @@ footer .attached { padding: 0 0 8px; }
 .prompt .part ul, .prompt .part ol { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
 .prompt .more summary { cursor: pointer; color: var(--muted); border-radius: 6px; font-size: 13.5px; }
 .prompt .acts, .foot .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+/* The question before a task is started anew, in the place of the buttons. */
+.acts .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 100%; }
+.acts .confirm p { flex: 1 1 100%; margin: 0 0 2px; font-size: 14px; color: var(--soft); max-width: 62ch; }
 .prompt textarea, .prompt input[type=text] { background: var(--page); font-size: 14px; }
 .question-set { border: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .question-set legend { font-weight: 600; padding: 0; }

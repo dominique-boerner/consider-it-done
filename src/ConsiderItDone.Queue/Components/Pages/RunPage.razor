@@ -4,6 +4,7 @@
 @inherits LivePage
 @inject TaskImages Images
 @inject IJSRuntime Script
+@inject NavigationManager Navigation
 
 <PageTitle>@(_run is null ? "Run" : RunLines.Title(_run.State)) · cid</PageTitle>
 
@@ -102,13 +103,24 @@
                                         {
                                             <a class="button primary" id="ended-pr" href="@open" target="_blank" rel="noopener noreferrer">Open @(RunLines.PullRequestName(open)?.Split(' ')[0] ?? "PR")</a>
                                         }
-                                        @foreach (var (verb, name, kind) in Acts(run))
+                                        @if (_confirming)
                                         {
-                                            <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => DoAsync(verb)">@name</button>
+                                            @Confirm(run)
+                                        }
+                                        else
+                                        {
+                                            @foreach (var (verb, name, kind) in Acts(run))
+                                            {
+                                                <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => ActAsync(verb)">@name</button>
+                                            }
                                         }
                                     </div>
                                 }
                             </section>
+                        }
+                        @if (_before is not null)
+                        {
+                            <p id="run-starting" class="muted" role="status">The new run starts: this page goes to it once your machine has it.</p>
                         }
                         @if (_said.Length > 0)
                         {
@@ -121,9 +133,16 @@
                     @if (outcome is null && Acts(run).Any())
                     {
                         <div class="acts" id="run-acts">
-                            @foreach (var (verb, name, kind) in Acts(run))
+                            @if (_confirming)
                             {
-                                <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => DoAsync(verb)">@name</button>
+                                @Confirm(run)
+                            }
+                            else
+                            {
+                                @foreach (var (verb, name, kind) in Acts(run))
+                                {
+                                    <button type="button" class="@kind" id="@($"do-{verb}")" disabled="@_busy" @onclick="() => ActAsync(verb)">@name</button>
+                                }
                             }
                         </div>
                     }
@@ -259,8 +278,71 @@
         }
     }
 
+    // ---- Starting anew ------------------------------------------------------------------------
+    // "Start anew" begins a whole new run of the task, with its own branch and its own analysis, and
+    // costs what a run costs: it asks first, and then the page goes to the new run, so that nobody
+    // presses it twice because nothing seemed to happen.
+
+    private bool _confirming;
+    private bool _focus;
+    private ElementReference _cancel;
+
+    /// <summary>The runs the machine had when a new one was asked for, and the task it is of: the page waits for one that is not among them.</summary>
+    private HashSet<string>? _before;
+    private string _anew = "";
+
+    private RenderFragment Confirm(RunReport run) => @<div class="confirm" id="anew-confirm" role="group" aria-labelledby="anew-asks">
+        <p id="anew-asks">Start this task anew as a run of its own? It begins again with the analysis, on a new branch; this run stays as it is.@(Acts(run).Any(act => act.Verb == RunCommand.Resume) ? " To go on where it stopped, use Resume instead." : "")</p>
+        <button type="button" class="primary" id="anew-yes" disabled="@_busy" @onclick="StartAnewAsync">Start a new run</button>
+        <button type="button" id="anew-no" @ref="_cancel" @onclick="() => _confirming = false">Cancel</button>
+    </div>;
+
+    private async Task ActAsync(string verb)
+    {
+        if (verb != RunCommand.Retry)
+        {
+            await DoAsync(verb);
+            return;
+        }
+
+        // Asked first; the focus goes to "Cancel", so that a second press of the key does not start it.
+        (_confirming, _focus) = (true, true);
+    }
+
+    private async Task StartAnewAsync()
+    {
+        if (_run is not { } run || _busy) return;
+        _confirming = false;
+        var before = View.Runs.Select(known => known.State.Id).ToHashSet();
+        if (!await DoAsync(RunCommand.Retry)) return;
+        (_before, _anew) = (before, run.State.Task);
+        Follow();
+    }
+
+    /// <summary>Goes to the run that was started anew, once the machine says it has it.</summary>
+    private void Follow()
+    {
+        if (_before is not { } before) return;
+        if (View.Runs.Where(run => !before.Contains(run.State.Id) && run.State.Task == _anew).OrderByDescending(run => run.State.CreatedAt).FirstOrDefault() is not { } started) return;
+        _before = null;
+        Navigation.NavigateTo($"/runs/{Uri.EscapeDataString(started.State.Id)}");
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_focus)
+        {
+            _focus = false;
+            try
+            {
+                await _cancel.FocusAsync();
+            }
+            catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+            {
+                // The question is there all the same.
+            }
+        }
+
         if (!firstRender) return;
         try
         {
@@ -334,6 +416,7 @@
         if (_watched is not null && _watched != Id)
         {
             (_text, _said) = ("", "");
+            (_confirming, _before) = (false, null);
             _attaching.Take()?.Dispose();
         }
         if (Me is not null) Read();
@@ -348,6 +431,7 @@
         _journal = Runners.JournalOf(me.Id, Id);
         _diff = Runners.DiffOf(me.Id, Id);
         _sendsDiffs = Runners.SendsDiffs(me.Id);
+        Follow();
 
         // Asked for once per run that is looked at, and again when the machine comes back without it.
         if (_run is not null && View.Connected && (_watched != Id || _chat is null))

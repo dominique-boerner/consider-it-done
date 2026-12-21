@@ -27,7 +27,7 @@
 
             <dl class="figures" id="week">
                 <div class="card"><dt>Runs</dt><dd id="week-runs">@week.Runs</dd><dd class="sub">this week</dd></div>
-                <div class="card"><dt>Code written</dt><dd id="week-lines"><span class="added">+@Number(week.LinesAdded)</span> <span class="removed">−@Number(week.LinesRemoved)</span></dd><dd class="sub">lines this week</dd></div>
+                <div class="card"><dt>Code written</dt><dd id="week-lines" style="--chars: @($"+{Number(week.LinesAdded)} −{Number(week.LinesRemoved)}".Length)"><span class="added">+@Number(week.LinesAdded)</span> <span class="removed">−@Number(week.LinesRemoved)</span></dd><dd class="sub">lines this week</dd></div>
                 <div class="card"><dt>No correction</dt><dd id="week-held">@week.NoCorrection of @week.Counted</dd><dd class="sub">@(Summary.Share(week.NoCorrection, week.Counted) is { } share ? $"{share}% of ended runs" : "no run ended yet")</dd></div>
                 <div class="card"><dt>Review findings</dt><dd id="week-findings">@week.Findings</dd><dd class="sub">@week.Blocking blocking, @week.Minor minor, in @week.ReviewRounds @(week.ReviewRounds == 1 ? "round" : "rounds")</dd></div>
             </dl>
