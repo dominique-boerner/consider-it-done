@@ -3956,7 +3956,8 @@ public sealed class WidgetTests : IDisposable
         var retried = page.Runs.Single(run => run.Id != state.Id);
         Assert.Equal(("t1", "Test"), (_store.Load(retried.Id)!.Queue!.TaskId, _store.Load(retried.Id)!.Queue!.TakenBy));
         await Headless.Until(() => _store.Load(state.Id)!.Queue is null, "the failed run to let go of the task");
-        Assert.Null(failed.State.Queue);
+        // The page reads the run anew a moment after it was written.
+        await Headless.Until(() => failed.State.Queue is null, "the page to show that the failed run let go of the task");
 
         // What it left open is another task, not the one of the queue.
         await Open(page, run => run.Id == state.Id, "the failed run");
