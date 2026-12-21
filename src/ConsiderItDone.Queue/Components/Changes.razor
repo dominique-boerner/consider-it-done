@@ -84,7 +84,8 @@
 </aside>
 
 @code {
-    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+    // The invariant culture, which groups by a comma: the server runs without the cultures of the system (InvariantGlobalization), where a named one cannot be had.
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.InvariantCulture;
 
     /// <summary>How many files are open when the column is first shown.</summary>
     public const int OpenAtFirst = 10;
