@@ -3,6 +3,9 @@
   "mutation_build": "dotnet build {module} -v q -nologo",
   "mutation_test": "dotnet test {module} --no-build --nologo --filter FullyQualifiedName~{test} -- RunConfiguration.TreatNoTestsAsError=true",
   "test_command": "dotnet test --configuration Release",
+  "test_failed": "\\]\\s+([\\w.+]+)(?:\\(.*\\))? \\[FAIL\\]",
+  "test_again": "dotnet test --configuration Release --filter \"FullyQualifiedName~{tests}\"",
+  "test_again_join": "|FullyQualifiedName~",
   "security_commands": [
     "dotnet list package --vulnerable --include-transitive"
   ]
