@@ -1,0 +1,199 @@
+@* What a run changed, file by file, as its machine sent it: the column beside the conversation of a run. *@
+<aside class="changes" id="changes" aria-label="Changes of the run">
+    <div class="split" id="changes-split" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the changes: drag, or use the arrow keys"></div>
+    @if (Diff is not { } diff)
+    {
+        <p class="muted none" id="changes-none">@(!Connected ? "Your machine is not connected: the changes show once it is."
+            : Sent ? "Fetching the changes from your machine …"
+            : "Your cid is older than this page: install it anew to see the changes.")</p>
+    }
+    else if (diff.Files.Count == 0)
+    {
+        <p class="muted none" id="changes-none">No changes yet.</p>
+    }
+    else
+    {
+        <header class="sum">
+            <h2>@Files(diff.Files.Count)</h2>
+            <span class="plus">+@diff.Added.ToString("N0", Us)</span>
+            <span class="minus">−@diff.Removed.ToString("N0", Us)</span>
+        </header>
+        @if (LeftOut(diff) is { } left)
+        {
+            <p class="muted left" id="changes-left">@left</p>
+        }
+        <div class="files">
+            @for (var index = 0; index < diff.Files.Count; index++)
+            {
+                var file = diff.Files[index];
+                var number = index;
+                var open = _open.GetValueOrDefault(file.Path);
+                <section class="file @file.Kind" @key="file.Path" @onpointerenter="() => Seen(file.Path)">
+                    <h3>
+                        <button type="button" class="bare" id="@($"file-{number}")" aria-expanded="@(open ? "true" : "false")" aria-controls="@($"file-{number}-lines")"
+                                @onclick="() => Toggle(file.Path)">
+                            <span class="chevron" aria-hidden="true"></span>
+                            @* Cut at its beginning where it is too long, so that the name of the file stays; the bdi keeps a path that begins with a dot in its order. *@
+                            <span class="path" title="@file.Path"><bdi>@file.Path</bdi></span>
+                            @if (file.Kind != DiffFile.WasChanged)
+                            {
+                                <span class="kind">@(file.Kind == DiffFile.WasRenamed && file.Before is { } before ? $"renamed from {before}" : file.Kind)</span>
+                            }
+                            @if (_fresh.Contains(file.Path))
+                            {
+                                <span class="fresh" title="Changed since you looked"><span class="sr">Changed since you looked</span></span>
+                            }
+                            <span class="plus">+@file.Added.ToString("N0", Us)</span>
+                            <span class="minus">−@file.Removed.ToString("N0", Us)</span>
+                        </button>
+                    </h3>
+                    @if (open)
+                    {
+                        <div class="in" id="@($"file-{number}-lines")">
+                            @if (file.LeftOut is { } why)
+                            {
+                                <p class="muted why">@why</p>
+                            }
+                            else if (file.Hunks.Count == 0)
+                            {
+                                <p class="muted why">@(file.Kind == DiffFile.WasRenamed ? "Renamed, with no line changed." : "No lines changed: an empty file, or only its mode.")</p>
+                            }
+                            else
+                            {
+                                var rows = Rows(file);
+                                <div class="lines">
+                                    @* Not a pre, which drops a line break at its beginning: the first row has no number. *@
+                                    <div class="n" aria-hidden="true">@string.Join('\n', rows.Select(row => row.Old))</div>
+                                    <div class="n" aria-hidden="true">@string.Join('\n', rows.Select(row => row.New))</div>
+                                    <div class="code" tabindex="0" role="group" aria-label="@($"Lines of {file.Path}")">
+                                        <div>
+                                            @foreach (var row in rows)
+                                            {
+                                                <span class="l @row.Kind">@row.Text</span>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </section>
+            }
+        </div>
+    }
+</aside>
+
+@code {
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+
+    /// <summary>How many files are open when the column is first shown.</summary>
+    public const int OpenAtFirst = 10;
+
+    /// <summary>What the run changed; null until its machine sent it.</summary>
+    [Parameter] public RunDiff? Diff { get; set; }
+
+    /// <summary>Whether the machine is connected.</summary>
+    [Parameter] public bool Connected { get; set; }
+
+    /// <summary>Whether the runner of the machine sends diffs at all: an older one does not.</summary>
+    [Parameter] public bool Sent { get; set; }
+
+    private readonly Dictionary<string, bool> _open = [];
+    private readonly Dictionary<string, int> _known = [];
+    private readonly HashSet<string> _fresh = [];
+    private bool _first = true;
+
+    public static string Files(int count) => count == 1 ? "1 file" : $"{count.ToString("N0", Us)} files";
+
+    /// <summary>What a head of the page says of a diff: "12 files +340 −58".</summary>
+    public static string Sum(RunDiff diff) => $"{Files(diff.Files.Count)} +{diff.Added.ToString("N0", Us)} −{diff.Removed.ToString("N0", Us)}";
+
+    private static string? LeftOut(RunDiff diff) => diff.Files.Count(file => file.LeftOut is not null) switch
+    {
+        0 => null,
+        1 => "The lines of 1 file are not shown: it says why.",
+        var count => $"The lines of {count} files are not shown: each says why.",
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (Diff is not { } diff) return;
+        for (var index = 0; index < diff.Files.Count; index++)
+        {
+            var file = diff.Files[index];
+            var mark = Mark(file);
+            if (!_known.TryGetValue(file.Path, out var known))
+            {
+                _open[file.Path] = index < OpenAtFirst && _open.Count(pair => pair.Value) < OpenAtFirst;
+                // What is there when the column is first shown is not news; what comes later is.
+                if (!_first) _fresh.Add(file.Path);
+            }
+            else if (known != mark) _fresh.Add(file.Path);
+
+            _known[file.Path] = mark;
+        }
+
+        var there = diff.Files.Select(file => file.Path).ToHashSet();
+        foreach (var gone in _known.Keys.Where(path => !there.Contains(path)).ToList())
+        {
+            _known.Remove(gone);
+            _open.Remove(gone);
+            _fresh.Remove(gone);
+        }
+
+        _first = false;
+    }
+
+    private void Toggle(string path)
+    {
+        _open[path] = !_open.GetValueOrDefault(path);
+        _fresh.Remove(path);
+    }
+
+    private void Seen(string path) => _fresh.Remove(path);
+
+    /// <summary>A number that changes with the lines of a file.</summary>
+    private static int Mark(DiffFile file)
+    {
+        var mark = new HashCode();
+        mark.Add(file.Kind);
+        mark.Add(file.Added);
+        mark.Add(file.Removed);
+        mark.Add(file.LeftOut);
+        foreach (var hunk in file.Hunks)
+        {
+            mark.Add(hunk.OldStart);
+            mark.Add(hunk.NewStart);
+            foreach (var line in hunk.Lines) mark.Add(line);
+        }
+
+        return mark.ToHashCode();
+    }
+
+    private sealed record Row(string Old, string New, string Kind, string Text);
+
+    /// <summary>The lines of a file with their numbers before and after: "+" before an added line, "−" before a removed one.</summary>
+    private static List<Row> Rows(DiffFile file)
+    {
+        var rows = new List<Row>();
+        foreach (var hunk in file.Hunks)
+        {
+            var (old, @new) = (hunk.OldStart, hunk.NewStart);
+            rows.Add(new Row("", "", "stretch", hunk.In.Length > 0 ? $"@@ {hunk.In}" : "@@"));
+            foreach (var line in hunk.Lines)
+            {
+                if (line.Length == 0) continue;
+                var text = line[1..];
+                switch (line[0])
+                {
+                    case '+': rows.Add(new Row("", (@new++).ToString(), "add", "+ " + text)); break;
+                    case '-': rows.Add(new Row((old++).ToString(), "", "del", "− " + text)); break;
+                    case '\\': rows.Add(new Row("", "", "note", "  " + text.Trim())); break;
+                    default: rows.Add(new Row((old++).ToString(), (@new++).ToString(), "ctx", "  " + text)); break;
+                }
+            }
+        }
+
+        return rows;
+    }
+}

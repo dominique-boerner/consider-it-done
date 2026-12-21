@@ -24,7 +24,7 @@
         {
             var state = run.State;
             var outcome = Talk.OutcomeOf(run, _chat ?? [], _journal);
-            <div class="run-page">
+            <div class="run-page" data-changes="@_changes">
                 <header class="head">
                     <div class="names">
                         <div>
@@ -34,6 +34,10 @@
                             </p>
                             <span class="sr status-@state.Status.ToString().ToLowerInvariant()" id="run-state">@RunLines.Line(run)</span>
                         </div>
+                        <button type="button" class="quiet" id="changes-toggle" aria-controls="changes" aria-pressed="@(_changes == "on" ? "true" : _changes == "off" ? "false" : null)" @onclick="ToggleChangesAsync">
+                            <span class="to-changes">Changes@(_diff is { Files.Count: > 0 } changed ? $" · {Changes.Sum(changed)}" : "")</span>
+                            <span class="to-talk">Conversation</span>
+                        </button>
                         @if (RunLines.Link(state.PrUrl) is { } pr)
                         {
                             <a class="button primary" id="open-pr" href="@pr" target="_blank" rel="noopener noreferrer">Open @RunLines.PullRequestName(pr)</a>
@@ -42,6 +46,8 @@
                     <StageLine State="state" Still="@(!run.Active && run.Hosted)" />
                 </header>
 
+                <div class="sides">
+                <div class="talk-side">
                 <div class="scroll" id="scroll">
                     @if (_chat is null)
                     {
@@ -138,6 +144,9 @@
                                 disabled="@(_busy || !CanSay(run) || _text.Trim().Length == 0)" @onclick="SayAsync"><span class="icon" aria-hidden="true">@RunLines.Send</span></button>
                     </div>
                 </footer>
+                </div>
+                <Changes Diff="_diff" Connected="View.Connected" Sent="_sendsDiffs" />
+                </div>
             </div>
         }
     </Shell>
@@ -149,6 +158,11 @@
     private RunReport? _run;
     private IReadOnlyList<ChatEntry>? _chat;
     private IReadOnlyList<JournalEntry> _journal = [];
+    private RunDiff? _diff;
+    private bool _sendsDiffs;
+
+    /// <summary>Whether the changes show: "on", "off", or "" until the browser said what it keeps: then they show where the page is wide.</summary>
+    private string _changes = "";
     private string? _watched;
     private string _text = "";
     private string _said = "";
@@ -245,6 +259,38 @@
         }
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            // What the browser keeps; without it the changes show beside the conversation where the page is wide, and in its place on a click where it is narrow.
+            if (await Script.InvokeAsync<string?>("cid.changes.state") is { } kept && kept is "on" or "off")
+            {
+                _changes = kept;
+                StateHasChanged();
+            }
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            // A page that is prerendered or gone: the stylesheet decides by the width.
+        }
+    }
+
+    private async Task ToggleChangesAsync()
+    {
+        try
+        {
+            var now = _changes.Length > 0 ? _changes : await Script.InvokeAsync<string?>("cid.changes.state") ?? "off";
+            _changes = now == "on" ? "off" : "on";
+            await Script.InvokeVoidAsync("cid.changes.keep", _changes == "on");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            _changes = _changes == "on" ? "off" : "on";
+        }
+    }
+
     /// <summary>The images of the message that is being written.</summary>
     private Attaching _attaching = default!;
 
@@ -300,6 +346,8 @@
         _run = View.Runs.FirstOrDefault(run => run.State.Id == Id);
         _chat = Runners.ChatOf(me.Id, Id);
         _journal = Runners.JournalOf(me.Id, Id);
+        _diff = Runners.DiffOf(me.Id, Id);
+        _sendsDiffs = Runners.SendsDiffs(me.Id);
 
         // Asked for once per run that is looked at, and again when the machine comes back without it.
         if (_run is not null && View.Connected && (_watched != Id || _chat is null))

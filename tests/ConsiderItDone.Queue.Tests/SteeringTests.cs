@@ -31,6 +31,7 @@ public sealed class SteeringTests : IAsyncDisposable
     }
 
     private static readonly Person Alex = TestSignIn.Person(TestSignIn.Alex);
+    private static readonly Person Kim = TestSignIn.Person(TestSignIn.Kim);
 
     private Runners Runners => _server.Services.GetRequiredService<Runners>();
 
@@ -65,15 +66,16 @@ public sealed class SteeringTests : IAsyncDisposable
 
     private IRenderedComponent<RunPage> Page(BunitContext pages) => pages.Render<RunPage>(parameters => parameters.Add(run => run.Id, "run-1"));
 
-    private BunitContext Pages()
+    private BunitContext Pages(Person? person = null)
     {
+        person ??= Alex;
         var pages = new BunitContext();
         pages.JSInterop.Mode = JSRuntimeMode.Loose;
         pages.Services.AddSingleton(Runners);
         pages.Services.AddSingleton(_server.Services.GetRequiredService<QueueStore>());
         pages.Services.AddSingleton(_server.Services.GetRequiredService<TaskImages>());
         pages.Services.AddSingleton(TimeProvider.System);
-        pages.AddAuthorization().SetAuthorized(Alex.Name).SetClaims(SignIn.Principal(Alex).Claims.ToArray());
+        pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(SignIn.Principal(person).Claims.ToArray());
         return pages;
     }
 
@@ -293,6 +295,164 @@ public sealed class SteeringTests : IAsyncDisposable
         Assert.Equal("One more thing.", page.Find("#say").GetAttribute("value"));
         var messages = Path.Combine(_root, "queue", "images", "messages");
         await Waiting.UntilAsync(() => !Directory.Exists(messages) || Directory.GetDirectories(messages).Length == 0, "the images of the refused message to go");
+    }
+
+    private static DiffFile Changed(string path, string kind, int added, int removed, params DiffHunk[] hunks) =>
+        new() { Path = path, Kind = kind, Added = added, Removed = removed, Hunks = [.. hunks] };
+
+    private static DiffHunk Stretch(int old, int @new, params string[] lines) => new() { OldStart = old, NewStart = @new, Lines = [.. lines] };
+
+    private static RunDiff Summed(params DiffFile[] files) => new() { Files = [.. files], Added = files.Sum(file => file.Added), Removed = files.Sum(file => file.Removed) };
+
+    private async Task<IRenderedComponent<RunPage>> WithDiffAsync(PlayedRunner runner, BunitContext pages, RunDiff diff)
+    {
+        await runner.DiffAsync("run-1", diff);
+        await Waiting.UntilAsync(() => Runners.DiffOf(Alex.Id, "run-1") is not null, "the diff of the run to reach the server");
+        return Page(pages);
+    }
+
+    [Fact]
+    public async Task The_changes_of_a_run_show_file_by_file_with_numbered_and_signed_lines_and_update_in_place()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        using var pages = Pages();
+        pages.JSInterop.Setup<string?>("cid.changes.state").SetResult("on");
+        var greeting = Changed("src/Greeting.cs", DiffFile.WasChanged, 2, 1, Stretch(10, 10, " class Greeting", "-    old();", "+    <script>alert(1)</script>", "+    added();", " }", "\\ No newline at end of file"));
+        greeting.Hunks[0].In = "namespace Shop";
+        var renamed = Changed("src/New.cs", DiffFile.WasRenamed, 0, 0);
+        renamed.Before = "src/Old.cs";
+        var page = await WithDiffAsync(runner, pages, Summed(Changed("README.md", DiffFile.WasAdded, 2, 0, Stretch(0, 1, "+# Shop", "+")), greeting, renamed));
+
+        // The button of the head says what there is, and the column its sum.
+        page.WaitForAssertion(() => Assert.Equal("on", page.Find(".run-page").GetAttribute("data-changes")));
+        var toggle = page.Find("#changes-toggle");
+        Assert.Equal(("Changes · 3 files +4 −1", "true", "changes"), (toggle.QuerySelector(".to-changes")!.TextContent, toggle.GetAttribute("aria-pressed"), toggle.GetAttribute("aria-controls")));
+        Assert.Equal("3 files +4 −1", string.Join(' ', page.FindAll("#changes .sum > *").Select(part => part.TextContent)));
+
+        // Three files in the order they came in, each a button that says whether it is open, with its path, what happened to it and its numbers.
+        var heads = page.FindAll("#changes .file h3 button");
+        Assert.Equal(["README.md added +2 −0", "src/Greeting.cs +2 −1", "src/New.cs renamed from src/Old.cs +0 −0"],
+            heads.Select(head => string.Join(' ', head.QuerySelectorAll(".path, .kind, .plus, .minus").Select(part => part.TextContent))));
+        Assert.All(heads, head => Assert.Equal(("true", "BUTTON"), (head.GetAttribute("aria-expanded"), head.TagName)));
+        Assert.Equal("file-1-lines", heads[1].GetAttribute("aria-controls"));
+        Assert.Empty(page.FindAll("#changes .fresh"));
+
+        // The lines: old and new numbers beside them, and a sign in front that tells added from removed without colour.
+        var lines = page.FindAll("#file-1-lines .l");
+        Assert.Equal(["stretch|@@ namespace Shop", "ctx|  class Greeting", "del|−     old();", "add|+     <script>alert(1)</script>", "add|+     added();", "ctx|  }", "note|  No newline at end of file"],
+            lines.Select(line => $"{line.ClassList.First(name => name != "l")}|{line.TextContent}"));
+        var numbers = page.FindAll("#file-1-lines .n");
+        Assert.Equal("\n10\n11\n\n\n12\n", numbers[0].TextContent);
+        Assert.Equal("\n10\n\n11\n12\n13\n", numbers[1].TextContent);
+        // What a file holds is text on the page, never markup.
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", page.Markup);
+        Assert.Empty(page.FindAll("#changes script"));
+        Assert.Equal("Renamed, with no line changed.", page.Find("#file-2-lines").TextContent.Trim());
+        // The lines scroll sideways by keyboard as well, and the line between the columns is moved by it.
+        Assert.Equal(("0", "Lines of src/Greeting.cs"), (page.Find("#file-1-lines .code").GetAttribute("tabindex"), page.Find("#file-1-lines .code").GetAttribute("aria-label")));
+        Assert.Equal(("separator", "0", "vertical"), (page.Find("#changes-split").GetAttribute("role"), page.Find("#changes-split").GetAttribute("tabindex"), page.Find("#changes-split").GetAttribute("aria-orientation")));
+
+        // The reader folds the first file away; then the run changes one file more and adds another.
+        Act(() => page.Find("#file-0").Click());
+        Assert.Equal("false", page.Find("#file-0").GetAttribute("aria-expanded"));
+        Assert.Empty(page.FindAll("#file-0-lines"));
+        greeting = Changed("src/Greeting.cs", DiffFile.WasChanged, 3, 1, greeting.Hunks[0], Stretch(40, 41, " end", "+more();"));
+        await runner.DiffAsync("run-1", Summed(Changed("README.md", DiffFile.WasAdded, 2, 0, Stretch(0, 1, "+# Shop", "+")), greeting, renamed, Changed("tests/GreetingTests.cs", DiffFile.WasAdded, 1, 0, Stretch(0, 1, "+test"))));
+
+        // Without a reload: the numbers, the new lines, and a mark at what changed since; what was folded stays folded.
+        page.WaitForAssertion(() => Assert.Equal("Changes · 4 files +6 −1", page.Find("#changes-toggle .to-changes").TextContent));
+        Assert.Equal("false", page.Find("#file-0").GetAttribute("aria-expanded"));
+        Assert.Equal("true", page.Find("#file-1").GetAttribute("aria-expanded"));
+        Assert.Contains(page.FindAll("#file-1-lines .l"), line => line.TextContent == "+ more();");
+        Assert.Equal(["src/Greeting.cs", "tests/GreetingTests.cs"], page.FindAll("#changes .file").Where(file => file.QuerySelector(".fresh") is not null).Select(file => file.QuerySelector(".path")!.TextContent));
+        Assert.Equal("Changed since you looked", page.Find("#file-1 .fresh").TextContent);
+
+        // Looked at, the mark goes: by folding it, or by the pointer coming to it.
+        Act(() => page.Find("#file-1").Click());
+        Assert.Null(page.Find("#file-1").QuerySelector(".fresh"));
+        Act(() => page.FindAll("#changes .file")[3].TriggerEvent("onpointerenter", new Microsoft.AspNetCore.Components.Web.PointerEventArgs()));
+        Assert.Empty(page.FindAll("#changes .fresh"));
+
+        // Folded away with the button of the head: kept in the browser, and said to those who do not see it.
+        Act(() => page.Find("#changes-toggle").Click());
+        Assert.Equal(("off", "false"), (page.Find(".run-page").GetAttribute("data-changes"), page.Find("#changes-toggle").GetAttribute("aria-pressed")));
+        Assert.Equal(false, Assert.Single(pages.JSInterop.Invocations, call => call.Identifier == "cid.changes.keep").Arguments[0]);
+        Act(() => page.Find("#changes-toggle").Click());
+        Assert.Equal("on", page.Find(".run-page").GetAttribute("data-changes"));
+        Assert.Equal("Conversation", page.Find("#changes-toggle .to-talk").TextContent);
+    }
+
+    [Fact]
+    public async Task Files_that_are_left_out_say_why_only_the_first_ten_are_open_and_no_other_developer_gets_any_of_it()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        using var pages = Pages();
+        var large = Changed("a-generated.txt", DiffFile.WasAdded, 2001, 0);
+        large.LeftOut = Diffs.TooLarge(2001);
+        var binary = Changed("b-logo.png", DiffFile.WasChanged, 0, 0);
+        binary.LeftOut = Diffs.Binary;
+        var rest = Enumerable.Range(1, 10).Select(number => Changed($"c-{number:00}.txt", DiffFile.WasChanged, 1, 0, Stretch(1, 1, "+x"))).ToArray();
+        var page = await WithDiffAsync(runner, pages, Summed([large, binary, .. rest]));
+
+        // Their numbers, and why their lines are not there; the column says that something is left out.
+        page.WaitForAssertion(() => Assert.Equal(12, page.FindAll("#changes .file").Count));
+        Assert.Equal("+2,001", page.Find("#file-0 .plus").TextContent);
+        Assert.Equal("Too large to show here: 2,001 changed lines. Look at it in the worktree or in the pull request.", page.Find("#file-0-lines .why").TextContent);
+        Assert.Equal("A binary file: its lines are not shown.", page.Find("#file-1-lines .why").TextContent);
+        Assert.Equal("The lines of 2 files are not shown: each says why.", page.Find("#changes-left").TextContent);
+        Assert.Equal("12 files", page.Find("#changes .sum h2").TextContent);
+
+        // The first ten are open, the others are opened by their button.
+        Assert.Equal(Enumerable.Repeat("true", 10).Concat(["false", "false"]), page.FindAll("#changes .file h3 button").Select(head => head.GetAttribute("aria-expanded")));
+        Act(() => page.Find("#file-11").Click());
+        Assert.Equal("+ x", page.Find("#file-11-lines .l.add").TextContent);
+
+        // Until the browser said what it keeps, the stylesheet decides by the width, and the button does not say more than it knows.
+        Assert.Equal(("", null), (page.Find(".run-page").GetAttribute("data-changes"), page.Find("#changes-toggle").GetAttribute("aria-pressed")));
+
+        // Another developer: neither the run nor what it changed, by the page or by what the page reads from.
+        Assert.Null(Runners.DiffOf(Kim.Id, "run-1"));
+        using var others = Pages(Kim);
+        var other = Page(others);
+        Assert.Equal("No such run", other.Find("h1").TextContent);
+        Assert.Empty(other.FindAll("#changes"));
+        Assert.Empty(other.FindAll("#changes-toggle"));
+        Assert.DoesNotContain("a-generated.txt", other.Markup);
+
+        // The code is on the machine: once it is gone, the server has nothing of it any more.
+        await runner.Connection.StopAsync();
+        await Waiting.UntilAsync(() => !Runners.Of(Alex.Id).Connected, "the runner to be gone");
+        Assert.Null(Runners.DiffOf(Alex.Id, "run-1"));
+        page.WaitForAssertion(() => Assert.Equal("Your machine is not connected: the changes show once it is.", page.Find("#changes-none").TextContent));
+    }
+
+    [Fact]
+    public async Task Without_changes_the_column_says_so_and_an_older_cid_is_told_to_be_installed_anew()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        using var pages = Pages();
+        var page = Page(pages);
+
+        // Asked for, not there yet.
+        Assert.Equal("Fetching the changes from your machine …", page.Find("#changes-none").TextContent);
+        Assert.Equal("Changes", page.Find("#changes-toggle .to-changes").TextContent);
+
+        await runner.DiffAsync("run-1", new RunDiff());
+        page.WaitForAssertion(() => Assert.Equal("No changes yet.", page.Find("#changes-none").TextContent));
+
+        // A runner from before it could: it says nothing of diffs.
+        runner.SendsDiffs = false;
+        await runner.HelloAsync("run-1");
+        await Waiting.UntilAsync(() => !Runners.SendsDiffs(Alex.Id), "the older runner to say hello");
+        await runner.Connection.StopAsync();
+        await Waiting.UntilAsync(() => !Runners.Of(Alex.Id).Connected, "the runner to be gone");
+        await runner.Connection.StartAsync();
+        await runner.HelloAsync("run-1");
+        await runner.RunAsync("run-1", RunStatus.Running);
+        await Waiting.UntilAsync(() => Runners.Of(Alex.Id) is { Connected: true, Runs.Count: > 0 }, "the older runner to be back");
+        using var later = Pages();
+        var old = Page(later);
+        Assert.Equal("Your cid is older than this page: install it anew to see the changes.", old.Find("#changes-none").TextContent);
     }
 
     [Fact]

@@ -57,6 +57,9 @@ public class RunnerHostTests : PipelineTestBase
 
         public int Journals(string id) => Of(RunnerProtocol.Journal).Count(got => (string)got[0]! == id);
 
+        /// <summary>Every diff of a run the server was sent, in their order.</summary>
+        public List<RunDiff> Diffs(string id) => [.. Of(RunnerProtocol.Diff).Where(got => (string)got[0]! == id).Select(got => RunnerProtocol.Read<RunDiff>((string)got[1]!)!)];
+
         private List<object?[]> Of(string method)
         {
             lock (_got) return [.. _got.Where(got => got.Method == method).Select(got => got.Arguments)];
@@ -262,6 +265,71 @@ public class RunnerHostTests : PipelineTestBase
         var questions = await AsksAsync(runner, state.Id, RunPrompt.Questions);
         Assert.Null(runner.Answer(Answered(questions, new[] { "hello" })));
         await AsksAsync(runner, state.Id, RunPrompt.Plan);
+    }
+
+    /// <summary>A clock the test sets.</summary>
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 21, 10, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task The_diff_of_a_run_is_sent_only_while_it_is_watched_only_when_it_changed_and_looked_for_every_five_seconds()
+    {
+        await WithRemoteAsync();
+        RunnerHost.Add(_store, _repo);
+        var clock = new Clock();
+        var runner = new RunnerHost(_store, _ => new FakeAgent { PassesAtOnce = true }, _server, "1.2.3", time: clock);
+        await runner.ConnectedAsync();
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        var asks = await AsksAsync(runner, state.Id, RunPrompt.Questions);
+        var worktree = asks.State.WorktreePath;
+        Assert.True(Directory.Exists(worktree));
+
+        // It says that it sends diffs, and sends none of a run nobody looks at.
+        Assert.True(_server.Hellos[^1].Diffs);
+        File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\n");
+        await runner.SyncAsync();
+        Assert.Empty(_server.Diffs(state.Id));
+
+        // Watched: sent at once, with the file git does not know yet.
+        runner.Watch(state.Id);
+        await runner.SyncAsync();
+        var first = Assert.Single(_server.Diffs(state.Id));
+        Assert.Contains(first.Files, file => file is { Path: "greeting.txt", Kind: DiffFile.WasAdded, Added: 1 } && file.Hunks[0].Lines[0] == "+hello");
+
+        // What changes is seen at the next look, which is five seconds on; not before.
+        File.WriteAllText(Path.Combine(worktree, "greeting.txt"), "hello\nworld\n");
+        clock.Now += RunnerHost.DiffEvery - TimeSpan.FromSeconds(1);
+        await runner.SyncAsync();
+        Assert.Single(_server.Diffs(state.Id));
+        clock.Now += TimeSpan.FromSeconds(1);
+        await runner.SyncAsync();
+        Assert.Equal(2, _server.Diffs(state.Id).Count);
+        Assert.Contains(_server.Diffs(state.Id)[^1].Files, file => file is { Path: "greeting.txt", Added: 2 });
+
+        // Looked at again without a change: nothing is sent.
+        clock.Now += RunnerHost.DiffEvery;
+        await runner.SyncAsync();
+        Assert.Equal(2, _server.Diffs(state.Id).Count);
+
+        // A large and a binary file come without their lines, and say why.
+        File.WriteAllText(Path.Combine(worktree, "generated.txt"), string.Concat(Enumerable.Range(1, Diffs.FileLines + 1).Select(number => $"line {number}\n")));
+        File.WriteAllBytes(Path.Combine(worktree, "logo.png"), [0x89, 0x50, 0x4E, 0x47, 0, 0, 1, 2]);
+        clock.Now += RunnerHost.DiffEvery;
+        await runner.SyncAsync();
+        var limited = _server.Diffs(state.Id)[^1];
+        Assert.Contains(limited.Files, file => file is { Path: "generated.txt", Hunks.Count: 0 } && file.Added == Diffs.FileLines + 1 && file.LeftOut == Diffs.TooLarge(file.Added));
+        Assert.Contains(limited.Files, file => file is { Path: "logo.png", Hunks.Count: 0, LeftOut: Diffs.Binary });
+        Assert.All(_server.Diffs(state.Id), diff => Assert.True(RunnerProtocol.Write(diff).Length < 2 * 1024 * 1024));
+
+        // The server lost what it had: watched anew, it is told all of it again.
+        var sent = _server.Diffs(state.Id).Count;
+        runner.Watch(state.Id);
+        await runner.SyncAsync();
+        Assert.Equal(sent + 1, _server.Diffs(state.Id).Count);
     }
 
     [Fact]

@@ -42,6 +42,12 @@ public sealed class RunnerHost(
     private readonly Dictionary<string, string> _sentRuns = [];
     private readonly Dictionary<string, int> _watched = [];
     private readonly Dictionary<string, string> _sentJournals = [];
+    private readonly Dictionary<string, string> _sentDiffs = [];
+    private readonly Dictionary<string, DateTimeOffset> _diffsRead = [];
+    private readonly HashSet<string> _diffsAtRest = [];
+
+    /// <summary>How often the diff of a watched run is read while the run is at work.</summary>
+    public static readonly TimeSpan DiffEvery = TimeSpan.FromSeconds(5);
     private readonly Dictionary<string, (DateTimeOffset At, string? Remote)> _remotes = new(PathComparer);
     private readonly HashSet<string> _taking = [];
     private readonly SemaphoreSlim _sync = new(1, 1);
@@ -121,6 +127,9 @@ public sealed class RunnerHost(
             _sentHello = "";
             _sentRuns.Clear();
             _sentJournals.Clear();
+            _sentDiffs.Clear();
+            _diffsRead.Clear();
+            _diffsAtRest.Clear();
             foreach (var id in _watched.Keys.ToList()) _watched[id] = 0;
         }
 
@@ -173,6 +182,7 @@ public sealed class RunnerHost(
                 Version = version,
                 Repositories = [.. served.Select(repository => repository.Repository)],
                 Runs = [.. reports.Select(report => report.State.Id)],
+                Diffs = true,
             });
             if (hello != _sentHello)
             {
@@ -225,6 +235,8 @@ public sealed class RunnerHost(
                     lock (_gate) _watched[id] = Math.Max(Math.Min(from, chat.Count), chat.Count == 0 ? 1 : 0);
                     if (entries.Count == 0) break;
                 }
+
+                if (reports.FirstOrDefault(report => report.State.Id == id) is { } watchedRun && !await DiffAsync(watchedRun)) return;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
@@ -313,6 +325,49 @@ public sealed class RunnerHost(
         return state;
     }
 
+    /// <summary>
+    /// Tells the server the diff of a watched run where it changed since it was told last. Git is
+    /// asked at most every <see cref="DiffEvery"/> while the run is at work, and once more when it
+    /// stops; a run at rest is not read again until it is watched anew.
+    /// </summary>
+    /// <returns>False where the server could not be told.</returns>
+    private async Task<bool> DiffAsync(RunReport run)
+    {
+        var id = run.State.Id;
+        var now = _time.GetUtcNow();
+        lock (_gate)
+        {
+            // At work here, or at a terminal or in Meerkat: its files change.
+            var working = run.Active || run.State.Status is RunStatus.Running or RunStatus.Waiting;
+            if (working) _diffsAtRest.Remove(id);
+            var never = !_diffsRead.TryGetValue(id, out var read);
+            var due = never || (working ? now - read >= DiffEvery : _diffsAtRest.Add(id));
+            if (!due) return true;
+            _diffsRead[id] = now;
+            if (!working) _diffsAtRest.Add(id);
+        }
+
+        RunDiff? diff;
+        try
+        {
+            diff = await Diffs.ReadAsync(run.State, CancellationToken.None);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return true; // Git is not there, or the worktree changes under it: the next look has it.
+        }
+
+        var json = RunnerProtocol.Write(diff ?? new RunDiff());
+        lock (_gate)
+        {
+            if (_sentDiffs.GetValueOrDefault(id) == json) return true;
+        }
+
+        if (!await link.SendAsync(RunnerProtocol.Diff, id, json)) return false;
+        lock (_gate) _sentDiffs[id] = json;
+        return true;
+    }
+
     // ---- What the server asks for -------------------------------------------------------------
 
     /// <summary>The server looks at the conversation of a run: it is sent from its beginning, and what is added to it from then on.</summary>
@@ -322,6 +377,9 @@ public sealed class RunnerHost(
         {
             _watched[runId] = 0;
             _sentJournals.Remove(runId);
+            _sentDiffs.Remove(runId);
+            _diffsRead.Remove(runId);
+            _diffsAtRest.Remove(runId);
         }
 
         Wake();

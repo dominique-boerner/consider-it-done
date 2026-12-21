@@ -220,6 +220,29 @@
         },
         // Notifications of the browser for a run that came to need its user: wanted by this browser
         // alone, under one key, and shown only with its permission and while nobody looks at the page.
+        // What a run changed, beside its conversation: whether it shows and how wide it is are kept in the browser.
+        changes: {
+            wide: () => window.matchMedia('(min-width: 1200px)').matches,
+            // Where the page is wide they show unless they were folded away; where it is narrow the conversation shows first.
+            shown() {
+                if (!this.wide()) return false;
+                try { return localStorage.getItem('cid.changes') !== 'off'; } catch { return true; }
+            },
+            // "on" or "off", as the page of a run asks.
+            state() { return this.shown() ? 'on' : 'off'; },
+            // Only the choice for the wide page is kept: on a narrow one the button switches between the two.
+            keep(shown) {
+                if (!this.wide()) return;
+                try { if (shown) localStorage.removeItem('cid.changes'); else localStorage.setItem('cid.changes', 'off'); } catch { /* A browser that keeps nothing. */ }
+            },
+            width(px) {
+                const most = Math.round(window.innerWidth * 0.72);
+                const width = Math.max(320, Math.min(most, Math.round(px)));
+                document.documentElement.style.setProperty('--changes', width + 'px');
+                try { localStorage.setItem('cid.changes.width', String(width)); } catch { /* A browser that keeps nothing. */ }
+                return width;
+            },
+        },
         notify: (() => {
             const key = 'cid.notify';
             const there = () => 'Notification' in window;
@@ -392,5 +415,33 @@
         if (!(field instanceof HTMLTextAreaElement) || !field.classList.contains('grows')) return;
         field.style.height = 'auto';
         field.style.height = `${field.scrollHeight}px`;
+    });
+})();
+
+// The line between the conversation of a run and its changes: dragged, or moved with the arrow keys.
+(() => {
+    'use strict';
+    try {
+        const kept = parseInt(localStorage.getItem('cid.changes.width') || '', 10);
+        if (kept >= 320) document.documentElement.style.setProperty('--changes', kept + 'px');
+    } catch { /* A browser that keeps nothing. */ }
+    let from = null;
+    document.addEventListener('pointerdown', event => {
+        const split = event.target.closest && event.target.closest('#changes-split');
+        if (!split) return;
+        from = split.parentElement;
+        document.documentElement.classList.add('dragging');
+        event.preventDefault();
+    });
+    document.addEventListener('pointermove', event => {
+        if (from) window.cid.changes.width(from.getBoundingClientRect().right - event.clientX);
+    });
+    const end = () => { from = null; document.documentElement.classList.remove('dragging'); };
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
+    document.addEventListener('keydown', event => {
+        if (!event.target || event.target.id !== 'changes-split' || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+        event.preventDefault();
+        window.cid.changes.width(event.target.parentElement.getBoundingClientRect().width + (event.key === 'ArrowLeft' ? 32 : -32));
     });
 })();
