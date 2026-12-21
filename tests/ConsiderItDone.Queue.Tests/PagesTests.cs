@@ -47,8 +47,9 @@ public sealed class PagesTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
-        catch (IOException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            // A file of the test is still held, as an image that is being put away: the folder is temporary, and stays.
         }
     }
 
