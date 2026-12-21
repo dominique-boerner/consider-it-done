@@ -71,6 +71,8 @@ a run, and the real Meerkat app.
 
 CI builds and tests every push on Windows and Linux. Then it builds the image of the queue, tries
 it as `docker-compose.yml` starts it, behind Caddy on `localhost`, and builds it for arm64 as well.
+Where something on the runner holds port 80 or 443, the log says what holds it, and compose tries
+again every ten seconds, for a minute at most.
 From main it publishes the image for amd64 and arm64 as `ghcr.io/dominique-boerner/cid-queue:latest`,
 and as `sha-` with the first seven characters of the commit, which the image names as its version
 as well.

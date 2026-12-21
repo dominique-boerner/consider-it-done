@@ -116,7 +116,31 @@ jobs:
           # The variant for an identity provider of one's own is read as well, with what it asks for.
           CID_OIDC_AUTHORITY=https://sso.example.com/realms/company docker compose -f docker-compose.external-idp.yml config --quiet
 
-          docker compose up -d
+          # Now and then something on the runner holds a port Caddy binds, and compose stops with
+          # "address already in use" (three times on 2026-12-21). The log then says what holds it,
+          # and compose tries again every ten seconds, for a minute at most; any other error fails at once.
+          held() { sudo ss -Htulnp '( sport = :80 or sport = :443 )' 2>&1 | tr -s ' ' | paste -sd ';' - || true; }
+          holding=$(held)
+          if [ -n "$holding" ]; then
+            echo "::warning::Before Caddy starts, port 80 or 443 of the runner is held: $holding"
+          fi
+          for try in $(seq 6); do
+            if said=$(docker compose up -d 2>&1); then
+              echo "$said"
+              break
+            fi
+            echo "$said"
+            if ! grep -qF "address already in use" <<< "$said"; then
+              exit 1
+            fi
+            holding=$(held)
+            if [ "$try" -eq 6 ]; then
+              echo "::error::Port 80 or 443 of the runner stayed held for a minute, and Caddy could not bind it: ${holding:-ss sees no process there}"
+              exit 1
+            fi
+            echo "::warning::A port of Caddy is held on the runner (try $try of 6), trying again in ten seconds: ${holding:-ss sees no process there}"
+            sleep 10
+          done
           if ! within_a_minute root; then
             echo "::error::Caddy made no root for its certificate of localhost within a minute."
             exit 1
