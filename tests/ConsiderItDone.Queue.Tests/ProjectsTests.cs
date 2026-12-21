@@ -493,19 +493,22 @@ public sealed class ProjectsTests : IDisposable
         });
     }
 
-    private sealed record Step(bool Put, string Name, int Repository)
+    /// <summary>What is done to the table: put through the API, added and changed on the page, removed by either.</summary>
+    private enum Does { Put, Add, Change, Remove }
+
+    private sealed record Step(Does Does, string Name, int Repository)
     {
-        public override string ToString() => Put ? $"put {Name} at {Repository}" : $"remove {Name}";
+        public override string ToString() => Does == Does.Remove ? $"remove {Name}" : $"{Does.ToString().ToLowerInvariant()} {Name} at {Repository}";
     }
 
     private static readonly string[] TableNames = ["SHOP", "shop", "Shop", "WEB", "web", "MY-APP", "my-app", "a_1"];
 
     private static readonly Gen<Step[]> Sequences =
-        Gen.Select(Gen.Bool, Gen.Int[0, TableNames.Length - 1].Select(index => TableNames[index]), Gen.Int[0, 3], (put, name, repository) => new Step(put, name, repository))
+        Gen.Select(Gen.Int[0, 3], Gen.Int[0, TableNames.Length - 1].Select(index => TableNames[index]), Gen.Int[0, 3], (does, name, repository) => new Step((Does)does, name, repository))
             .Array[1, 25];
 
     [Fact]
-    public void Whatever_is_put_and_removed_in_whatever_case_the_table_holds_the_last_of_each_name()
+    public void Whatever_is_put_added_changed_and_removed_in_whatever_case_the_table_holds_the_last_of_each_name()
     {
         Sequences.Sample(steps =>
         {
@@ -515,16 +518,27 @@ public sealed class ProjectsTests : IDisposable
 
             foreach (var step in steps)
             {
-                if (step.Put)
+                var project = new Project(step.Name, $"https://example.invalid/{step.Repository}.git");
+                switch (step.Does)
                 {
-                    var project = new Project(step.Name, $"https://example.invalid/{step.Repository}.git");
-                    Assert.Equal((!model.ContainsKey(step.Name), project), projects.Put(project.Name, project.Repository));
-                    model[step.Name] = project;
-                }
-                else
-                {
-                    Assert.Equal(model.GetValueOrDefault(step.Name), projects.Remove(step.Name));
-                    model.Remove(step.Name);
+                    case Does.Put:
+                        Assert.Equal((!model.ContainsKey(step.Name), project), projects.Put(project.Name, project.Repository));
+                        model[step.Name] = project;
+                        break;
+                    case Does.Add:
+                        // Only under a free name; what is there stays as it is, and is what is answered.
+                        var free = model.TryAdd(step.Name, project);
+                        Assert.Equal((free, model[step.Name]), projects.Add(project.Name, $" {project.Repository} "));
+                        break;
+                    case Does.Change:
+                        // Only what is there, and its name stays as it was spelled.
+                        if (model.TryGetValue(step.Name, out var known)) model[step.Name] = known with { Repository = project.Repository };
+                        Assert.Equal(model.GetValueOrDefault(step.Name), projects.Change(project.Name, $" {project.Repository} "));
+                        break;
+                    default:
+                        Assert.Equal(model.GetValueOrDefault(step.Name), projects.Remove(step.Name));
+                        model.Remove(step.Name);
+                        break;
                 }
 
                 Assert.Equal(model.GetValueOrDefault(step.Name), projects.Find(step.Name.ToUpperInvariant()));

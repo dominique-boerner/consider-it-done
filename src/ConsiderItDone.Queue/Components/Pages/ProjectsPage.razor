@@ -1,0 +1,275 @@
+@page "/all-projects"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inherits LivePage
+@inject Projects Known
+
+<PageTitle>Projects · cid</PageTitle>
+
+@* The projects of the team, for everyone who is signed in; an admin adds one, changes where it is cloned from and removes it. Not under /projects: that path is the API's. *@
+@if (Me is { } me)
+{
+    var admin = me.IsAdmin;
+    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Title="Projects · cid" Current="/all-projects">
+        <div class="start">
+            <h1 id="@Heading" tabindex="-1" @ref="_at[Heading]">Projects</h1>
+            <p class="intro">A task names its project, or only a key such as SHOP-123, instead of where it is cloned from.</p>
+
+            <section class="card projects" aria-labelledby="@Heading">
+                @if (_projects.Count == 0)
+                {
+                    <p class="muted none" id="no-projects">No projects yet.@(admin ? "" : " An admin adds them.")</p>
+                }
+                else
+                {
+                    <ul class="project-rows">
+                        @foreach (var project in _projects)
+                        {
+                            var name = project.Name;
+                            var (change, remove, field, no) = (ChangeOf(name), RemoveOf(name), FieldOf(name), $"remove-no-{name}");
+                            var changing = admin && _changing == name;
+                            var asking = admin && _asking == name;
+                            <li class="project @(changing ? "changing" : "")" id="@($"project-{name}")" @key="name">
+                                <div class="what">
+                                    <span class="name">@name</span>
+                                    @if (changing)
+                                    {
+                                        @* Enter in the field saves; the buttons stand beside it, where those of the row were. *@
+                                        <form class="edit" id="@($"edit-{name}")" @onsubmit="() => Save(name, _address)" @onsubmit:preventDefault>
+                                            <input id="@field" @ref="_at[field]" aria-label="@($"Clone address of {name}")" autocomplete="off" spellcheck="false"
+                                                   aria-invalid="@(_refused == field ? "true" : null)" aria-describedby="@(_refused == field ? "said" : null)"
+                                                   @bind="_address" @bind:event="oninput" @onkeydown="key => OnEditKey(key, name)" />
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        @* Text and a title, never a link: the address is whatever was put there. *@
+                                        <span class="from muted small" title="@project.Repository">@RunLines.From(project.Repository)</span>
+                                    }
+                                </div>
+                                @if (asking)
+                                {
+                                    var asks = $"remove-asks-{name}";
+                                    <div class="confirm" id="@($"remove-ask-{name}")" role="group" aria-labelledby="@asks" @onkeydown="key => OnAskKey(key, name)">
+                                        <p id="@asks">Remove @name? Tasks in the queue keep their address.</p>
+                                        <button type="button" class="danger" id="@($"remove-yes-{name}")" @onclick="() => Remove(name)">Remove</button>
+                                        <button type="button" id="@no" @ref="_at[no]" @onclick="() => Keep(name)">Cancel</button>
+                                    </div>
+                                }
+                                else if (admin)
+                                {
+                                    @* What is done with a project. What everyone does with one comes first here, before what only an admin does. *@
+                                    <div class="acts">
+                                        @if (changing)
+                                        {
+                                            <button type="button" class="primary" id="@($"save-{name}")" aria-label="@($"Save the address of {name}")" @onclick="() => Save(name, _address)">Save</button>
+                                            <button type="button" id="@($"cancel-{name}")" @onclick="() => Leave(name)">Cancel</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" id="@change" @ref="_at[change]" aria-label="@($"Change the address of {name}")" @onclick="() => Change(project)">Change</button>
+                                            <button type="button" class="danger" id="@remove" @ref="_at[remove]" aria-label="@($"Remove {name}")" @onclick="() => Ask(name)">Remove</button>
+                                        }
+                                    </div>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+
+            @* Always there, and empty until something happened: a screen reader is told of what changes in it, not of what comes with its text. *@
+            <p id="said" class="said-line @(_bad ? "bad" : "muted")" role="status">@_said</p>
+
+            @if (admin)
+            {
+                <form class="card add-project" id="add-project" aria-labelledby="add-title" @onsubmit="() => Add(_name, _repository)" @onsubmit:preventDefault>
+                    <h2 id="add-title">Add a project</h2>
+                    <div class="fields">
+                        <label>Name
+                            <input id="@NameField" @ref="_at[NameField]" placeholder="SHOP" autocomplete="off" autocapitalize="characters" spellcheck="false"
+                                   aria-invalid="@(_refused == NameField ? "true" : null)" aria-describedby="@(_refused == NameField ? "said" : null)"
+                                   @bind="_name" @bind:event="oninput" />
+                        </label>
+                        <label>Clone address
+                            <input id="@RepositoryField" @ref="_at[RepositoryField]" placeholder="https://github.com/team/shop.git" autocomplete="off" autocapitalize="none" spellcheck="false"
+                                   aria-invalid="@(_refused == RepositoryField ? "true" : null)" aria-describedby="@(_refused == RepositoryField ? "said" : null)"
+                                   @bind="_repository" @bind:event="oninput" />
+                        </label>
+                        <button type="submit" class="primary" id="add">Add</button>
+                    </div>
+                </form>
+            }
+        </div>
+    </Shell>
+}
+
+@code {
+    private const string Heading = "projects-title", NameField = "project-name", RepositoryField = "project-repository";
+
+    /// <summary>What whoever is no admin is told when a change reaches the server from them all the same.</summary>
+    internal const string OnlyAdmins = "Only an admin changes the projects.";
+
+    private static string ChangeOf(string name) => $"change-{name}";
+    private static string RemoveOf(string name) => $"remove-{name}";
+    private static string FieldOf(string name) => $"address-{name}";
+
+    /// <summary>The projects as they were when the page was loaded or last changed something: what the API changes meanwhile shows on the next loading.</summary>
+    private IReadOnlyList<Project> _projects = [];
+
+    private string _name = "";
+    private string _repository = "";
+    private string _said = "";
+    private bool _bad;
+
+    /// <summary>The project whose address is a field at the moment, and what stands in the field. One row is changed or asked about at a time.</summary>
+    private string? _changing;
+    private string _address = "";
+
+    /// <summary>The project whose row asks whether to remove it.</summary>
+    private string? _asking;
+
+    /// <summary>The id of the field the last entry was refused for, which says so to a screen reader.</summary>
+    private string? _refused;
+
+    /// <summary>What can get the focus, by its id, and the id of what gets it once the page is drawn.</summary>
+    private readonly Dictionary<string, ElementReference> _at = [];
+    private string? _focus;
+
+    protected override async Task OnSignedInAsync()
+    {
+        await base.OnSignedInAsync();
+        _projects = Known.All();
+    }
+
+    /// <summary>
+    /// Whether whoever is signed in may change the projects, asked on the server by every change:
+    /// that the buttons are not drawn for others keeps nobody from sending their events.
+    /// </summary>
+    private bool Allowed()
+    {
+        if (Me is { IsAdmin: true }) return true;
+        Say(OnlyAdmins, bad: true);
+        return false;
+    }
+
+    /// <summary>Adds a project under a name that is free; one that is there is not replaced, as its row changes it.</summary>
+    internal void Add(string name, string repository)
+    {
+        if (!Allowed()) return;
+        name = name.Trim();
+        if (Projects.Refusal(name, repository) is { } refused)
+        {
+            Refuse(refused, Projects.IsName(name) ? RepositoryField : NameField);
+            return;
+        }
+
+        var (added, project) = Known.Add(name, repository);
+        _projects = Known.All();
+        if (!added)
+        {
+            Refuse($"{project.Name} is there already: change its address in its row.", NameField);
+            return;
+        }
+
+        (_name, _repository) = ("", "");
+        Say($"{project.Name} is added.");
+        _focus = NameField;
+    }
+
+    /// <summary>Changes where a project is cloned from. One that was removed meanwhile is not added again.</summary>
+    internal void Save(string name, string repository)
+    {
+        if (!Allowed()) return;
+        if (Projects.RepositoryRefusal(repository) is { } refused)
+        {
+            Refuse(refused, FieldOf(name));
+            return;
+        }
+
+        var project = Known.Change(name, repository);
+        _projects = Known.All();
+        _changing = null;
+        if (project is null)
+        {
+            Say(Projects.Missing(name), bad: true);
+            _focus = Heading;
+            return;
+        }
+
+        Say($"{project.Name} is cloned from {RunLines.From(project.Repository)} now.");
+        _focus = ChangeOf(project.Name);
+    }
+
+    internal void Remove(string name)
+    {
+        if (!Allowed()) return;
+        var removed = Known.Remove(name);
+        _projects = Known.All();
+        _asking = null;
+        if (removed is null) Say(Projects.Missing(name), bad: true);
+        else Say($"{removed.Name} is removed.");
+        // Its row is gone, and its buttons with it.
+        _focus = Heading;
+    }
+
+    /// <summary>Opens the address of a row as a field, and closes the question of another.</summary>
+    private void Change(Project project)
+    {
+        (_changing, _address, _asking, _refused) = (project.Name, project.Repository, null, null);
+        _focus = FieldOf(project.Name);
+    }
+
+    private void Leave(string name)
+    {
+        (_changing, _refused) = (null, null);
+        _focus = ChangeOf(name);
+    }
+
+    private void OnEditKey(KeyboardEventArgs key, string name)
+    {
+        if (key.Key == "Escape") Leave(name);
+    }
+
+    /// <summary>Asks in the row whether to remove it. The focus goes to "Cancel", so that a second press of the key does not remove it.</summary>
+    private void Ask(string name)
+    {
+        (_asking, _changing, _refused) = (name, null, null);
+        _focus = $"remove-no-{name}";
+    }
+
+    private void Keep(string name)
+    {
+        _asking = null;
+        _focus = RemoveOf(name);
+    }
+
+    private void OnAskKey(KeyboardEventArgs key, string name)
+    {
+        if (key.Key == "Escape") Keep(name);
+    }
+
+    private void Say(string text, bool bad = false) => (_said, _bad, _refused) = (text, bad, null);
+
+    /// <summary>Says why an entry was refused, and goes to the field it is about.</summary>
+    private void Refuse(string why, string field)
+    {
+        Say(why, bad: true);
+        (_refused, _focus) = (field, field);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focus is not { } id) return;
+        _focus = null;
+        if (!_at.TryGetValue(id, out var element)) return;
+        try
+        {
+            await element.FocusAsync();
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            // The page was left meanwhile, or what was to get the focus is gone: the page says what happened all the same.
+        }
+    }
+}

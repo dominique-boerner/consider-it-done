@@ -161,10 +161,10 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .side .top { display: flex; align-items: center; gap: 6px; padding: 20px 14px 18px 14px; }
 .side .top button { color: var(--muted); }
 .side .top .gap { flex: 1; }
-/* The way to the start page, drawn as the buttons beside it. */
-.side .top .home { display: grid; place-items: center; padding: 4px; border-radius: 6px; color: var(--muted); transition: background-color 0.12s; }
-.side .top .home:hover, .side .top .home[aria-current] { color: var(--text); }
-.side .top .home:hover { background: var(--hover); }
+/* The ways to other pages, such as the start page and the projects, drawn as the buttons beside them. */
+.side .top a { display: grid; place-items: center; padding: 4px; border-radius: 6px; color: var(--muted); transition: background-color 0.12s; }
+.side .top a:hover, .side .top a[aria-current] { color: var(--text); }
+.side .top a:hover { background: var(--hover); }
 /* The search field is there once it is asked for: what holds it opens to its height, and the list below moves with it. */
 .finder { flex: none; height: 0; overflow: hidden; transition: height 0.15s ease-out; }
 .finder.shown { height: 34px; }
@@ -232,7 +232,7 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
     .shell.folded { grid-template-columns: 53px minmax(0, 1fr); }
     .side { overflow: hidden; }
     .side .search { width: 305px; }
-    /* Folded, the magnifier, the house and the fold button stand below one another in the middle. */
+    /* Folded, the magnifier, the links to other pages and the fold button stand below one another in the middle. */
     .shell.folded .side .top { flex-direction: column; padding-left: 0; padding-right: 0; }
     .shell.folded .side .top .gap { display: none; }
     .side .runs, .side .me { width: 319px; }
@@ -330,6 +330,35 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .bar { display: flex; gap: 3px; height: 7px; }
 .bar span { border-radius: 4px; min-width: 6px; }
 .stats .none { margin-top: 26px; }
+
+/* ---- The projects ---- */
+.projects { margin-top: 26px; }
+.project-rows { list-style: none; margin: 0; padding: 0; }
+/* The name and where it is cloned from, and beside them what is done with the project. */
+.project { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; padding: 13px 20px 14px; }
+.project + .project { border-top: 1px solid var(--border); }
+.project .what { display: grid; gap: 3px; min-width: 0; }
+.project .name { font: 600 15px/1.3 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+/* A long address goes on in the next line: a phone has no way to show what is cut off. */
+.project .from { color: var(--muted); overflow-wrap: anywhere; }
+.project .acts { display: flex; gap: 8px; }
+.project button { height: 31px; padding: 0 14px; font-size: 14px; }
+.project .edit { margin-top: 3px; }
+.project .edit input { width: 100%; font-family: var(--mono); }
+/* "Save" and "Cancel" stand beside the field, not beside the name above it. */
+.project.changing .acts { align-self: end; margin-bottom: 2px; }
+/* The question before a project is removed, in the place of the buttons and as wide as the row. */
+.project .confirm { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.project .confirm p { flex: 1 1 100%; margin: 0 0 2px; font-size: 14px; color: var(--soft); }
+.projects .none { padding: 16px 20px; }
+.said-line:empty { margin-top: 0; }
+.add-project { margin-top: 26px; padding: 20px; display: grid; gap: 14px; }
+.add-project h2 { font-size: 16px; font-weight: 700; }
+.add-project .fields { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.add-project label { display: grid; gap: 6px; font-size: 13.5px; color: var(--soft); }
+.add-project input { width: 100%; }
+.add-project button { height: 35px; justify-content: center; }
+#project-name { font-family: var(--mono); }
 
 .compose textarea { min-height: 150px; padding: 26px 28px 8px; font-size: 18px; line-height: 1.5; }
 .compose .bar { display: flex; align-items: center; gap: 18px; padding: 6px 26px 22px 26px; color: var(--muted); }
@@ -630,7 +659,7 @@ footer .attached { padding: 0 0 8px; }
     .side { position: fixed; inset: 0 auto 0 0; z-index: 8; width: min(320px, 86vw); max-height: none; transform: translateX(-100%); visibility: hidden; transition: transform 0.18s, visibility 0s 0.18s; }
     .shell.listing .side { transform: none; visibility: visible; transition: transform 0.18s; box-shadow: 0 0 40px rgba(0, 0, 0, 0.35); }
     .side .top { padding: 6px 8px 10px 8px; gap: 0; }
-    .side .top .bare, .side .top .home { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; }
+    .side .top .bare, .side .top a { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; }
     .side .top svg { width: 20px; height: 20px; }
     .side .me, #fold { display: none; }
 
@@ -660,6 +689,9 @@ footer .attached { padding: 0 0 8px; }
     .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .lead .big { font-size: 52px; }
     .start h1 { font-size: 24px; }
+    /* The buttons of a project under its name, and the fields of a new one below one another. */
+    .project { grid-template-columns: minmax(0, 1fr); }
+    .add-project .fields { grid-template-columns: minmax(0, 1fr); }
     .compose textarea { font-size: 16px; padding: 18px 18px 6px; min-height: 110px; }
     .compose .bar { padding: 6px 18px 16px; gap: 12px; }
     .compose .hint { display: none; }

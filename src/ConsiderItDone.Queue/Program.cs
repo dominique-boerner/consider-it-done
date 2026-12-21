@@ -297,12 +297,9 @@ app.MapPut("/projects/{name}", async (string name, HttpRequest request) =>
     if (Program.Person(request) is not null) return Program.ProjectsAreTheTeams();
     var (body, problem) = await Program.BodyAsync<ProjectBody>(request);
     if (problem is not null) return problem;
-    if (!Projects.IsName(name))
-        return Program.Json(Program.Error("The name of a project is 1 to 64 letters, digits, hyphens and underscores, the first a letter or a digit: what stands before the number in its keys, such as SHOP for SHOP-123."), StatusCodes.Status400BadRequest);
-    if (body?.Repository?.Trim() is not { Length: > 0 } repository || repository.Any(char.IsControl))
-        return Program.Json(Program.Error("A project needs \"repository\", the address it is cloned from."), StatusCodes.Status400BadRequest);
+    if (Projects.Refusal(name, body?.Repository) is { } refused) return Program.Json(Program.Error(refused), StatusCodes.Status400BadRequest);
 
-    var (created, project) = projects.Put(name, repository);
+    var (created, project) = projects.Put(name, body!.Repository!);
     return Program.Json(project, created ? StatusCodes.Status201Created : StatusCodes.Status200OK);
 });
 
@@ -312,7 +309,7 @@ app.MapDelete("/projects/{name}", (string name, HttpRequest request) =>
     if (Program.Person(request) is not null) return Program.ProjectsAreTheTeams();
     return projects.Remove(name) is { } project
         ? Program.Json(project)
-        : Program.Json(Program.Error($"There is no project {name}."), StatusCodes.Status404NotFound);
+        : Program.Json(Program.Error(Projects.Missing(name)), StatusCodes.Status404NotFound);
 });
 
 // A machine logs in without a token, as it has none yet: it asks for a code, its developer confirms
@@ -357,8 +354,8 @@ public partial class Program
 {
     /// <summary>
     /// Whether a path is of the API, which asks for the token, and not of the pages. A page must not
-    /// live under one of these paths, as it would be asked for the token: a page for the projects
-    /// goes elsewhere, such as /admin/projects.
+    /// live under one of these paths, as it would be asked for the token: that is why the page of
+    /// the projects is /all-projects.
     /// </summary>
     internal static bool IsApi(PathString path) =>
         path.StartsWithSegments("/tasks") || path.StartsWithSegments("/projects") || path.StartsWithSegments("/messages") || path.StartsWithSegments(RunnerProtocol.Path);

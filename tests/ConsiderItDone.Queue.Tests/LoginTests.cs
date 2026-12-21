@@ -237,15 +237,7 @@ public sealed class LoginTests : IDisposable
 
     // ---- The pages ----------------------------------------------------------------------------
 
-    private BunitContext Pages(Person person)
-    {
-        var pages = new BunitContext();
-        pages.JSInterop.Mode = JSRuntimeMode.Loose;
-        pages.Services.AddSingleton(Machines);
-        var signedIn = SignIn.Principal(person).Claims.ToArray();
-        pages.AddAuthorization().SetAuthorized(person.Name).SetClaims(signedIn);
-        return pages;
-    }
+    private BunitContext Pages(Person person) => TestPages.Of(_server, person);
 
     [Fact]
     public async Task The_page_of_the_code_shows_which_machine_asks_and_joins_it_when_confirmed()

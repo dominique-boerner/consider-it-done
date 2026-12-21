@@ -140,8 +140,11 @@ icons, in the dark and in the light:
 - **On a phone**, or any screen of 860 px and less, a bar at the top takes the place of the list,
   and the page has the rest of the screen: its button at the left opens the list over the page,
   the bell counts the runs that need you and lists them under **Notifications**, and your initials
-  open your name, whether your machine is connected, and the way to it and to signing out. What
-  is open closes with Escape, with a tap beside it, or by picking a run.
+  open your name, whether your machine is connected, the way to it and to signing out, and the
+  way to the projects. What is open closes with Escape, with a tap beside it, or by picking a run.
+- **Projects**, at `/all-projects`, behind the stack of folders beside the house at the top of the
+  list: the projects of the team, each with its name and where it is cloned from. An admin adds
+  one there, changes its address and removes it: see [The projects](server.md#the-projects).
 - **A run**, at `/runs/<id>`: its head with the branch, the time and the pull request, the line
   of its stages with how often each ran and what it found, and its conversation, fetched from the
   machine when the page is opened. As in Meerkat, what the agents wrote down on the way stands
@@ -207,8 +210,9 @@ came in with: a project that is changed or removed later moves no task that is i
 already. An issue that is sent again after its project got another address therefore comes in as
 a new task at the new address, beside the one at the old address that is still open or taken:
 remove that one with `DELETE /tasks/<id>`, best before you change the project. The token of a
-developer's machine reads the projects with `GET /projects` and changes none. For now they are
-edited through the API only; a page in CID Web comes later.
+developer's machine reads the projects with `GET /projects` and changes none. Everyone who is
+signed in sees the projects on the page `/all-projects`, where an admin adds, changes and removes
+them as well: see [The projects](server.md#the-projects).
 
 One task per key: while a task of the same repository has the key and is open or taken, a POST of
 it makes no second one, so an issue moved to that status twice is in the queue once. The key is
