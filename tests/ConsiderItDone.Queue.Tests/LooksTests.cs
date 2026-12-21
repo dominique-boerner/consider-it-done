@@ -283,7 +283,7 @@ public sealed class LooksTests : IDisposable
     }
 
     [Fact]
-    public async Task The_mark_of_a_joined_project_the_sentence_of_a_task_not_on_ones_machine_and_the_link_of_the_queue_keep_their_contrast_and_the_link_is_underlined()
+    public async Task The_mark_of_a_joined_project_the_sentence_of_a_task_not_on_ones_machine_and_the_link_of_the_queue_keep_their_contrast_the_link_is_underlined_and_the_heading_wraps_on_a_narrow_screen()
     {
         var sheet = await _server.CreateClient().GetStringAsync("/app.css");
         var (dark, light) = Looks(sheet);
@@ -297,6 +297,11 @@ public sealed class LooksTests : IDisposable
         // 1.4.1: the link is told from the heading by its line, not by its colour alone; it has the outline of the focus of every link.
         Assert.Matches(@"(?m)^\.queue h2 a \{ color: inherit; text-decoration: underline;", sheet);
         Assert.Matches(@"a:focus-visible, input:focus-visible[^{]*\{\s*outline: 2px solid var\(--accent\);", sheet);
+        // 1.4.10: on a narrow screen the heading with the names wraps inside its card, a long name without a space too, and the page is not moved sideways.
+        var narrow = sheet[sheet.IndexOf("@media (max-width: 860px) {", StringComparison.Ordinal)..];
+        Assert.Matches(@"(?m)^\s+\.queue h2 \{ flex: 1 1 auto; min-width: 0; \}", narrow);
+        Assert.Matches(@"(?m)^\s+\.queue > header \{ flex-wrap: wrap; \}", narrow);
+        Assert.Matches(@"(?m)^\.queue h2 a \{[^}]*overflow-wrap: anywhere;", sheet);
 
         foreach (var (look, colours) in new[] { ("dark", dark), ("light", light) })
         {

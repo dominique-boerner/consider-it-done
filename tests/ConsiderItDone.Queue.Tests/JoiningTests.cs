@@ -267,7 +267,8 @@ public sealed class JoiningTests : IAsyncDisposable
     {
         TwoProjects();
         var runner = await KimsMachineAsync("web", "tools");
-        var shop = Posted(Shop, "SHOP-1");
+        // The task writes the address in its own way; the sentence names it as the project keeps it.
+        var shop = Posted("https://github.com/Team/Shop", "SHOP-1");
         Join(Kim, "SHOP");
         using var pages = Pages(Kim);
         var page = pages.Render<Home>();
@@ -370,13 +371,16 @@ public sealed class JoiningTests : IAsyncDisposable
         Act(() => page.Find("#only").Click());
         Act(() => Row(page, "tools").Click());
         Assert.Equal(["TOOLS-1"], Keys(page));
-        // A project that is not on the machine is picked as well.
+        // A project that is not on the machine is picked as well, and stays picked when the page is drawn anew.
         Act(() => page.Find("#only").Click());
         Act(() => Row(page, "API").Click());
         Assert.Equal(["API-1"], Keys(page));
+        Posted("https://github.com/team/api.git", "API-2");
+        page.WaitForAssertion(() => Assert.Equal(["API-1", "API-2"], Keys(page)));
+        Assert.Equal("Which projects: API", page.Find("#only").GetAttribute("aria-label"));
         Act(() => page.Find("#only").Click());
         Act(() => Row(page, "All my projects").Click());
-        Assert.Equal(["SHOP-1", "TOOLS-1", "API-1"], Keys(page));
+        Assert.Equal(["SHOP-1", "TOOLS-1", "API-1", "API-2"], Keys(page));
 
         // The repository a task written here goes to is one of the machine's, as before.
         Act(() => page.Find("#repository").Click());
@@ -784,6 +788,52 @@ public sealed class JoiningTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task What_is_joined_in_another_tab_while_the_start_page_reads_for_the_first_time_shows_on_it_at_once()
+    {
+        TwoProjects();
+        await KimsMachineAsync("shop", "web");
+        Posted(Shop, "SHOP-1");
+        Posted(Web, "WEB-1");
+        var memberships = _server.Services.GetRequiredService<Memberships>();
+        var clock = new Clock();
+        var joined = false;
+        // The start page asks for the time while it reads what it shows, after it read what Kim joined:
+        // just then, Kim joins SHOP in another tab, whose circuit is another thread.
+        clock.AtNextNow(() => joined = Task.Run(() => memberships.Join(Kim.Id, "SHOP")).GetAwaiter().GetResult());
+        using var pages = Pages(Kim);
+        pages.Services.AddSingleton<TimeProvider>(clock);
+
+        var page = pages.Render<Home>();
+
+        Assert.True(joined);
+        // At once, and not at the tick, which this clock never gives.
+        page.WaitForAssertion(() => Assert.Equal(["SHOP-1"], Keys(page)));
+        Assert.Equal("In the queue: SHOP 1", page.Find("#queue-title").TextContent);
+    }
+
+    [Fact]
+    public void The_queue_lists_what_the_machine_serves_while_nothing_is_joined_and_with_projects_joined_those_also_where_the_machine_has_them_not()
+    {
+        Project[] all = [new("SHOP", Shop), new("WEB", Web)];
+        // SHOP, WEB, tools of no project, and elsewhere of no project, which the machine does not serve.
+        string[] addresses = [.. new[] { Shop, Web, Tools, "https://github.com/team/elsewhere.git" }.Select(Remotes.Normal)];
+        var everything = new HashSet<string> { Remotes.Normal(Shop), Remotes.Normal(Web), Remotes.Normal(Tools) };
+        var withoutShop = new HashSet<string> { Remotes.Normal(Web), Remotes.Normal(Tools) };
+
+        // Nothing joined: what the machine serves, whatever its project.
+        var nothing = new Joined([], all);
+        Assert.Equal([true, true, true, false], addresses.Select(address => nothing.Lists(address, everything)));
+        Assert.Equal([false, false, false, false], addresses.Select(address => nothing.Lists(address, new HashSet<string>())));
+
+        // SHOP joined: SHOP, and what the machine serves of no project; not WEB, whose project is not joined.
+        var shop = new Joined([all[0]], all);
+        Assert.Equal([true, false, true, false], addresses.Select(address => shop.Lists(address, everything)));
+        // SHOP also where the machine has it not, or where there is no machine.
+        Assert.Equal([true, false, true, false], addresses.Select(address => shop.Lists(address, withoutShop)));
+        Assert.Equal([true, false, false, false], addresses.Select(address => shop.Lists(address, new HashSet<string>())));
+    }
+
+    [Fact]
     public void Matching_tasks_and_runs_to_projects_touches_each_project_once_and_each_repository_of_the_machine_once_a_drawing()
     {
         var all = new Touched<Project>([.. Enumerable.Range(0, 1000).Select(number => new Project($"P{number}", $"https://github.com/team/p{number}.git"))]);
@@ -794,12 +844,13 @@ public sealed class JoiningTests : IAsyncDisposable
         Assert.Equal((1000, 10), (all.Touches, joined.Touches));
 
         // 5000 tasks: p0 to p9 are joined, p10 to p999 are projects that are not, the rest are of no project.
+        var machine = served.Items.Select(repository => repository.Remote).ToHashSet();
         var shown = 0;
         for (var task = 0; task < 5000; task++)
         {
             var address = Remotes.Normal($"https://github.com/team/p{task % 1200}.git");
             if (of.Shows(address)) shown++;
-            _ = (of.Holds(address), of.OfAnyProject(address), of.JoinedProjectOf(address));
+            _ = (of.Lists(address, machine), of.Holds(address), of.OfAnyProject(address), of.JoinedProjectOf(address));
         }
 
         // 300 runs, in p0 to p59, of which the machine serves p0 to p49.
@@ -868,6 +919,16 @@ public sealed class JoiningTests : IAsyncDisposable
     private sealed class Clock : TimeProvider
     {
         private readonly List<Action> _ticks = [];
+        private Action? _now;
+
+        /// <summary>Does something once, the next time the time is asked for.</summary>
+        public void AtNextNow(Action action) => _now = action;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Interlocked.Exchange(ref _now, null)?.Invoke();
+            return base.GetUtcNow();
+        }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {

@@ -27,11 +27,13 @@ public abstract class LivePage : PersonPage, IDisposable
 
     protected override Task OnSignedInAsync()
     {
-        ReadJoined();
-        Read();
+        // Listening first: what changes while the page reads is heard, and read again once the page is
+        // ready, rather than missed until the tick.
         Runners.Changed += OnRunner;
         Store.Changed += OnStore;
         Memberships.Changed += OnMembership;
+        ReadJoined();
+        Read();
         _tick = Time.CreateTimer(_ => Changed(joined: true), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         return Task.CompletedTask;
     }

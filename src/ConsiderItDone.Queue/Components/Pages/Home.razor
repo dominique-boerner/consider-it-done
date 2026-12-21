@@ -238,14 +238,11 @@ cid runner</code></pre>
         var served = _served = View.Repositories.Select(repository => repository.Remote).ToHashSet();
         if (!served.Contains(_repository)) _repository = View.Repositories.FirstOrDefault()?.Remote ?? "";
         if (Only.All(option => option.Value != _only)) _only = "";
-        // The tasks of the repositories one's runner serves; with projects joined, those of the joined
-        // projects, also where one's machine does not have them yet, and those of the repositories one
-        // serves that belong to no project. The oldest first.
+        // The tasks the projects joined and the repositories one's runner serves leave in the queue. The oldest first.
         _tasks = Me is null || (served.Count == 0 && !Joined.Narrows)
             ? []
             : [.. Store.List().Where(task => task.Status != QueueTaskStatus.Done
-                && Remotes.Normal(task.Repository) is var address
-                && (Joined.Narrows ? (served.Contains(address) && Joined.Shows(address)) || Joined.Holds(address) : served.Contains(address))
+                && Joined.Lists(Remotes.Normal(task.Repository), served)
                 // What one's own machine took is a run in the list at the left.
                 && !(task.Status == QueueTaskStatus.Taken && task.Person == Me.Id))];
     }

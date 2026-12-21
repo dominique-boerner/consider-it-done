@@ -427,7 +427,7 @@ footer .attached { padding: 0 0 8px; }
 .queue h2 { font-size: 12px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--soft); }
 .queue h2 .count { letter-spacing: 0; font-weight: 600; color: var(--muted); margin-left: 6px; }
 /* The joined projects in the heading lead to their page: underlined, as a link is told by more than its colour. */
-.queue h2 a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.queue h2 a { color: inherit; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .queue h2 a:hover { color: var(--text); }
 .only { color: var(--muted); font-size: 13.5px; }
 .only > button { gap: 7px; padding: 0; }
@@ -709,8 +709,9 @@ footer .attached { padding: 0 0 8px; }
     .compose .send { margin-left: auto; }
     .pick { min-width: 0; flex: 1; }
     .pick > button { max-width: 100%; }
-    .queue h2 { flex: none; }
-    /* The heading names the joined projects: the choice goes under it where both do not fit. */
+    /* The heading names the joined projects: the choice goes under it where both do not fit, and it
+       wraps where it alone is wider than the screen. */
+    .queue h2 { flex: 1 1 auto; min-width: 0; }
     .queue > header { flex-wrap: wrap; }
     .task .not-here { max-width: none; }
     .only { min-width: 0; }

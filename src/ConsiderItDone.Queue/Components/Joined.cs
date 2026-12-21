@@ -60,6 +60,15 @@ public sealed class Joined
     public bool Shows(string normal) => !Narrows || Holds(normal) || !OfAnyProject(normal);
 
     /// <summary>
+    /// Whether the queue lists a task of an address, as <see cref="Remotes.Normal"/> gives it, for a
+    /// machine that serves these addresses: what the machine serves while nothing is joined; with
+    /// projects joined, what of that is shown, and the joined projects also where the machine does
+    /// not have them yet.
+    /// </summary>
+    public bool Lists(string normal, IReadOnlySet<string> served) =>
+        Narrows ? (served.Contains(normal) && Shows(normal)) || Holds(normal) : served.Contains(normal);
+
+    /// <summary>
     /// Which runs of a machine are shown, for one drawing of its list. A run says its repository by
     /// the name of its folder, which the machine serves under an address; a run in a folder the machine
     /// does not list belongs to no project, and is shown. Where two folders have the name, it is shown
