@@ -146,7 +146,8 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
   in the address ends up in its access log. Caddy writes no access log unless told to, and the
   `Caddyfile` of the repository replaces such a token in what it does log.
 - `CID_QUEUE_DATA` is the folder of the one file the queue keeps everything in: `cid-queue.db`, a
-  SQLite database with the tasks, the machines of the developers and the projects of the team.
+  SQLite database with the tasks, the machines of the developers, the projects of the team and who
+  joined which of them.
   Without it the folder is `cid-queue` in the local application data of the user it runs as
   (`~/.local/share/cid-queue` on Linux). In the image it is `/data`, a volume.
 - `--urls` or `ASPNETCORE_URLS` say where it listens; the image listens on 8080. It speaks plain
@@ -168,6 +169,7 @@ CID_QUEUE_TOKEN=<a long random token> dotnet run --project src/ConsiderItDone.Qu
 | `GET /projects` | the projects, each with its `name` and the `repository` it is cloned from |
 | `PUT /projects/<name>` | `{"repository": "<clone address>"}`, with the token of the team; 201 with a new project, 200 with a replaced one; 403 with the token of a machine |
 | `DELETE /projects/<name>` | with the token of the team; 200 with the project as it was; 404 where there is none |
+| `GET /me/projects` | the names of the projects a developer joined on the page of the projects, such as `["SHOP","WEB"]`: for the token of their machine, or for whoever is signed in on the pages; 403 with the token of the team, 401 with no token and nobody signed in, or with a token the queue does not know |
 
 ## Signing in
 
@@ -175,7 +177,8 @@ The server has pages as well, for the people of a team: they sign in with **Open
 any identity provider that speaks it (Keycloak, Microsoft Entra ID, Okta, GitLab). The server keeps
 no passwords, and of a person only what the provider says: their `sub`, their name, and whether
 they have the role `cid-admin`, which makes them an admin. The API keeps its token, whoever is
-signed in.
+signed in, with one exception: `GET /me/projects` answers for whoever is signed in as well, as it
+says what that person joined.
 
 | Setting | |
 |---|---|
@@ -208,13 +211,18 @@ sender of tasks names the project, or only a key such as `SHOP-123`, and not the
 see [Putting a task there](web.md#putting-a-task-there).
 
 Everyone who is signed in sees them on the page `/all-projects`, which the link **Projects** of
-the frame leads to. An admin, who has the role `cid-admin`, keeps them up there:
+the frame leads to, and joins there the ones they work on with **Join** in the row, or leaves one
+with **Leave**: their start page then lists the tasks of those projects and of repositories that
+belong to no project (see [The pages](web.md#the-pages)). The server keeps who joined what by the
+`sub` of their sign-in. An admin, who has the role `cid-admin`, keeps the projects up there:
 
 - **Add a project**, below the list: its name and its clone address.
 - **Change**, in the row of a project: its address becomes a field, with **Save** and **Cancel**.
   The name is not changed there, as it is the key of its tasks: to rename a project, remove it and
   add it under the new name.
-- **Remove**, in the row: the row asks first, and removes the project only then.
+- **Remove**, in the row: the row asks first, and removes the project only then. Who joined it
+  joined it no longer, also where the project is added again later; the same holds for
+  `DELETE /projects/<name>`.
 
 Through the API it works as before, with the token of the team: `PUT /projects/<name>` adds a
 project or replaces the one of that name, and `DELETE /projects/<name>` removes it. The page and
