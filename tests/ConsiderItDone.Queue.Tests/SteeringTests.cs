@@ -495,6 +495,7 @@ public sealed class SteeringTests : IAsyncDisposable
         page.WaitForAssertion(() => Assert.Equal("", page.Find("#say").GetAttribute("value") ?? ""));
         Act(() => page.Find("#do-abort").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Abort, runner.Commands.Last().Verb));
+        Free(page);
 
         // Aborted: started anew, and nothing to write to.
         await runner.RunAsync("run-1", RunStatus.Aborted);
@@ -508,6 +509,7 @@ public sealed class SteeringTests : IAsyncDisposable
         page.WaitForAssertion(() => Assert.Equal(["Resume", "Start anew", "End it"], page.FindAll("#run-acts button").Select(button => button.TextContent)));
         Act(() => page.Find("#do-resume").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Resume, runner.Commands.Last().Verb));
+        Free(page);
 
         // Done and kept local: pushed from here. A message takes it up again.
         await runner.RunAsync("run-1", RunStatus.Done);
@@ -517,6 +519,7 @@ public sealed class SteeringTests : IAsyncDisposable
         Act(() => page.Find("#say").Input("Are empty lines trimmed?"));
         Act(() => page.Find("#say").KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Enter", CtrlKey = true }));
         page.WaitForAssertion(() => Assert.Equal((RunCommand.Say, "Are empty lines trimmed?"), (runner.Commands.Last().Verb, runner.Commands.Last().Text)));
+        Free(page);
 
         // What the run left open is listed on its last card, and done by asking the run for it in the words it was left with.
         await runner.JournalAsync("run-1",
@@ -526,6 +529,7 @@ public sealed class SteeringTests : IAsyncDisposable
         Assert.Contains("2 left open", page.Find("#ended .facts").TextContent);
         Act(() => page.FindAll(".do-it")[1].Click());
         page.WaitForAssertion(() => Assert.Equal((RunCommand.Say, "Renaming `Greeting` is a change of its own."), (runner.Commands.Last().Verb, runner.Commands.Last().Text)));
+        Free(page);
 
         // Done with a pull request: brought up to date with what was merged since.
         await runner.RunAsync("run-1", RunStatus.Done, more: report => report.State.PrUrl = "https://github.com/team/shop/pull/53");
@@ -534,6 +538,7 @@ public sealed class SteeringTests : IAsyncDisposable
         Assert.Equal("Open PR", page.Find("#ended-pr").TextContent);
         Act(() => page.Find("#do-update").Click());
         page.WaitForAssertion(() => Assert.Equal(RunCommand.Update, runner.Commands.Last().Verb));
+        Free(page);
 
         // What the machine cannot do is said, and what was typed stays.
         runner.Says = "The pull request is merged already.";
@@ -542,6 +547,14 @@ public sealed class SteeringTests : IAsyncDisposable
         page.WaitForAssertion(() => Assert.Equal("The pull request is merged already.", page.Find("#run-said").TextContent));
         Assert.Equal("One more thing.", page.Find("#say").GetAttribute("value"));
     }
+
+    /// <summary>
+    /// Waits until the page has the answer of the machine to what it was last asked. The runner notes a
+    /// command before its answer is back; pressed in between, the next button does nothing, as on a real
+    /// page, where it is disabled meanwhile.
+    /// </summary>
+    private static void Free(IRenderedComponent<RunPage> page) =>
+        page.WaitForAssertion(() => Assert.DoesNotContain(page.FindAll("#run-acts button"), button => button.HasAttribute("disabled")), Waiting.AtMost);
 
     [Fact]
     public async Task What_the_runner_says_later_than_a_second_still_reaches_a_page_that_waits_for_it()
