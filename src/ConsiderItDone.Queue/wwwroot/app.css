@@ -341,6 +341,13 @@ main.first h2 { font-size: 16px; margin-top: 8px; }
 .attached .size { flex: none; color: var(--muted); font-size: 12px; }
 .attached button { flex: none; width: 28px; height: 28px; border-radius: 7px; color: var(--muted); }
 .attached button:hover { color: var(--text); background: var(--hover); }
+/* Above the field of a run's page the images stand in the foot, not inside the field. */
+footer .attached { padding: 0 0 8px; }
+.say .clip { align-self: center; padding: 4px; }
+/* The images that came with a message, by their names. */
+.bubble .with { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--muted); }
+.bubble .with li { display: inline-flex; align-items: center; gap: 5px; }
+.bubble .with .icon { font-size: 12px; }
 .task .meta .images { display: inline-flex; align-items: center; gap: 4px; }
 .task .meta .images .icon { font-size: 12px; }
 /* One of several, chosen from a popover drawn as the pages are: the button shows the choice, the popover its rows. */

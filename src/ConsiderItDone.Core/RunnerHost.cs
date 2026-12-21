@@ -426,9 +426,11 @@ public sealed class RunnerHost(
             {
                 case RunCommand.Say:
                     if (command.Text?.Trim() is not { Length: > 0 } text) return "There is nothing to say.";
-                    if (active && hosted!.Pipeline is { HasEnded: false } pipeline) pipeline.Say(text);
-                    else if (active) return "The run is ending; write once it has.";
-                    else await ContinueAsync(state, text);
+                    if (active && hosted!.Pipeline is { HasEnded: true }) return "The run is ending; write once it has.";
+                    // Its images are fetched first: where one cannot be, nothing is said, and the answer names it.
+                    var attached = await AttachedAsync(state, command);
+                    if (active) hosted!.Pipeline!.Say(text, attached: attached);
+                    else await ContinueAsync(state, text, attached);
                     return null;
 
                 case RunCommand.Abort:
@@ -505,7 +507,22 @@ public sealed class RunnerHost(
         return state;
     }
 
-    private async Task ContinueAsync(RunState done, string text)
+    /// <summary>
+    /// The images of a message, fetched from the server and kept with the attachments of the run,
+    /// where the agents may read. Null for a message without any.
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> AttachedAsync(RunState state, RunCommand command)
+    {
+        if (command.Images is not { Count: > 0 } images) return null;
+        if (queue is null || command.Message is not { Length: > 0 } message)
+            throw new PipelineException("The message came with images, and this runner knows no server to fetch them from.");
+
+        using var fetched = await queue.FetchMessageImagesAsync(message, images, CancellationToken.None);
+        var folder = store.AttachmentsDir(state.Id);
+        return [.. Attachments.Keep(store, state.Id, fetched.Paths).Select(name => Path.Combine(folder, name))];
+    }
+
+    private async Task ContinueAsync(RunState done, string text, IReadOnlyList<string>? attached = null)
     {
         Task before;
         lock (_gate) before = _runs.GetValueOrDefault(done.Id)?.Work ?? Task.CompletedTask;
@@ -514,7 +531,7 @@ public sealed class RunnerHost(
         if (state.Status != RunStatus.Done) throw new InvalidOperationException("Only a run that is done can be taken up again with a message.");
 
         var (pipeline, hosted) = Host(config, state);
-        pipeline.Say(text);
+        pipeline.Say(text, attached: attached);
         hosted.Work = Ended(Task.Run(async () =>
         {
             await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);

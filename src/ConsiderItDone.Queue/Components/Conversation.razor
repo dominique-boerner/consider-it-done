@@ -117,7 +117,18 @@
             case YourTalk yours:
                 <div class="item yours said-you">
                     <div class="label-line plain">@At(yours.Time)</div>
-                    <div class="bubble"><div class="words">@Words.Of(yours.Text)</div></div>
+                    <div class="bubble">
+                        <div class="words">@Words.Of(yours.Text)</div>
+                        @if (yours.Images.Count > 0)
+                        {
+                            <ul class="with" aria-label="Images with this message">
+                                @foreach (var image in yours.Images)
+                                {
+                                    <li><span class="icon" aria-hidden="true">@RunLines.Attach</span>@image</li>
+                                }
+                            </ul>
+                        }
+                    </div>
                 </div>
                 break;
 

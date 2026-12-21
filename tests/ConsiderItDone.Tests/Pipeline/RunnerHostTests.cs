@@ -68,11 +68,21 @@ public class RunnerHostTests : PipelineTestBase
     {
         public List<string> Told { get; } = [];
 
+        /// <summary>The images it serves, by the path each is asked for.</summary>
+        public Dictionary<string, byte[]> Images { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Assert.Equal("Bearer " + Token, request.Headers.Authorization?.ToString());
             var path = request.RequestUri!.AbsolutePath;
             lock (Told) Told.Add(path);
+            if (path.Contains("/images/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(Images.TryGetValue(path, out var image)
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(image) }
+                    : new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
             var answered = HttpStatusCode.OK;
             lock (task)
             {
@@ -332,6 +342,46 @@ public class RunnerHostTests : PipelineTestBase
         RunnerHost.Remove(_store, _repo);
         Assert.Equal("That run is in a repository this runner does not serve.", await runner.CommandAsync(Told(state.Id, RunCommand.Retry)));
         Assert.Equal(2, _store.List().Count);
+    }
+
+    [Fact]
+    public async Task A_message_with_images_is_said_with_them_once_they_are_fetched_and_not_at_all_where_one_cannot_be()
+    {
+        var task = await AssignedAsync();
+        RunnerHost.Add(_store, _repo);
+        var queue = new PlayedQueue(task);
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        queue.Images["/messages/m1/images/mockup.png"] = png;
+        var agent = new FakeAgent { PassesAtOnce = true, DoesWhatIsAsked = false };
+        var runner = Runner(agent, queue);
+        await runner.ConnectedAsync();
+        var state = await runner.StartAsync(_repo, "Add a greeting");
+        await AsksAsync(runner, state.Id, RunPrompt.Questions);
+
+        // One that cannot be fetched: nothing is said, and the answer names it.
+        string With(params string[] names) => RunnerProtocol.Write(new RunCommand
+        {
+            RunId = state.Id, Verb = RunCommand.Say, Text = "As in the mockup.", Message = "m1",
+            Images = [.. names.Select(name => new QueueImage { Name = name, Size = png.Length })],
+        });
+        var refused = await runner.CommandAsync(With("mockup.png", "gone.png"));
+        Assert.Contains("'gone.png'", refused);
+        Assert.DoesNotContain(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.You);
+
+        // Fetched: kept with the attachments of the run, shown with what was written, and the agent is told where they are.
+        var said = With("mockup.png");
+        Assert.Null(await runner.CommandAsync(said));
+
+        var written = Assert.Single(_store.ReadChat(state.Id), entry => entry.Kind == ChatKind.You);
+        var kept = Assert.Single(written.Images!);
+        Assert.Equal(Path.Combine(_store.AttachmentsDir(state.Id), "mockup.png"), kept);
+        Assert.Equal(png, File.ReadAllBytes(kept));
+        Assert.Contains(_store.ReadJournal(state.Id), entry => entry.Kind == JournalKind.Human && entry.Text.Contains("The user attached these images to this message", StringComparison.Ordinal) && entry.Text.Contains(kept, StringComparison.Ordinal));
+        Assert.Contains("/messages/m1/images/mockup.png", queue.Told);
+
+        // Images, and no queue to fetch them from: said, and nothing is written to the run.
+        var alone = Runner(agent);
+        Assert.Contains("knows no server", await alone.CommandAsync(said));
     }
 
     [Fact]

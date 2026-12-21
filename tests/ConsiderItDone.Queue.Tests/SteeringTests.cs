@@ -18,6 +18,7 @@ public sealed class SteeringTests : IAsyncDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cid-tests", Guid.NewGuid().ToString("N")[..8]);
     private readonly WebApplicationFactory<Program> _server;
     private PlayedRunner? _runner;
+    private string _token = "";
 
     public SteeringTests()
     {
@@ -54,6 +55,7 @@ public sealed class SteeringTests : IAsyncDisposable
         Assert.True(_server.Services.GetRequiredService<Machines>().Confirm(started.UserCode, Alex));
         var token = (await QueueLogin.WaitAsync(http, "http://localhost", started, TimeProvider.System, default))!.Token;
 
+        _token = token;
         _runner = await PlayedRunner.ConnectAsync(_server, token);
         await _runner.HelloAsync("run-1");
         await _runner.RunAsync("run-1", status, prompt, more);
@@ -69,6 +71,7 @@ public sealed class SteeringTests : IAsyncDisposable
         pages.JSInterop.Mode = JSRuntimeMode.Loose;
         pages.Services.AddSingleton(Runners);
         pages.Services.AddSingleton(_server.Services.GetRequiredService<QueueStore>());
+        pages.Services.AddSingleton(_server.Services.GetRequiredService<TaskImages>());
         pages.Services.AddSingleton(TimeProvider.System);
         pages.AddAuthorization().SetAuthorized(Alex.Name).SetClaims(SignIn.Principal(Alex).Claims.ToArray());
         return pages;
@@ -212,6 +215,107 @@ public sealed class SteeringTests : IAsyncDisposable
         page.WaitForAssertion(() => Assert.Contains("off", page.Find("#machine").ClassList));
         Act(() => page.Find("#approve").Click());
         page.WaitForAssertion(() => Assert.Equal(Runners.NotConnected, page.Find("#run-said").TextContent));
+    }
+
+    private HttpClient As(string token)
+    {
+        var http = _server.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        return http;
+    }
+
+    [Fact]
+    public async Task A_message_with_images_names_them_to_the_machine_which_fetches_them_while_it_answers_and_nothing_stays_on_the_server()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        byte[]? fetched = null;
+        System.Net.HttpStatusCode? team = null, unknown = null;
+        string? folder = null;
+        runner.WhenTold = async command =>
+        {
+            // As cid runner does: with the token of the machine, by the name of the message and of the image.
+            using var http = As(_token);
+            using var images = await new QueueClient(http, "http://localhost", _token).FetchMessageImagesAsync(command.Message!, command.Images!, default);
+            fetched = File.ReadAllBytes(images.Paths[0]);
+            folder = Path.Combine(_root, "queue", "images", "messages", command.Message!);
+            Assert.True(Directory.Exists(folder));
+            // Not for the token of the team, which is nobody's machine, and no other name.
+            using var asTeam = As("s3cret");
+            team = (await asTeam.GetAsync($"/messages/{command.Message}/images/mockup.png")).StatusCode;
+            unknown = (await http.GetAsync($"/messages/{command.Message}/images/..%2F..%2Fcid-queue.db")).StatusCode;
+        };
+        using var pages = Pages();
+        var page = Page(pages);
+
+        // The paperclip of the field, with a name; an image shows above the field with a button that removes it.
+        var clip = page.Find("#say-attach");
+        Assert.Equal(("Attach images", false), (clip.GetAttribute("aria-label"), clip.HasAttribute("disabled")));
+        Assert.Equal("say-images", page.Find(".say").GetAttribute("data-images"));
+        page.FindComponent<Microsoft.AspNetCore.Components.Forms.InputFile>().UploadFiles(
+            InputFileContent.CreateFromBinary(TaskImagesTests.Png(500), "mockup.png"), InputFileContent.CreateFromBinary(TaskImagesTests.Png(), "notes.bmp"));
+        page.WaitForAssertion(() => Assert.Equal("Remove mockup.png", Assert.Single(page.FindAll("#say-attached li button")).GetAttribute("aria-label")));
+        Assert.Equal("alert", page.Find("#say-refused").GetAttribute("role"));
+        Assert.Contains("'notes.bmp' is not an image", page.Find("#say-refused").TextContent);
+
+        Act(() => page.Find("#say").Input("Lay it out as in the mockup."));
+        Act(() => page.Find("#say-send").Click());
+
+        page.WaitForAssertion(() => Assert.Single(runner.Commands));
+        var told = runner.Commands[0];
+        Assert.Equal((RunCommand.Say, "Lay it out as in the mockup.", "run-1"), (told.Verb, told.Text, told.RunId));
+        Assert.Equal("mockup.png:500", Assert.Single(told.Images!) is var image ? $"{image.Name}:{image.Size}" : "");
+        Assert.Matches("^[0-9a-f]{32}$", told.Message);
+        Assert.Equal(TaskImagesTests.Png(500), fetched);
+        Assert.Equal((System.Net.HttpStatusCode.NotFound, System.Net.HttpStatusCode.NotFound), (team, unknown));
+
+        // Sent: the field is empty, and the server holds nothing of the message any more.
+        page.WaitForAssertion(() => Assert.Equal("", page.Find("#say").GetAttribute("value") ?? ""));
+        Assert.Empty(page.FindAll("#say-attached"));
+        Assert.Empty(page.FindAll("#say-refused"));
+        await Waiting.UntilAsync(() => !Directory.Exists(folder), "the images of the message to go from the server");
+        using var later = As(_token);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await later.GetAsync($"/messages/{told.Message}/images/mockup.png")).StatusCode);
+
+        // A message without images names none.
+        runner.WhenTold = null;
+        Act(() => page.Find("#say").Input("And British spelling."));
+        Act(() => page.Find("#say-send").Click());
+        page.WaitForAssertion(() => Assert.Equal(2, runner.Commands.Count));
+        Assert.Equal((null, null), (runner.Commands[1].Images, runner.Commands[1].Message));
+
+        // The machine refuses: said, with what became of the images, and nothing stays either.
+        runner.Says = "The run is ending; write once it has.";
+        page.FindComponent<Microsoft.AspNetCore.Components.Forms.InputFile>().UploadFiles(InputFileContent.CreateFromBinary(TaskImagesTests.Png(), "late.png"));
+        page.WaitForAssertion(() => Assert.Single(page.FindAll("#say-attached li")));
+        Act(() => page.Find("#say").Input("One more thing."));
+        Act(() => page.Find("#say-send").Click());
+        page.WaitForAssertion(() => Assert.Equal("The run is ending; write once it has. The images were not sent: attach them again.", page.Find("#run-said").TextContent));
+        Assert.Equal("One more thing.", page.Find("#say").GetAttribute("value"));
+        var messages = Path.Combine(_root, "queue", "images", "messages");
+        await Waiting.UntilAsync(() => !Directory.Exists(messages) || Directory.GetDirectories(messages).Length == 0, "the images of the refused message to go");
+    }
+
+    [Fact]
+    public async Task The_conversation_names_the_images_that_came_with_a_message()
+    {
+        var runner = await RunnerAsync(RunStatus.Running);
+        using var pages = Pages();
+        var page = Page(pages);
+        await Waiting.UntilAsync(() => runner.Watched.Count > 0, "the page to watch the run");
+
+        await runner.SaidAsync("run-1", 0, new List<ChatEntry>
+        {
+            new() { Kind = ChatKind.You, Text = "As in the mockup.", Images = [@"C:\Users\alex\.consider-it-done\runs\run-1\attachments\mockup.png", "/home/alex/.consider-it-done/runs/run-1/attachments/bug-2.png"] },
+            new() { Kind = ChatKind.You, Text = "And British spelling." },
+        });
+
+        // By their names alone: the paths are those of the machine.
+        page.WaitForAssertion(() => Assert.Equal(2, page.FindAll(".said-you").Count));
+        var first = page.FindAll(".said-you")[0];
+        Assert.Equal("Images with this message", first.QuerySelector(".with")!.GetAttribute("aria-label"));
+        Assert.Equal(["mockup.png", "bug-2.png"], first.QuerySelectorAll(".with li").Select(item => item.TextContent.TrimStart(ConsiderItDone.Queue.Components.RunLines.Attach[0])));
+        Assert.DoesNotContain("Users", first.TextContent);
+        Assert.Null(page.FindAll(".said-you")[1].QuerySelector(".with"));
     }
 
     [Fact]

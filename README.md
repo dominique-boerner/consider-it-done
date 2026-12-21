@@ -452,6 +452,15 @@ or from a server on the machine itself.
   `--attach` does in the terminal; where one cannot be fetched, no run starts and the task goes back.
   They go from the server when the task is removed or done. A task that comes in by `POST /tasks`
   has none.
+- **Images with a message on the page of a run.** The field under the conversation has the same
+  paperclip, and takes a pasted or dropped image as well. The message goes to your machine with
+  the names of its images, not with the images: the runner fetches each from the server
+  (`GET /messages/<id>/images/<name>`, for the token of your machine alone), so that a message
+  stays far under the 4 MB the connection takes. It keeps them with the attachments of the run,
+  where the agents may read, and tells the agent at work where they are. Once the machine has
+  answered, the server holds nothing of the message any more. Where an image cannot be fetched,
+  nothing is said to the run, and the page says which. The conversation names the images of a
+  message; it does not show them, as they are on your machine and not on the server.
 - **The tab counts what needs you.** On every page with the list of runs the title of the tab
   starts with the number of runs that need their developer, as the bell has it: `(1) cid`,
   `(3) Fix the login · cid`, `(99+)` above 99, and no brackets with none. It follows while the

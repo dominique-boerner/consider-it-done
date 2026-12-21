@@ -23,8 +23,45 @@ public sealed class TaskImages
     public TaskImages(QueueStore store)
     {
         _store = store;
-        // What was attached to a task nobody sent, before the server stopped.
+        // What was attached to a task nobody sent, before the server stopped, and what no machine fetched.
         Drop(Drafts);
+        Drop(Messages);
+    }
+
+    /// <summary>Where the images of a message wait for the machine the message goes to.</summary>
+    private string Messages => Path.Combine(_store.Folder, "images", "messages");
+
+    /// <summary>The messages whose images wait, each with the developer whose machine may fetch them, and their names.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Person, List<QueueImage> Images)> _messages = new();
+
+    /// <summary>
+    /// The images of a message to a run wait here until the machine of <paramref name="person"/> has
+    /// fetched them: they go to the run and are not kept on the server.
+    /// </summary>
+    /// <returns>The name the message has for the machine, and its images.</returns>
+    public (string Message, List<QueueImage> Images) Hand(Draft draft, string person)
+    {
+        var message = Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(Messages);
+        Directory.Move(draft.Folder, Path.Combine(Messages, message));
+        List<QueueImage> handed = [.. draft.Images];
+        draft.Images.Clear();
+        _messages[message] = (person, handed);
+        return (message, handed);
+    }
+
+    /// <summary>The file of an image of a message, for the machine of the developer it was written by; null for anyone else and any other name.</summary>
+    public string? PathOf(string message, string name, string person) =>
+        _messages.TryGetValue(message, out var waiting) && waiting.Person == person
+        && waiting.Images.FirstOrDefault(image => string.Equals(image.Name, name, StringComparison.Ordinal)) is { } image
+        && Path.Combine(Messages, message, image.Name) is var path && File.Exists(path)
+            ? path
+            : null;
+
+    /// <summary>The machine has answered: whatever it fetched, nothing of the message stays here.</summary>
+    public void Withdraw(string message)
+    {
+        if (_messages.TryRemove(message, out _)) Drop(Path.Combine(Messages, message));
     }
 
     /// <summary>Where the images of tasks that are still being written are kept.</summary>

@@ -376,6 +376,11 @@ public static partial class Texts
         "\n\nThis is about these pictures you looked at; look at them again with the Read tool:\n"
         + string.Join('\n', pictures.Select(picture => $"- {picture}"));
 
+    /// <summary>What an agent is told of the images the user attached to what they wrote: their paths, to look at them.</summary>
+    public static string AboutAttached(IReadOnlyList<string> images) =>
+        "\n\nThe user attached these images to this message; look at them with the Read tool:\n"
+        + string.Join('\n', images.Select(image => $"- {image}"));
+
     /// <summary>The last lines of a text, with how many were left out before them.</summary>
     private static string Tail(string text, int lines)
     {

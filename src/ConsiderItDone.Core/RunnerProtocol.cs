@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ConsiderItDone.Core;
 
@@ -245,4 +246,16 @@ public sealed class RunCommand
     public string RunId { get; set; } = "";
     public string Verb { get; set; } = "";
     public string? Text { get; set; }
+
+    /// <summary>
+    /// With <see cref="Say"/>: the images that come with the message. They are not in the command,
+    /// which has to stay under what the hub takes: the runner fetches each from the server, by the
+    /// name of the <see cref="Message"/> and its own, with its token.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<QueueImage>? Images { get; set; }
+
+    /// <summary>The name under which the server holds the <see cref="Images"/> until the runner has answered.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Message { get; set; }
 }

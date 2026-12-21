@@ -279,22 +279,30 @@ public sealed class QueueClient(HttpClient http, string server, string token)
     /// goes when what is returned is disposed: the run keeps copies of its own.
     /// </summary>
     /// <exception cref="PipelineException">One could not be fetched; the sentence says which.</exception>
-    public async Task<FetchedImages> FetchImagesAsync(QueueTask task, CancellationToken ct)
+    public Task<FetchedImages> FetchImagesAsync(QueueTask task, CancellationToken ct) =>
+        FetchAsync($"/tasks/{Uri.EscapeDataString(task.Id)}/images", task.Images, task.Name, ct);
+
+    /// <summary>Fetches the images of a message its developer wrote to a run on the pages, which the server holds until this machine has answered.</summary>
+    /// <exception cref="PipelineException">One could not be fetched; the sentence says which.</exception>
+    public Task<FetchedImages> FetchMessageImagesAsync(string message, IReadOnlyList<QueueImage> images, CancellationToken ct) =>
+        FetchAsync($"/messages/{Uri.EscapeDataString(message)}/images", images, "the message", ct);
+
+    private async Task<FetchedImages> FetchAsync(string from, IReadOnlyList<QueueImage> images, string whose, CancellationToken ct)
     {
         var folder = Path.Combine(Path.GetTempPath(), "cid-task-images", Guid.NewGuid().ToString("N"));
         var fetched = new FetchedImages(folder, []);
-        if (task.Images.Count == 0) return fetched;
+        if (images.Count == 0) return fetched;
         var paths = new List<string>();
         try
         {
             Directory.CreateDirectory(folder);
-            foreach (var image in task.Images)
+            foreach (var image in images)
             {
                 // The name is the queue's word: only its last part names a file here, and only an image is kept.
                 var name = Path.GetFileName(image.Name.Replace('\\', '/'));
                 if (name.Length == 0 || !Attachments.IsImage(name) || paths.Any(path => string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase)))
-                    throw new PipelineException($"The image '{image.Name}' of {task.Name} cannot be taken: its name is not one of an image the agents can look at, or the task has it twice.");
-                if (!Uri.TryCreate($"{Server}/tasks/{Uri.EscapeDataString(task.Id)}/images/{Uri.EscapeDataString(image.Name)}", UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
+                    throw new PipelineException($"The image '{image.Name}' of {whose} cannot be taken: its name is not one of an image the agents can look at, or it is there twice.");
+                if (!Uri.TryCreate($"{Server}{from}/{Uri.EscapeDataString(image.Name)}", UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
                     throw new PipelineException($"\"{Server}\" is no address of a queue. queue_url is one such as https://queue.example.com.");
 
                 using var request = new HttpRequestMessage(HttpMethod.Get, address);
@@ -303,7 +311,7 @@ public sealed class QueueClient(HttpClient http, string server, string token)
                 {
                     using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
                     if (!response.IsSuccessStatusCode)
-                        throw new PipelineException($"The image '{image.Name}' of {task.Name} could not be fetched: the queue at {Server} answered {(int)response.StatusCode}.");
+                        throw new PipelineException($"The image '{image.Name}' of {whose} could not be fetched: the queue at {Server} answered {(int)response.StatusCode}.");
 
                     var path = Path.Combine(folder, name);
                     await using (var to = File.Create(path)) await response.Content.CopyToAsync(to, ct);
@@ -311,11 +319,11 @@ public sealed class QueueClient(HttpClient http, string server, string token)
                 }
                 catch (Exception e) when (e is HttpRequestException or IOException)
                 {
-                    throw new PipelineException($"The image '{image.Name}' of {task.Name} could not be fetched from the queue at {Server}: {e.Message}");
+                    throw new PipelineException($"The image '{image.Name}' of {whose} could not be fetched from the queue at {Server}: {e.Message}");
                 }
                 catch (TaskCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    throw new PipelineException($"The image '{image.Name}' of {task.Name} could not be fetched: the queue at {Server} did not answer in time.");
+                    throw new PipelineException($"The image '{image.Name}' of {whose} could not be fetched: the queue at {Server} did not answer in time.");
                 }
             }
         }
