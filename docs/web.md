@@ -134,17 +134,31 @@ icons, in the dark and in the light:
 - **In the queue.** The tasks of the repositories one's runner serves, and of no other: each with
   its key, its text to read before it is taken, its link, and **Take**, which assigns it to
   oneself. A task someone else has says who; one that waits for one's machine can be given back.
+  Who joined projects on the page of the projects sees the tasks of those, and of the repositories
+  of their machine that belong to no project, as these cannot be joined; the tasks of the other
+  projects are left out. The heading names what is shown, as *In the queue: SHOP, WEB* (three
+  names, then *and 2 more*), and leads to the page of the projects; the choice beside it offers
+  *All my projects*, each joined project and each repository of no project. A task of a joined
+  project that is not on one's machine is listed as well, also while no machine is connected, and
+  says in the place of **Take**: *Not on your machine: clone &lt;address&gt; and add it with cid
+  repos add.* Who joined nothing sees the queue as before.
 - **Your runs**, at the left: at the top those that need you, then those at work, then those that
   ended, each with where it stands; a search finds one by its key, its task or its branch. The dot
-  at the foot is green while one's machine is connected.
+  at the foot is green while one's machine is connected. With projects joined, **Working** and
+  **Done** list only the runs in repositories of those projects and of no project. **Needs you**
+  is never narrowed, and the bell and the title of the tab count every run that needs you. A
+  search finds the runs that are left out, and the page of a run keeps it in the list.
 - **On a phone**, or any screen of 860 px and less, a bar at the top takes the place of the list,
   and the page has the rest of the screen: its button at the left opens the list over the page,
   the bell counts the runs that need you and lists them under **Notifications**, and your initials
   open your name, whether your machine is connected, the way to it and to signing out, and the
   way to the projects. What is open closes with Escape, with a tap beside it, or by picking a run.
 - **Projects**, at `/all-projects`, behind the stack of folders beside the house at the top of the
-  list: the projects of the team, each with its name and where it is cloned from. An admin adds
-  one there, changes its address and removes it: see [The projects](server.md#the-projects).
+  list: the projects of the team, each with its name and where it is cloned from. **Join** in the
+  row of a project says that one works on it, and the row is marked *Joined*; **Leave** undoes
+  it. The server keeps it for the person, so it holds on every device they sign in on, and the
+  start page and the list of runs in every open tab follow at once. An admin adds a project there,
+  changes its address and removes it: see [The projects](server.md#the-projects).
 - **A run**, at `/runs/<id>`: its head with the branch, the time and the pull request, the line
   of its stages with how often each ran and what it found, and its conversation, fetched from the
   machine when the page is opened. As in Meerkat, what the agents wrote down on the way stands

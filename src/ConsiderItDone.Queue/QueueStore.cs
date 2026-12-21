@@ -328,11 +328,29 @@ public sealed class QueueStore
         if (version < 3) CreateProjects(connection);
         if (version < 4) CreateFigures(connection);
         if (version < 5) CreateImages(connection);
+        if (version < 6) CreateMemberships(connection);
         transaction.Commit();
     }
 
     /// <summary>The user_version of a file that has every table this server knows.</summary>
-    internal const long Newest = 5;
+    internal const long Newest = 6;
+
+    /// <summary>
+    /// Version 6: who joined which project, by the sub of their sign-in and the name of the project,
+    /// compared ignoring case as the projects are. No foreign key holds them together, as SQLite
+    /// keeps none unless asked on every connection: removing a project removes its memberships itself.
+    /// </summary>
+    private static void CreateMemberships(SqliteConnection connection)
+    {
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS memberships (
+                person TEXT NOT NULL,
+                project TEXT NOT NULL COLLATE NOCASE,
+                PRIMARY KEY (person, project)
+            )
+            """);
+        Execute(connection, "PRAGMA user_version = 6");
+    }
 
     /// <summary>
     /// Version 5: the images of the tasks written on the pages, a row an image: its name, by which

@@ -10,7 +10,7 @@
 
 @if (Me is { } me)
 {
-    <Shell Me="me" View="View" Now="Time.GetUtcNow()" Current="/">
+    <Shell Me="me" View="View" Joined="Joined" Now="Time.GetUtcNow()" Current="/">
         <div class="start">
             @{
                 var waiting = View.Runs.Count(run => RunLines.Group(run) == RunGroup.NeedsYou);
@@ -72,28 +72,41 @@ cid repos add &lt;path of a clone&gt;
 cid runner</code></pre>
                 </div>
             }
-            else
+
+            @* Who joined projects sees their tasks also before their machine serves anything, under what says how to get there. *@
+            @if (View.Repositories.Count > 0 || Joined.Narrows)
             {
+                var narrows = Joined.Narrows;
+                var only = Only;
                 <section class="card queue" aria-labelledby="queue-title">
                     <header>
-                        <h2 id="queue-title">In the queue <span class="count" id="open-count">@Listed.Count(task => task.Status == QueueTaskStatus.Open)</span></h2>
-                        @if (View.Repositories.Count > 1)
+                        @if (narrows)
                         {
-                            <Choice Id="only" Class="only" Label="Which repositories" NoneFound="No repository matches." End="true"
-                                    Options="@([new Choice.Option("", "All my repositories"), .. Repositories])" Searchable="@(View.Repositories.Count > 8)" @bind-Value="_only" />
+                            @* What is shown, and a way to the page where it is chosen. *@
+                            <h2 id="queue-title">In the queue: <a href="/all-projects" id="queue-projects">@JoinedNames</a> <span class="count" id="open-count">@Listed.Count(task => task.Status == QueueTaskStatus.Open)</span></h2>
                         }
                         else
                         {
-                            <span class="only">All my repositories</span>
+                            <h2 id="queue-title">In the queue <span class="count" id="open-count">@Listed.Count(task => task.Status == QueueTaskStatus.Open)</span></h2>
+                        }
+                        @if (only.Count > 2)
+                        {
+                            <Choice Id="only" Class="only" Label="@(narrows ? "Which projects" : "Which repositories")" NoneFound="@(narrows ? "Nothing matches." : "No repository matches.")" End="true"
+                                    Options="only" Searchable="@(only.Count > 9)" @bind-Value="_only" />
+                        }
+                        else
+                        {
+                            <span class="only">@only[0].Name</span>
                         }
                     </header>
                     @if (Listed.Count == 0)
                     {
-                        <p class="muted none" id="queue-empty">Nothing waits in the queue for @(View.Repositories.Count == 1 ? View.Repositories[0].Name : "your repositories").</p>
+                        <p class="muted none" id="queue-empty">Nothing waits in the queue for @(narrows ? "your projects" : View.Repositories.Count == 1 ? View.Repositories[0].Name : "your repositories").</p>
                     }
                     @foreach (var task in Listed)
                     {
                         var mine = task.Person == me.Id;
+                        var here = _served.Contains(Remotes.Normal(task.Repository));
                         <article class="task" id="@($"task-{task.Id}")">
                             <details>
                                 <summary>
@@ -114,9 +127,14 @@ cid runner</code></pre>
                                 <div class="text">@(task.Text.Trim().Length > 0 ? task.Text.Trim() : "No more than its title.")</div>
                             </details>
                             <div class="acts">
-                                @if (task.Status == QueueTaskStatus.Open)
+                                @if (task.Status == QueueTaskStatus.Open && here)
                                 {
                                     <button type="button" class="primary take" aria-label="@($"Take {task.Name}")" @onclick="() => Take(task)">Take</button>
+                                }
+                                else if (task.Status == QueueTaskStatus.Open)
+                                {
+                                    @* Text, never a link: the address is whatever an admin put there. *@
+                                    <span class="muted small not-here">@NotHere(task)</span>
                                 }
                                 else if (task.Status == QueueTaskStatus.Assigned && mine)
                                 {
@@ -159,7 +177,29 @@ cid runner</code></pre>
 
     private IReadOnlyList<QueueTask> Listed => _only.Length == 0 ? _tasks : [.. _tasks.Where(task => Remotes.Normal(task.Repository) == _only)];
 
-    /// <summary>The tasks of the repositories one's runner serves, the oldest first: nothing of another repository is shown.</summary>
+    /// <summary>The addresses one's runner serves, as <see cref="Remotes.Normal"/> gives them.</summary>
+    private HashSet<string> _served = [];
+
+    /// <summary>
+    /// What the queue's choice offers: everything, and then each repository of one's machine; or,
+    /// with projects joined, each of those and each repository of one's machine that belongs to no
+    /// project. A project is chosen by its address, as a repository is.
+    /// </summary>
+    private IReadOnlyList<Choice.Option> Only => Joined.Narrows
+        ? [new Choice.Option("", "All my projects"),
+            .. Joined.Projects.DistinctBy(project => Remotes.Normal(project.Repository)).Select(project => new Choice.Option(Remotes.Normal(project.Repository), project.Name, RunLines.From(project.Repository))),
+            .. Repositories.Where(repository => !Joined.OfAnyProject(repository.Value))]
+        : [new Choice.Option("", "All my repositories"), .. Repositories];
+
+    /// <summary>The projects joined, as the heading of the queue names them: three, and how many more.</summary>
+    private string JoinedNames => Joined.Projects.Count <= 3
+        ? string.Join(", ", Joined.Projects.Select(project => project.Name))
+        : $"{string.Join(", ", Joined.Projects.Take(3).Select(project => project.Name))} and {Joined.Projects.Count - 3} more";
+
+    /// <summary>What a task says in the place of "Take" where its repository is not on one's machine: where to clone it from.</summary>
+    private string NotHere(QueueTask task) =>
+        $"Not on your machine: clone {Joined.JoinedProjectOf(Remotes.Normal(task.Repository))?.Repository ?? task.Repository} and add it with cid repos add.";
+
     private Summary _week = Summary.OfThisWeek([], DateTimeOffset.UtcNow);
 
     private ElementReference _greeting;
@@ -195,25 +235,40 @@ cid runner</code></pre>
             _week = Summary.OfThisWeek(Kept.Of(signedIn.Id, now.AddDays(-7)), now);
         }
 
-        var served = View.Repositories.Select(repository => repository.Remote).ToHashSet();
+        var served = _served = View.Repositories.Select(repository => repository.Remote).ToHashSet();
         if (!served.Contains(_repository)) _repository = View.Repositories.FirstOrDefault()?.Remote ?? "";
-        if (!served.Contains(_only)) _only = "";
-        _tasks = Me is null || served.Count == 0
+        if (Only.All(option => option.Value != _only)) _only = "";
+        // The tasks the projects joined and the repositories one's runner serves leave in the queue. The oldest first.
+        _tasks = Me is null || (served.Count == 0 && !Joined.Narrows)
             ? []
-            : [.. Store.List().Where(task => task.Status != QueueTaskStatus.Done && served.Contains(Remotes.Normal(task.Repository))
+            : [.. Store.List().Where(task => task.Status != QueueTaskStatus.Done
+                && Joined.Lists(Remotes.Normal(task.Repository), served)
                 // What one's own machine took is a run in the list at the left.
                 && !(task.Status == QueueTaskStatus.Taken && task.Person == Me.Id))];
     }
 
     private string Repository(QueueTask task) =>
-        View.Repositories.FirstOrDefault(repository => repository.Remote == Remotes.Normal(task.Repository))?.Name ?? task.Repository;
+        View.Repositories.FirstOrDefault(repository => repository.Remote == Remotes.Normal(task.Repository))?.Name
+        ?? Joined.JoinedProjectOf(Remotes.Normal(task.Repository))?.Name
+        ?? task.Repository;
 
     private Task OnKey(KeyboardEventArgs key) => key is { Key: "Enter", CtrlKey: true } or { Key: "Enter", MetaKey: true } ? SendAsync() : Task.CompletedTask;
 
-    /// <summary>Assigns a task to whoever is signed in, and to nobody else; their runner is told.</summary>
-    private void Take(QueueTask task)
+    /// <summary>
+    /// Assigns a task to whoever is signed in, and to nobody else; their runner is told. Only a task
+    /// of a repository their machine serves: a press that was on its way, or a message made by hand,
+    /// assigns nothing their runner could not start.
+    /// </summary>
+    internal void Take(QueueTask task)
     {
         if (Me is not { } me) return;
+        if (View.Repositories.All(repository => repository.Remote != Remotes.Normal(task.Repository)))
+        {
+            Say(NotHere(task), bad: true);
+            Read();
+            return;
+        }
+
         var answer = Store.Assign(task.Id, me);
         if (answer is null) Say($"{task.Name} is no longer in the queue.", bad: true);
         else if (!answer.Accepted) Say($"{task.Name} was taken by {answer.Task.TakenBy ?? "someone else"} meanwhile.", bad: true);
